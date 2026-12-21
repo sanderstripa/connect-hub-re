@@ -38,7 +38,7 @@ cargo run --locked -p connect-hub-server -- check-xray --binary /path/to/xray
 cargo run --locked -p connect-hub-server -- run-xray-local --binary /path/to/xray
 ```
 
-The first command validates a private candidate with the real engine without starting it. The second runs the inspected candidate as a local child until interrupted. It does not modify the configuration database, open a public port, apply changes automatically, or turn the web panel into a process supervisor. CI exercises local SOCKS and VLESS traffic against a pinned Xray release.
+The first command validates a private candidate with the real engine without starting it. The second runs the inspected candidate as a local child until interrupted. It does not alter configuration records, open a public port, apply changes automatically, or turn the web panel into a process supervisor. CI exercises local SOCKS and VLESS traffic against a pinned Xray release.
 
 ## Migration inventory
 

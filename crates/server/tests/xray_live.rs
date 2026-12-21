@@ -20,16 +20,16 @@ async fn authenticate(stream:&mut TcpStream,password:&[u8])->[u8;2]{
     let mut auth=vec![1,5];auth.extend_from_slice(b"alice");auth.push(password.len() as u8);auth.extend_from_slice(password);stream.write_all(&auth).await.unwrap();stream.read_exact(&mut answer).await.unwrap();answer
 }
 async fn relay(port:u16,target:SocketAddr,auth:bool){
-    let mut s=connect(port).await;
+    let mut s=connect(port).await; eprintln!("SOCKS listener connected");
     if auth{assert_eq!(authenticate(&mut s,b"secret").await,[1,0]);}else{s.write_all(&[5,1,0]).await.unwrap();let mut answer=[0;2];s.read_exact(&mut answer).await.unwrap();assert_eq!(answer,[5,0]);}
-    let mut request=vec![5,1,0,1,127,0,0,1];request.extend(target.port().to_be_bytes());s.write_all(&request).await.unwrap();
-    let mut header=[0;4];s.read_exact(&mut header).await.unwrap();assert_eq!(header[0],5);assert_eq!(header[1],0);
+    eprintln!("SOCKS authentication completed"); let mut request=vec![5,1,0,1,127,0,0,1];request.extend(target.port().to_be_bytes());s.write_all(&request).await.unwrap();
+    eprintln!("SOCKS connect request sent"); let mut header=[0;4];s.read_exact(&mut header).await.unwrap(); eprintln!("SOCKS connect reply received");assert_eq!(header[0],5);assert_eq!(header[1],0);
     match header[3] {1=>{let mut b=[0;6];s.read_exact(&mut b).await.unwrap();},4=>{let mut b=[0;18];s.read_exact(&mut b).await.unwrap();},3=>{let n=s.read_u8().await.unwrap();let mut b=vec![0;usize::from(n)+2];s.read_exact(&mut b).await.unwrap();},_=>panic!("invalid SOCKS response")};
-    s.write_all(b"connect-hub-proof").await.unwrap();let mut echo=[0;17];s.read_exact(&mut echo).await.unwrap();assert_eq!(&echo,b"connect-hub-proof");
+    s.write_all(b"connect-hub-proof").await.unwrap(); eprintln!("Echo payload sent");let mut echo=[0;17];s.read_exact(&mut echo).await.unwrap();assert_eq!(&echo,b"connect-hub-proof");
 }
 async fn target()->(SocketAddr,tokio::task::JoinHandle<()>) {
     let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();let addr=listener.local_addr().unwrap();
-    let task=tokio::spawn(async move{let(mut s,_)=listener.accept().await.unwrap();let mut message=[0;17];s.read_exact(&mut message).await.unwrap();s.write_all(&message).await.unwrap();});(addr,task)
+    let task=tokio::spawn(async move{let(mut s,_)=listener.accept().await.unwrap(); eprintln!("Echo target accepted"); let mut message=[0;17];s.read_exact(&mut message).await.unwrap();s.write_all(&message).await.unwrap();});(addr,task)
 }
 async fn start_fixture(binary: &std::path::Path, config: &Value) -> RunningEngine {
     // These are synthetic CI credentials, never a user's stored configuration.
@@ -57,11 +57,17 @@ async fn real_authenticated_socks_traffic_and_rejection(){
 #[tokio::test]
 #[ignore="requires a verified external Xray core"]
 async fn real_vless_loopback_traffic(){
-    timeout(Duration::from_secs(20),async{
+    let diagnostics=tempfile::tempdir().unwrap();
+    let server_log=diagnostics.path().join("vless-server.log");
+    let client_log=diagnostics.path().join("vless-client.log");
+    let outcome=timeout(Duration::from_secs(20),async{
         let bin=binary();let server_port=free_port();let mut client_port=free_port();while client_port==server_port{client_port=free_port();}
-        let id="93640058-3f65-43d9-820f-668c361d3055";let config=configuration(server_port,Protocol::Vless,json!({"id":id}));
+        let id="93640058-3f65-43d9-820f-668c361d3055";let mut config=configuration(server_port,Protocol::Vless,json!({"id":id}));
+        config["log"]=json!({"loglevel":"debug","error":server_log.display().to_string()});
         let mut server=start_fixture(&bin,&config).await;
-        let client_config=json!({"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":client_port,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"127.0.0.1","port":server_port,"users":[{"id":id,"encryption":"none"}]}]}}]});
+        let client_config=json!({"log":{"loglevel":"debug","error":client_log.display().to_string()},"inbounds":[{"listen":"127.0.0.1","port":client_port,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[{"protocol":"vless","settings":{"address":"127.0.0.1","port":server_port,"id":id,"encryption":"none"},"streamSettings":{"network":"raw","security":"none"}}]});
         let mut client=start_fixture(&bin,&client_config).await;let(target,task)=target().await;relay(client_port,target,false).await;task.await.unwrap();client.stop().await.unwrap();server.stop().await.unwrap();
-    }).await.unwrap();
+    }).await;
+    if outcome.is_err(){eprintln!("Synthetic VLESS server log:\n{}\nSynthetic VLESS client log:\n{}",std::fs::read_to_string(server_log).unwrap_or_default(),std::fs::read_to_string(client_log).unwrap_or_default());}
+    outcome.unwrap();
 }

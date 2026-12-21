@@ -85,7 +85,9 @@ pub fn render_local(records: &[(Connection, Vec<Client>)], now: i64) -> Result<V
             }
             _ => return Err(EngineError::Unsupported(key)),
         };
-        inbounds.push(json!({"tag":format!("connection-{}", connection.id),"listen":config.listen.to_string(),"port":config.port,"protocol":config.protocol.name(),"settings":settings}));
+        let mut inbound=json!({"tag":format!("connection-{}", connection.id),"listen":config.listen.to_string(),"port":config.port,"protocol":config.protocol.name(),"settings":settings});
+        if config.protocol == Protocol::Vless { inbound["streamSettings"] = json!({"network":"raw","security":"none"}); }
+        inbounds.push(inbound);
     }
     if inbounds.is_empty() { return Err(EngineError::Empty); }
     Ok(json!({"log":{"loglevel":"warning"},"inbounds":inbounds,"outbounds":[{"tag":"direct","protocol":"freedom"}]}))
