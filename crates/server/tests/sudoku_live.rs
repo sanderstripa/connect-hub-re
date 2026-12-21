@@ -4,7 +4,7 @@ use connect_hub_domain::{Client,Connection,RuntimePhase,RuntimeStatus,SudokuKeys
 use connect_hub_server::{auth,data,http};
 use serde_json::{Value,json};
 use std::{net::SocketAddr,path::{Path,PathBuf},process::Stdio,time::Duration};
-use tokio::{io::{AsyncReadExt,AsyncWriteExt},net::{TcpListener,TcpStream},process::{Child,Command},time::{sleep,timeout}};
+use tokio::{io::{AsyncReadExt,AsyncWriteExt},net::{TcpListener,TcpStream,UdpSocket},process::{Child,Command},time::{sleep,timeout}};
 use tower::ServiceExt;
 const ORIGIN:&str="http://127.0.0.1:8080";
 const PASSWORD:&str="sudoku-fixture-password";
@@ -99,6 +99,39 @@ async fn relay(port:u16,target:SocketAddr)->std::io::Result<()>{
     if &message!=b"connect-hub-proof"{return Err(std::io::Error::other("echo mismatch"));}
     Ok(())
 }
+async fn udp_echo()->(SocketAddr,tokio::task::JoinHandle<()>){
+    let socket=UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let address=socket.local_addr().unwrap();
+    let task=tokio::spawn(async move{
+        let mut buf=[0u8;2048];
+        loop{
+            let (n,peer)=socket.recv_from(&mut buf).await.unwrap();
+            socket.send_to(&buf[..n],peer).await.unwrap();
+        }
+    });
+    (address,task)
+}
+async fn relay_udp(port:u16,target:SocketAddr)->std::io::Result<()>{
+    let mut control=connect(port).await;
+    control.write_all(&[5,1,0]).await?;
+    let mut auth=[0u8;2];control.read_exact(&mut auth).await?;
+    if auth!=[5,0]{return Err(std::io::Error::other("SOCKS UDP authentication failed"));}
+    control.write_all(&[5,3,0,1,0,0,0,0,0,0]).await?;
+    let mut header=[0u8;4];control.read_exact(&mut header).await?;
+    if header!=[5,0,0,1]{return Err(std::io::Error::other("expected IPv4 SOCKS UDP association"));}
+    let mut bound=[0u8;6];control.read_exact(&mut bound).await?;
+    let relay_port=u16::from_be_bytes([bound[4],bound[5]]);
+    let socket=UdpSocket::bind("127.0.0.1:0").await?;
+    socket.connect(("127.0.0.1",relay_port)).await?;
+    let mut packet=vec![0,0,0,1,127,0,0,1];
+    packet.extend(target.port().to_be_bytes());packet.extend(b"sudoku-udp-proof");
+    socket.send(&packet).await?;
+    let mut reply=[0u8;2048];let n=socket.recv(&mut reply).await?;
+    if n<10||reply[..4]!=[0,0,0,1]||&reply[10..n]!=b"sudoku-udp-proof"{
+        return Err(std::io::Error::other("SOCKS UDP reply did not contain the expected payload"));
+    }
+    drop(control);Ok(())
+}
 #[tokio::test]
 async fn sudoku_routes_are_authorized_even_without_core(){
     let dir=tempfile::tempdir().unwrap();
@@ -117,7 +150,7 @@ async fn sudoku_routes_are_authorized_even_without_core(){
 #[tokio::test]
 #[ignore="requires verified Sudoku core in isolated network namespace"]
 async fn real_sudoku_keys_profiles_whitelist_stats_and_process_lifecycle(){
-    timeout(Duration::from_secs(90),async{
+    timeout(Duration::from_secs(150),async{
         let binary=PathBuf::from(std::env::var_os("CONNECT_HUB_SUDOKU_TEST_BINARY").expect("set verified core"));
         let directory=tempfile::tempdir().unwrap();
         let db=data::open(&directory.path().join("data.sqlite")).await.unwrap();
@@ -137,9 +170,13 @@ async fn real_sudoku_keys_profiles_whitelist_stats_and_process_lifecycle(){
         drop(restricted);
         let app=http::router(http::AppState::with_engines(db.clone(),ORIGIN.into(),None,Some(binary.clone()),true).await.unwrap(),None);
         let profile_path=format!("{clients_path}/{}/sudoku-profile",client.id);
+        let wrong=connect_hub_server::sudoku::generate_keys().unwrap();
+        let scoped_key_path=format!("/api/v1/connections/{}/sudoku-device-key",record.id);
+        assert_eq!(write(&app,&scoped_key_path,&cookie,json!({"master_private_key":wrong.master_private_key})).await.status(),StatusCode::BAD_REQUEST);
         let (rule_addr,rules)=fixture_rules().await;
         let (target,echo)=echo().await;
-        for mask in ["off","ws"]{
+        let (udp_target,udp_task)=udp_echo().await;
+        for mask in ["off","ws","stream","poll","auto"]{
             eprintln!("Testing Sudoku transport {mask}");
             let mut cfg=record.config.clone();cfg.settings["httpmask"]=json!({"mode":mask});
             let path=format!("/api/v1/connections/{}",record.id);
@@ -157,6 +194,9 @@ async fn real_sudoku_keys_profiles_whitelist_stats_and_process_lifecycle(){
             config["rule_urls"]=json!([format!("!http://{rule_addr}/fixture.list")]);
             let mut core=run_client(&binary,&config,&directory,&format!("client-{mask}.json")).await;
             timeout(Duration::from_secs(15),relay(port,target)).await.expect("Sudoku relay timed out").expect("Sudoku relay rejected valid key");
+            if matches!(mask,"off"|"ws"){
+                timeout(Duration::from_secs(12),relay_udp(port,udp_target)).await.expect("Sudoku UoT relay timed out").expect("Sudoku UoT relay failed");
+            }
             let mut measured=false;
             for _ in 0..10{
                 let stats:SudokuStats=parse(call(&app,"GET","/api/v1/runtime/sudoku/users",Some(&cookie),None,None).await,StatusCode::OK).await;
@@ -184,6 +224,6 @@ async fn real_sudoku_keys_profiles_whitelist_stats_and_process_lifecycle(){
             assert_eq!(stopped.phase,RuntimePhase::Stopped);
             assert!(TcpStream::connect(("127.0.0.1",server_port)).await.is_err());
         }
-        echo.abort();rules.abort();
+        echo.abort();udp_task.abort();rules.abort();
     }).await.unwrap()
 }
