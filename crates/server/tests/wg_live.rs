@@ -123,7 +123,7 @@ async fn probe(ip:&Path,port:u16,expect:bool){
 #[ignore="requires checksum-verified awgtun and disposable Linux namespaces"]
 async fn real_wg_tunnel(){
     let binary=PathBuf::from(std::env::var("CONNECT_HUB_WG_TEST_BINARY").unwrap());
-    let ip=PathBuf::from(std::env::var("CONNECT_HUB_AWG_IP_BINARY").unwrap());
+    let ip=PathBuf::from(std::env::var("CONNECT_HUB_WG_IP_BINARY").unwrap());
     assert_ne!(std::fs::read_link("/proc/self/ns/net").unwrap(),std::fs::read_link("/proc/1/ns/net").unwrap());
     let wg=PathBuf::from(std::env::var("CONNECT_HUB_WG_REFERENCE_BINARY").unwrap());
     let (temp,app,cookie)=fixture(Some(AwgOptions{binary:binary.clone(),ip_binary:ip.clone()})).await;

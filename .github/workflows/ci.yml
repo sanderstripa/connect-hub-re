@@ -233,7 +233,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/awgtun.tar.gz" -C "$RUNNER_TEMP/awgtun"
           core=$(find "$RUNNER_TEMP/awgtun" -type f -name awgtun-cli -print -quit)
           test -x "$core"
-          echo "CONNECT_HUB_AWG_TEST_BINARY=$core" >> "$GITHUB_ENV"
+          echo "CONNECT_HUB_WG_TEST_BINARY=$core" >> "$GITHUB_ENV"
       - name: Install independent Linux WireGuard test client tool
         run: |
           if ! command -v wg >/dev/null; then
@@ -264,5 +264,5 @@ jobs:
             "$2" netns exec wg-peer "$2" addr add 198.18.0.2/30 dev ch-peer
             "$2" netns exec wg-peer "$2" link set ch-peer up
             sysctl -qw net.ipv4.ip_forward=0 net.ipv6.conf.all.forwarding=0
-            CONNECT_HUB_AWG_TEST_BINARY="$1" CONNECT_HUB_AWG_IP_BINARY="$2" CONNECT_HUB_WG_REFERENCE_BINARY="$4" "$3" --ignored --exact real_wg_tunnel --test-threads=1
-          ' bash "$CONNECT_HUB_AWG_TEST_BINARY" "$ip_bin" "$test_bin" "$wg_bin"
+            CONNECT_HUB_WG_TEST_BINARY="$1" CONNECT_HUB_WG_IP_BINARY="$2" CONNECT_HUB_WG_REFERENCE_BINARY="$4" "$3" --ignored --exact real_wg_tunnel --test-threads=1
+          ' bash "$CONNECT_HUB_WG_TEST_BINARY" "$ip_bin" "$test_bin" "$wg_bin"
