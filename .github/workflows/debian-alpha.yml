@@ -118,12 +118,17 @@ jobs:
           unzip -q "$fixture/xray.zip" xray -d "$fixture"
           chmod 755 "$fixture/xray"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Disposable Release Test CA' \
-            -addext 'basicConstraints=critical,CA:TRUE' -keyout "$fixture/ca.key" -out "$fixture/ca.crt"
+            -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+            -addext 'subjectKeyIdentifier=hash' -keyout "$fixture/ca.key" -out "$fixture/ca.crt"
           openssl req -new -newkey rsa:2048 -nodes -subj '/CN=panel.fixture.invalid' \
             -keyout "$fixture/key.pem" -out "$fixture/request.csr"
-          printf 'subjectAltName=DNS:panel.fixture.invalid\nextendedKeyUsage=serverAuth\n' > "$fixture/leaf.ext"
+          printf '%s\n' 'subjectAltName=DNS:panel.fixture.invalid' 'basicConstraints=critical,CA:FALSE' \
+            'keyUsage=critical,digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' \
+            'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid,issuer' > "$fixture/leaf.ext"
           openssl x509 -req -days 1 -in "$fixture/request.csr" -CA "$fixture/ca.crt" -CAkey "$fixture/ca.key" \
             -CAcreateserial -extfile "$fixture/leaf.ext" -out "$fixture/leaf.pem"
+          openssl verify -x509_strict -purpose sslserver -verify_hostname panel.fixture.invalid \
+            -CAfile "$fixture/ca.crt" "$fixture/leaf.pem"
           cat "$fixture/leaf.pem" "$fixture/ca.crt" > "$fixture/fullchain.pem"
           rm -- "$fixture/ca.key"
           docker network create --internal --subnet 11.78.0.0/28 "$net"
