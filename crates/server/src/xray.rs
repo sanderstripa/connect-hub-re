@@ -1,4 +1,4 @@
-//! First independent Xray integration: typed, loopback-only SOCKS and VLESS
+//! Independent Xray integration: typed, loopback-only network
 //! configurations with checked subprocess lifecycles. No shell is invoked.
 use connect_hub_domain::{Client, Connection, Protocol};
 use serde::Deserialize;
@@ -16,6 +16,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 use uuid::Uuid;
+mod transport;
+use transport::{Settings, Security, Transport};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -27,12 +29,14 @@ pub enum EngineError {
     DuplicateBind(String),
     #[error("connection {0}: protocol is not implemented by this adapter")]
     Unsupported(String),
-    #[error("connection {0}: advanced settings are not implemented; refusing to discard them")]
+    #[error("connection {0}: unsupported or invalid protocol/transport settings")]
     UnsupportedSettings(String),
     #[error("connection {0}: no eligible clients; refusing to launch an unauthenticated listener")]
     NoClients(String),
     #[error("connection {0}: client quotas are not enforced yet; refusing to activate this record")]
     Quota(String),
+    #[error("connection {0}: future expiry cannot be enforced by this runtime yet")]
+    Expiry(String),
     #[error("connection {0}: client credentials are invalid or duplicated")]
     Credentials(String),
     #[error("configured engine path is not a regular file")]
@@ -59,12 +63,16 @@ struct SocksCredential {
 #[serde(deny_unknown_fields)]
 struct VlessCredential {
     id: String,
+    #[serde(default)]
+    flow: String,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasswordCredential { password: String }
 
 /// The first adapter deliberately rejects every enabled configuration it cannot
 /// faithfully execute. Disabled records and expired/disabled clients are omitted.
-/// A local test configuration does not imply support for public TLS/REALITY,
-/// XHTTP, traffic quotas, advanced routing, or the remaining protocols.
+/// Public listeners, traffic quotas, future expiry and advanced routing remain blocked.
 pub fn render_local(records: &[(Connection, Vec<Client>)], now: i64) -> Result<Value, EngineError> {
     let mut bindings = HashSet::new();
     let mut inbounds = Vec::new();
@@ -77,10 +85,9 @@ pub fn render_local(records: &[(Connection, Vec<Client>)], now: i64) -> Result<V
         if config.port == 0 || !bindings.insert((config.listen, config.port)) {
             return Err(EngineError::DuplicateBind(key));
         }
-        if !config.settings.as_object().is_some_and(|o| o.is_empty()) {
-            return Err(EngineError::UnsupportedSettings(key));
-        }
-        if !matches!(config.protocol, Protocol::Socks | Protocol::Vless) {
+        let options: Settings = serde_json::from_value(config.settings.clone())
+            .map_err(|_|EngineError::UnsupportedSettings(key.clone()))?;
+        if !matches!(config.protocol, Protocol::Socks | Protocol::Http | Protocol::Vless | Protocol::Vmess | Protocol::Trojan | Protocol::Shadowsocks) {
             return Err(EngineError::Unsupported(key));
         }
         let eligible: Vec<_> = clients
@@ -105,10 +112,20 @@ pub fn render_local(records: &[(Connection, Vec<Client>)], now: i64) -> Result<V
         {
             return Err(EngineError::Credentials(key));
         }
+        if eligible.iter().any(|client|client.config.expires_at.is_some()) {
+            return Err(EngineError::Expiry(key));
+        }
+        let has_stream = matches!(config.protocol, Protocol::Vless|Protocol::Vmess|Protocol::Trojan);
+        if (!has_stream && (!matches!(&options.transport, Transport::Raw) || !matches!(&options.security, Security::None)))
+            || (config.protocol != Protocol::Shadowsocks && options.method.is_some())
+            || (matches!(&options.security, Security::Reality{..}) && config.protocol != Protocol::Vless) {
+            return Err(EngineError::UnsupportedSettings(key));
+        }
+        let stream = options.render_stream().ok_or_else(||EngineError::UnsupportedSettings(key.clone()))?;
         let mut unique = HashSet::new();
         let mut users = Vec::new();
         let settings = match config.protocol {
-            Protocol::Socks => {
+            Protocol::Socks | Protocol::Http => {
                 for client in eligible {
                     let item: SocksCredential =
                         serde_json::from_value(client.config.credentials.clone())
@@ -123,9 +140,11 @@ pub fn render_local(records: &[(Connection, Vec<Client>)], now: i64) -> Result<V
                     }
                     users.push(json!({"user":item.username,"pass":item.password}));
                 }
-                json!({"auth":"password","users":users,"udp":false})
+                if config.protocol == Protocol::Socks {
+                    json!({"auth":"password","users":users,"udp":false})
+                } else { json!({"users":users,"allowTransparent":false}) }
             }
-            Protocol::Vless => {
+            Protocol::Vless | Protocol::Vmess => {
                 for client in eligible {
                     let item: VlessCredential =
                         serde_json::from_value(client.config.credentials.clone())
@@ -135,16 +154,40 @@ pub fn render_local(records: &[(Connection, Vec<Client>)], now: i64) -> Result<V
                     if id.is_nil() || !unique.insert(id.to_string()) {
                         return Err(EngineError::Credentials(key));
                     }
-                    users.push(json!({"id":id.to_string()}));
+                    if !item.flow.is_empty() && !(config.protocol == Protocol::Vless && item.flow=="xtls-rprx-vision"
+                        && matches!(&options.transport, Transport::Raw) && !matches!(&options.security, Security::None)) {
+                        return Err(EngineError::Credentials(key));
+                    }
+                    let mut user = json!({"id":id.to_string()});
+                    if !item.flow.is_empty() { user["flow"]=json!(item.flow); }
+                    users.push(user);
                 }
-                json!({"users":users,"decryption":"none"})
+                if config.protocol == Protocol::Vless { json!({"users":users,"decryption":"none"}) }
+                else { json!({"users":users}) }
+            }
+            Protocol::Trojan | Protocol::Shadowsocks => {
+                // Initial Shadowsocks support deliberately uses a single modern AEAD account;
+                // SS2022 keys and multi-user operation require their own migration schema.
+                let method = options.method.as_deref().unwrap_or("aes-256-gcm");
+                if config.protocol == Protocol::Shadowsocks &&
+                    (!matches!(method,"aes-256-gcm"|"aes-128-gcm"|"chacha20-poly1305") || eligible.len()!=1) {
+                    return Err(EngineError::UnsupportedSettings(key));
+                }
+                for client in eligible {
+                    let item: PasswordCredential=serde_json::from_value(client.config.credentials.clone())
+                        .map_err(|_|EngineError::Credentials(key.clone()))?;
+                    if item.password.len()<16 || item.password.len()>256 || !unique.insert(item.password.clone()) {
+                        return Err(EngineError::Credentials(key));
+                    }
+                    users.push(json!({"password":item.password}));
+                }
+                if config.protocol==Protocol::Trojan {json!({"users":users})}
+                else {json!({"method":method,"password":users[0]["password"],"network":"tcp"})}
             }
             _ => return Err(EngineError::Unsupported(key)),
         };
         let mut inbound = json!({"tag":format!("connection-{}", connection.id),"listen":config.listen.to_string(),"port":config.port,"protocol":config.protocol.name(),"settings":settings});
-        if config.protocol == Protocol::Vless {
-            inbound["streamSettings"] = json!({"network":"raw","security":"none"});
-        }
+        if has_stream { inbound["streamSettings"] = stream; }
         inbounds.push(inbound);
     }
     if inbounds.is_empty() {
@@ -232,6 +275,7 @@ impl RunningEngine {
             _config: file,
         })
     }
+    pub fn exited(&mut self) -> Result<bool, EngineError> { Ok(self.child.try_wait()?.is_some()) }
     pub async fn wait(&mut self) -> Result<ExitStatus, EngineError> {
         Ok(self.child.wait().await?)
     }
@@ -314,4 +358,34 @@ mod tests {
             Err(EngineError::UnsupportedSettings(_))
         ));
     }
+    #[test]
+    fn rejects_expiry_and_unrecognized_stream_fields() {
+        let (mut connection,mut clients)=record();
+        clients[0].config.expires_at=Some(100);
+        assert!(matches!(render_local(&[(connection.clone(),clients.clone())],0),Err(EngineError::Expiry(_))));
+        clients[0].config.expires_at=None;
+        connection.config.protocol=Protocol::Vless;
+        clients[0].config.credentials=json!({"id":"93640058-3f65-43d9-820f-668c361d3055"});
+        connection.config.settings=json!({"transport":{"network":"xhttp","path":"/test","mode":"packet-up"}});
+        let config=render_local(&[(connection.clone(),clients.clone())],0).unwrap();
+        assert_eq!(config["inbounds"][0]["streamSettings"]["xhttpSettings"]["mode"],"packet-up");
+        connection.config.settings["transport"]["unknown"]=json!(true);
+        assert!(matches!(render_local(&[(connection,clients)],0),Err(EngineError::UnsupportedSettings(_))));
+    }
+    #[test]
+    fn maps_new_protocol_credentials_without_unauthenticated_defaults() {
+        let (connection,clients)=record();
+        for (protocol,credential,expected) in [
+            (Protocol::Http,json!({"username":"alice","password":"test"}),"users"),
+            (Protocol::Vmess,json!({"id":"93640058-3f65-43d9-820f-668c361d3055"}),"users"),
+            (Protocol::Trojan,json!({"password":"synthetic-long-password"}),"users"),
+            (Protocol::Shadowsocks,json!({"password":"synthetic-long-password"}),"password"),
+        ] {
+            let mut c=connection.clone(); c.config.protocol=protocol;
+            let mut k=clients.clone();k[0].config.credentials=credential;
+            let config=render_local(&[(c,k)],0).unwrap();
+            assert!(config["inbounds"][0]["settings"].get(expected).is_some());
+        }
+    }
+
 }

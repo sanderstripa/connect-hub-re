@@ -8,7 +8,7 @@ use axum::{
 };
 use connect_hub_domain::{
     Client, ClientDraft, Connection, ConnectionDraft, Dashboard, ErrorBody, Health, Identity,
-    LoginRequest,
+    LoginRequest, RuntimeAction, RuntimeStatus,
 };
 use sqlx::SqlitePool;
 use std::{
@@ -27,9 +27,13 @@ pub struct AppState {
     dummy_hash: String,
     login_attempts: Mutex<VecDeque<Instant>>,
     login_slots: Semaphore,
+    runtime: Mutex<crate::runtime::Runtime>,
 }
 impl AppState {
     pub async fn new(db: SqlitePool, origin: String) -> anyhow::Result<Arc<Self>> {
+        Self::with_xray(db, origin, None).await
+    }
+    pub async fn with_xray(db: SqlitePool, origin: String, binary: Option<PathBuf>) -> anyhow::Result<Arc<Self>> {
         let uri: axum::http::Uri = origin.parse()?;
         let scheme = uri.scheme_str().unwrap_or("");
         anyhow::ensure!(
@@ -54,6 +58,7 @@ impl AppState {
             dummy_hash,
             login_attempts: Mutex::new(VecDeque::new()),
             login_slots: Semaphore::new(2),
+            runtime: Mutex::new(crate::runtime::Runtime::new(binary)),
         }))
     }
 }
@@ -156,6 +161,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/auth/session", get(session))
         .route("/auth/logout", post(logout))
         .route("/dashboard", get(dashboard))
+        .route("/runtime/xray", get(runtime_status).post(runtime_action))
         .route("/connections", get(connections).post(connection_create))
         .route(
             "/connections/{id}",
@@ -206,7 +212,7 @@ async fn health(State(s): State<Arc<AppState>>) -> Result<Json<Health>, ApiError
         product: "Connect Hub Rust Edition".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         storage: "ready".into(),
-        runtime: "not_connected".into(),
+        runtime: "authentication_required".into(),
     }))
 }
 async fn login(
@@ -264,7 +270,10 @@ async fn dashboard(
     headers: HeaderMap,
 ) -> Result<Json<Dashboard>, ApiError> {
     identity(&s, &headers).await?;
-    Ok(Json(data::dashboard(&s.db).await?))
+    let mut dashboard=data::dashboard(&s.db).await?;
+    dashboard.runtime=serde_json::to_value(s.runtime.lock().await.status().phase)
+        .ok().and_then(|v|v.as_str().map(str::to_owned)).unwrap_or_else(||"unknown".into());
+    Ok(Json(dashboard))
 }
 async fn connections(
     State(s): State<Arc<AppState>>,
@@ -287,6 +296,10 @@ async fn connection_create(
     Json(input): Json<ConnectionDraft>,
 ) -> Result<(StatusCode, Json<Connection>), ApiError> {
     authorize_write(&s, &headers).await?;
+    let mut runtime=s.runtime.lock().await;
+    if runtime.running() {
+        return Err(ApiError(StatusCode::CONFLICT,"stop Xray before modifying connections or clients".into()));
+    }
     Ok((
         StatusCode::CREATED,
         Json(data::create_connection(&s.db, input).await?),
@@ -299,6 +312,10 @@ async fn connection_update(
     Json(input): Json<ConnectionDraft>,
 ) -> Result<Json<Connection>, ApiError> {
     authorize_write(&s, &headers).await?;
+    let mut runtime=s.runtime.lock().await;
+    if runtime.running() {
+        return Err(ApiError(StatusCode::CONFLICT,"stop Xray before modifying connections or clients".into()));
+    }
     Ok(Json(data::update_connection(&s.db, &id, input).await?))
 }
 async fn connection_delete(
@@ -307,6 +324,10 @@ async fn connection_delete(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     authorize_write(&s, &headers).await?;
+    let mut runtime=s.runtime.lock().await;
+    if runtime.running() {
+        return Err(ApiError(StatusCode::CONFLICT,"stop Xray before modifying connections or clients".into()));
+    }
     data::delete_connection(&s.db, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -333,6 +354,10 @@ async fn client_create(
     Json(input): Json<ClientDraft>,
 ) -> Result<(StatusCode, Json<Client>), ApiError> {
     authorize_write(&s, &headers).await?;
+    let mut runtime=s.runtime.lock().await;
+    if runtime.running() {
+        return Err(ApiError(StatusCode::CONFLICT,"stop Xray before modifying connections or clients".into()));
+    }
     Ok((
         StatusCode::CREATED,
         Json(data::create_client(&s.db, &id, input).await?),
@@ -345,6 +370,10 @@ async fn client_update(
     Json(input): Json<ClientDraft>,
 ) -> Result<Json<Client>, ApiError> {
     authorize_write(&s, &headers).await?;
+    let mut runtime=s.runtime.lock().await;
+    if runtime.running() {
+        return Err(ApiError(StatusCode::CONFLICT,"stop Xray before modifying connections or clients".into()));
+    }
     Ok(Json(data::update_client(&s.db, &id, &client, input).await?))
 }
 async fn client_delete(
@@ -353,6 +382,25 @@ async fn client_delete(
     Path((id, client)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     authorize_write(&s, &headers).await?;
+    let mut runtime=s.runtime.lock().await;
+    if runtime.running() {
+        return Err(ApiError(StatusCode::CONFLICT,"stop Xray before modifying connections or clients".into()));
+    }
     data::delete_client(&s.db, &id, &client).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn runtime_status(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Json<RuntimeStatus>, ApiError> {
+    identity(&s,&headers).await?;
+    Ok(Json(s.runtime.lock().await.status()))
+}
+async fn runtime_action(State(s): State<Arc<AppState>>, headers: HeaderMap, Json(action): Json<RuntimeAction>) -> Result<Json<RuntimeStatus>, ApiError> {
+    authorize_write(&s,&headers).await?;
+    // Own the action in a task: a browser disconnect must not interrupt a stop/start.
+    let task=tokio::spawn(async move {
+        s.runtime.lock().await.action(&s.db,action).await
+    });
+    let status=task.await.map_err(|_|ApiError::internal())?
+        .map_err(|error|ApiError(StatusCode::CONFLICT,error))?;
+    Ok(Json(status))
 }

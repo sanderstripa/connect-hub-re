@@ -2,7 +2,7 @@
 
 A standalone Rust control plane for server networking, developed by Sander Stripa.
 
-**Development milestone 0.1.0-alpha.1.** This is the first implementation stage, not a deployable network panel and not a production release. The service binds only to loopback. Configurations can be created, edited and deleted. The first Xray adapter can validate and run supported local-only SOCKS and basic VLESS records through dedicated CLI commands. Saving configuration in the panel does not open network ports or automatically launch the engine.
+**Development milestone 0.1.0-alpha.1 (network integration stage).** Not a production release. The service and adapter bind only to loopback. The web panel can explicitly validate, start, stop and restart an operator-provided Xray core. Saving configuration never activates it automatically.
 
 ## Workspace
 
@@ -31,14 +31,17 @@ The development service is intended for loopback only. A deployment-grade TLS in
 
 ## Local engine development
 
-Use an explicitly supplied, checksum-verified Xray executable. The adapter accepts only enabled loopback SOCKS and basic VLESS records with empty advanced settings, compatible client credentials and no quotas. Disabled and expired clients are excluded. SOCKS uses username/password credentials (`{"username":"…","password":"…"}`); basic VLESS uses a UUID (`{"id":"…"}`). No automatic key generation or public transport/TLS support is implied.
+Use an explicitly supplied, checksum-verified Xray executable. Run the server with `serve --xray-binary /path/to/xray` to enable the core controls on the dashboard. Without that argument the controls remain unavailable.
+
+The independent candidate generator supports local authenticated SOCKS/HTTP, basic VLESS/VMess, Trojan and single-account Shadowsocks AEAD. VLESS/VMess/Trojan transport settings accept the strict schema in [Xray settings](docs/xray.md), including RAW, WebSocket, gRPC, HTTPUpgrade and XHTTP, and selected TLS/REALITY fields. Unsupported settings are rejected, not ignored. Public listeners, future expirations and quotas cannot be activated yet. Disabled and already expired clients are excluded. Stop the core before editing any connection or client; the API prevents editing a running configuration. Process state is not a connectivity measurement.
 
 ```sh
 cargo run --locked -p connect-hub-server -- check-xray --binary /path/to/xray
 cargo run --locked -p connect-hub-server -- run-xray-local --binary /path/to/xray
+cargo run --locked -p connect-hub-server -- serve --xray-binary /path/to/xray
 ```
 
-The first command validates a private candidate with the real engine without starting it. The second runs the inspected candidate as a local child until interrupted. It does not alter configuration records, open a public port, apply changes automatically, or turn the web panel into a process supervisor. CI exercises local SOCKS and VLESS traffic against a pinned Xray release.
+These are alternative development modes; do not run the standalone child and the panel supervisor simultaneously against the same database/ports. The first command checks a candidate without activating it. The standalone command runs the candidate until interrupted. The panel supervisor performs explicit authenticated operations. Restart checks the candidate before stopping the process, but is not a zero-downtime/rollback deployment mechanism. No automatic start, public binding or external server changes are performed.
 
 ## Migration inventory
 

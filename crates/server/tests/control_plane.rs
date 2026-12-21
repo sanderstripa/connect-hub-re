@@ -253,3 +253,54 @@ async fn inventory_is_non_mutating_and_never_exports_row_values() {
     assert!(!json.contains("$argon2"));
     assert_eq!(before, std::fs::read(&path).unwrap());
 }
+
+#[tokio::test]
+async fn runtime_requires_administrator_and_origin_even_when_unconfigured() {
+    let (_directory,app,_db)=app().await;
+    let path="/api/v1/runtime/xray";
+    assert_eq!(call(&app,"GET",path,None,None,None).await.status(),StatusCode::UNAUTHORIZED);
+    let cookie=login(&app).await;
+    let observed:connect_hub_domain::RuntimeStatus=body(call(&app,"GET",path,Some(&cookie),None,None).await).await;
+    assert_eq!(observed.phase,connect_hub_domain::RuntimePhase::NotConfigured);
+    assert_eq!(call(&app,"POST",path,Some(&cookie),None,Some(json!("start"))).await.status(),StatusCode::FORBIDDEN);
+    assert_eq!(call(&app,"POST",path,Some(&cookie),Some(ORIGIN),Some(json!("start"))).await.status(),StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+#[ignore = "requires a verified external Xray core"]
+async fn runtime_api_controls_real_process_and_serializes_configuration_edits() {
+    use connect_hub_domain::{RuntimeStatus,RuntimePhase};
+    use tokio::net::TcpStream;
+    let directory=tempfile::tempdir().unwrap();
+    let db=data::open(&directory.path().join("runtime.sqlite")).await.unwrap();
+    auth::create_admin(&db,"admin",PASSWORD.into()).await.unwrap();
+    let binary=std::env::var_os("CONNECT_HUB_XRAY_TEST_BINARY").unwrap().into();
+    let app=http::router(http::AppState::with_xray(db.clone(),ORIGIN.into(),Some(binary)).await.unwrap(),None);
+    let cookie=login(&app).await;
+    let port=std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let record:Connection=body(call(&app,"POST","/api/v1/connections",Some(&cookie),Some(ORIGIN),Some(json!({"name":"fixture","protocol":"socks","listen":"127.0.0.1","port":port,"enabled":true}))).await).await;
+    let path=format!("/api/v1/connections/{}/clients",record.id);
+    let client:Client=body(call(&app,"POST",&path,Some(&cookie),Some(ORIGIN),Some(json!({"name":"device","enabled":true,"credentials":{"username":"alice","password":"secret"}}))).await).await;
+    let endpoint="/api/v1/runtime/xray";
+    for action in ["validate","start"] {
+        let result=call(&app,"POST",endpoint,Some(&cookie),Some(ORIGIN),Some(json!(action))).await;
+        assert_eq!(result.status(),StatusCode::OK);
+        let result:RuntimeStatus=body(result).await;
+        assert_eq!(result.phase,if action=="start"{RuntimePhase::Running}else{RuntimePhase::Stopped});
+    }
+    assert!(TcpStream::connect(("127.0.0.1",port)).await.is_ok());
+    let client_path=format!("{path}/{}",client.id);
+    assert_eq!(call(&app,"DELETE",&client_path,Some(&cookie),Some(ORIGIN),None).await.status(),StatusCode::CONFLICT);
+    let restart=call(&app,"POST",endpoint,Some(&cookie),Some(ORIGIN),Some(json!("restart"))).await;
+    assert_eq!(restart.status(),StatusCode::OK);
+    let status:RuntimeStatus=body(restart).await;
+    assert_eq!(status.phase,RuntimePhase::Running);
+    assert!(TcpStream::connect(("127.0.0.1",port)).await.is_ok());
+    let stop=call(&app,"POST",endpoint,Some(&cookie),Some(ORIGIN),Some(json!("stop"))).await;
+    assert_eq!(stop.status(),StatusCode::OK);
+    let status:RuntimeStatus=body(stop).await;
+    assert_eq!(status.phase,RuntimePhase::Stopped);
+    assert!(TcpStream::connect(("127.0.0.1",port)).await.is_err());
+    assert_eq!(call(&app,"DELETE",&client_path,Some(&cookie),Some(ORIGIN),None).await.status(),StatusCode::NO_CONTENT);
+    assert_eq!(call(&app,"POST",endpoint,Some(&cookie),Some(ORIGIN),Some(json!("start"))).await.status(),StatusCode::CONFLICT);
+}

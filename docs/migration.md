@@ -9,8 +9,9 @@ Functional baseline: Connect Hub 1.3.1. This document distinguishes implemented 
 | SQLite | Initial implementation | Persistence, backup/recovery, migration/restart tests |
 | PostgreSQL | Pending | Schema parity, transactions and database portability |
 | Connections and clients | Metadata and CRUD implemented | Preserve real protocol parameters and secret values; quota, expiry, statistics, link generation and enforcement |
-| Xray — SOCKS and basic VLESS | Local-only adapter implemented; real engine test in CI | Public transport, TLS/REALITY, configuration apply/rollback, stats and quota enforcement |
-| VMess, Trojan, Shadowsocks, WireGuard and other Xray protocols | Pending adapter | Configuration validation, actual engine launch, client traffic, reload and rollback |
+| Xray — SOCKS, VLESS, HTTP | Local adapter and authenticated process-control API; typed transport settings | Public listener policy, full TLS/REALITY interoperability, atomic apply/rollback, stats and quota/expiry enforcement |
+| VMess, Trojan, Shadowsocks | Initial local adapter (single-account AEAD for Shadowsocks) | Full credentials, SS2022, traffic, stats and quota/expiry interoperability |
+| WireGuard and other Xray protocols | Pending adapter | Configuration validation, real traffic, reload and rollback |
 | Sudoku | Pending adapter | Key compatibility, device whitelist, native transport and profile export |
 | MTProto, TUIC, AmneziaWG, additional integrations | Pending adapter | Independent engine and protocol-specific acceptance tests |
 | Subscriptions, QR, API integration | Pending | Exact observable behavior and credential preservation |
@@ -32,4 +33,4 @@ Before a real cutover: make and verify a restorable backup, run a dry-run invent
 
 ## Delivery approach
 
-Commit independently working slices with tests. No production release or migration instruction for a live server until the entire matrix has observable acceptance evidence. The first stage provides configuration APIs and a browser workspace, not a working full VPN control plane.
+Commit independently working slices with tests. No production release or migration instruction for a live server until the entire matrix has observable acceptance evidence. The current stage provides configuration APIs, a browser workspace and a local-only Xray process supervisor, not a working full VPN control plane.

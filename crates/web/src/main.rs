@@ -1,6 +1,6 @@
 mod api;
 use connect_hub_domain::{
-    Client, ClientDraft, Connection, ConnectionDraft, Dashboard, Identity, LoginRequest, Protocol,
+    Client, ClientDraft, Connection, ConnectionDraft, Dashboard, Identity, LoginRequest, Protocol, RuntimeAction, RuntimeStatus, RuntimePhase,
 };
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
@@ -83,8 +83,62 @@ fn Overview() -> impl IntoView {
         }
     });
     view! {<h1>"Главная"</h1><p class="error" role="alert">{move||error.get()}</p>
-        {move||data.get().map(|d|view!{<div class="metrics"><div class="card"><span>"Подключения"</span><strong>{d.connections}</strong></div><div class="card"><span>"Клиенты"</span><strong>{d.clients}</strong></div><div class="card"><span>"Запрошено включение"</span><strong>{d.enabled_connections}</strong></div></div><div class="card status"><div>"Сетевые компоненты"</div><strong>"Не подключены"</strong><p class="muted">"Конфигурации сохраняются, но сетевой трафик еще не обслуживается."</p><p class="muted">"Версия "{d.version}</p></div>})}
+        {move||data.get().map(|d|view!{<div class="metrics"><div class="card"><span>"Подключения"</span><strong>{d.connections}</strong></div><div class="card"><span>"Клиенты"</span><strong>{d.clients}</strong></div><div class="card"><span>"Запрошено включение"</span><strong>{d.enabled_connections}</strong></div></div><p class="muted">"Версия "{d.version}</p>})}
+        <XrayControl/>
     }
+}
+#[component]
+fn XrayControl() -> impl IntoView {
+    let status=RwSignal::new(None::<RuntimeStatus>);
+    let busy=RwSignal::new(false);
+    let error=RwSignal::new(String::new());
+    let refresh=move || {
+        busy.set(true);
+        spawn_local(async move{
+            match api::get("/runtime/xray").await {
+                Ok(value)=>{status.set(Some(value));error.set(String::new());},
+                Err(e)=>{status.set(None);error.set(e);}
+            }
+            busy.set(false);
+        });
+    };
+    refresh();
+    let action=move |action:RuntimeAction| {
+        if busy.get_untracked(){return;}
+        busy.set(true);
+        error.set(String::new());
+        spawn_local(async move{
+            match api::post("/runtime/xray",&action).await {
+                Ok(value)=>status.set(Some(value)),
+                Err(e)=>{
+                    error.set(e);
+                    status.set(api::get("/runtime/xray").await.ok());
+                }
+            }
+            busy.set(false);
+        });
+    };
+    let configured=move||status.get().is_some_and(|s|s.phase!=RuntimePhase::NotConfigured);
+    let running=move||status.get().is_some_and(|s|s.phase==RuntimePhase::Running);
+    view!{<div class="card status"><div class="section-heading"><h2>"Xray Core"</h2><button disabled=move||busy.get() on:click=move|_|refresh()>"Обновить статус"</button></div>
+        <strong>{move||match status.get().map(|s|s.phase){
+            Some(RuntimePhase::NotConfigured)=>"Исполняемый файл не задан",
+            Some(RuntimePhase::Stopped)=>"Остановлен",
+            Some(RuntimePhase::Running)=>"Процесс запущен",
+            Some(RuntimePhase::Failed)=>"Ошибка процесса",
+            None=>"Статус неизвестен",
+        }}</strong>
+        <p class="muted">{move||status.get().map(|s|format!("Подключений в активной конфигурации: {}",s.active_connections)).unwrap_or_default()}</p>
+        <p class="muted">"Локальный режим. Перед изменением подключений или клиентов остановите ядро. Запущенный процесс не гарантирует доступность каждого протокола."</p>
+        <p role="status">{move||status.get().and_then(|s|s.message).unwrap_or_default()}</p>
+        <p class="error" role="alert">{move||error.get()}</p>
+        <div class="actions">
+            <button disabled=move||busy.get()||!configured() on:click=move|_|action(RuntimeAction::Validate)>"Проверить конфигурацию"</button>
+            <button class="primary" disabled=move||busy.get()||!configured()||running() on:click=move|_|action(RuntimeAction::Start)>"Запустить"</button>
+            <button disabled=move||busy.get()||!running() on:click=move|_|{if confirm("Остановить Xray? Все активные подключения будут разорваны."){action(RuntimeAction::Stop);}}>"Остановить"</button>
+            <button disabled=move||busy.get()||!running() on:click=move|_|{if confirm("Перезапустить Xray? Активные подключения будут разорваны."){action(RuntimeAction::Restart);}}>"Перезапустить"</button>
+        </div>
+    </div>}
 }
 #[derive(Clone)]
 enum ConnectionEdit {
@@ -146,7 +200,7 @@ fn Connections() -> impl IntoView {
         {move||if list.get().is_empty(){Some(view!{<p class="muted">"Нет конфигураций подключений."</p>})}else{None}}
         {move||list.get().into_iter().map(|c|{let id=c.id.clone();let highlight=id.clone();let edit=c.clone();view!{<div class="connection-row" class:selected=move||selected.get().as_deref()==Some(highlight.as_str())><button class="connection-select" on:click=move|_|{clients.set(vec![]);selected.set(Some(id.clone()));refresh_clients(selected,clients,error);}><strong>{c.config.name}</strong><span>{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</span></button><button aria-label="Изменить подключение" on:click=move|_|editor.set(Some(ConnectionEdit::Existing(edit.clone())))>"Изменить"</button></div>}}).collect_view()}
       </div><div class="card detail">
-      {move||{let id=selected.get();let row=list.get().into_iter().find(|c|Some(&c.id)==id.as_ref());row.map(|c|{let add=c.id.clone();let remove=c.id.clone();view!{<div class="section-heading"><div><h2>{c.config.name}</h2><p class="muted">{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</p></div><button class="danger" on:click=move|_|{if confirm("Удалить подключение и все его записи клиентов?"){let path=format!("/connections/{remove}");spawn_local(async move{match api::delete(&path).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div><p class="muted">"Запрошенное состояние: "{if c.config.enabled{"включено"}else{"выключено"}}" · Ядро не подключено"</p><div class="section-heading"><h2>"Клиенты"</h2><button class="primary" on:click=move|_|client_editor.set(Some(ClientEdit::New(add.clone())))>"Создать клиента"</button></div>}})}}
+      {move||{let id=selected.get();let row=list.get().into_iter().find(|c|Some(&c.id)==id.as_ref());row.map(|c|{let add=c.id.clone();let remove=c.id.clone();view!{<div class="section-heading"><div><h2>{c.config.name}</h2><p class="muted">{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</p></div><button class="danger" on:click=move|_|{if confirm("Удалить подключение и все его записи клиентов?"){let path=format!("/connections/{remove}");spawn_local(async move{match api::delete(&path).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div><p class="muted">"Запрошенное состояние: "{if c.config.enabled{"включено"}else{"выключено"}}" · Фактический статус Xray — на главной"</p><div class="section-heading"><h2>"Клиенты"</h2><button class="primary" on:click=move|_|client_editor.set(Some(ClientEdit::New(add.clone())))>"Создать клиента"</button></div>}})}}
       {move||clients.get().into_iter().map(|c|{let edit=c.clone();let path=format!("/connections/{}/clients/{}",c.connection_id,c.id);view!{<div class="client-row"><div><strong>{c.config.name}</strong><p class="muted">{if c.config.enabled{"Включён"}else{"Выключен"}}</p></div><button on:click=move|_|client_editor.set(Some(ClientEdit::Existing(edit.clone())))>"Изменить"</button><button class="danger" on:click=move|_|{if confirm("Удалить запись клиента?"){let p=path.clone();spawn_local(async move{match api::delete(&p).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div>}}).collect_view()}
       </div></div>
       {move||editor.get().map(|value|view!{<ConnectionEditor value editor reload/>})}
@@ -165,7 +219,7 @@ fn ConnectionEditor(
             ConnectionDraft {
                 name: String::new(),
                 protocol: Protocol::Vless,
-                listen: "0.0.0.0".parse().unwrap(),
+                listen: "127.0.0.1".parse().unwrap(),
                 port: 443,
                 enabled: false,
                 settings: serde_json::json!({}),
@@ -188,7 +242,7 @@ fn ConnectionEditor(
       <div class="fields"><label>"Адрес"<input required prop:value=move||listen.get() on:input=move|e|listen.set(event_target_value(&e))/></label><label>"Порт"<input type="number" min="1" max="65535" required prop:value=move||port.get() on:input=move|e|port.set(event_target_value(&e))/></label></div>
       <label class="check"><input type="checkbox" prop:checked=move||enabled.get() on:change=move|e|enabled.set(event_target_checked(&e))/>"Запросить включение"</label>
       <label>"Дополнительная конфигурация (JSON)"<textarea rows="5" prop:value=move||settings.get() on:input=move|e|settings.set(event_target_value(&e))></textarea></label>
-      <p class="muted">"Сетевое ядро еще не подключено; сохранение не открывает сетевой порт."</p><p class="error" role="alert">{move||error.get()}</p>
+      <p class="muted">"Сохранение не открывает порт. Для проверки и запуска перейдите на главную. В режиме разработки разрешены только локальные адреса."</p><p class="error" role="alert">{move||error.get()}</p>
       <div class="actions"><button type="button" disabled=move||busy.get() on:click=move|_|editor.set(None)>"Отмена"</button><button class="primary" disabled=move||busy.get()>"Сохранить"</button></div>
     </form></div>}
 }

@@ -78,7 +78,8 @@ jobs:
           echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $RUNNER_TEMP/xray.zip" | sha256sum --check
           unzip -q "$RUNNER_TEMP/xray.zip" xray geoip.dat geosite.dat -d "$RUNNER_TEMP/xray"
           chmod 700 "$RUNNER_TEMP/xray/xray"
-      - name: Exercise local SOCKS and VLESS traffic with the real engine
+      - name: Exercise protocol candidates and real loopback traffic with the real engine
         run: |
           export CONNECT_HUB_XRAY_TEST_BINARY="$RUNNER_TEMP/xray/xray"
           cargo test --locked -p connect-hub-server --test xray_live -- --ignored --test-threads=1
+          cargo test --locked -p connect-hub-server --test control_plane -- --ignored --test-threads=1

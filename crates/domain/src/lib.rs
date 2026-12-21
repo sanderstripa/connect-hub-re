@@ -233,3 +233,18 @@ mod tests {
         assert_eq!(c.validate(), Err(ValidationError::Quota));
     }
 }
+
+/// Process state is an observation, not a claim of end-to-end connectivity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimePhase { NotConfigured, Stopped, Running, Failed }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeStatus {
+    pub phase: RuntimePhase,
+    pub active_connections: usize,
+    pub started_at: Option<i64>,
+    pub message: Option<String>,
+}
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeAction { Validate, Start, Stop, Restart }
