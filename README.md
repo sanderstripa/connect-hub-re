@@ -35,7 +35,7 @@ SQLite remains the default. PostgreSQL uses the same typed CRUD, authentication 
 
 ## Private profile export
 
-See [Subscriptions](docs/subscriptions.md) for the authenticated export API, native configurations and link lists. This initial stage does not publish client-facing subscription URLs or generate QR codes.
+See [Subscriptions](docs/subscriptions.md) for the authenticated export API, native configurations, link lists and locally generated QR codes. This initial stage does not publish client-facing subscription URLs.
 
 ## Local engine development
 

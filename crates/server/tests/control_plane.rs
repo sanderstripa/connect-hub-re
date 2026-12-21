@@ -351,7 +351,31 @@ async fn private_subscription_export_is_exact_ordered_and_fail_closed(){
         assert!(text.contains(c.config.credentials["private_key"].as_str().unwrap()),"native client key not preserved");
         assert!(profiles["profiles"][i]["link"].is_null());
     }
+    // SVG contains grid geometry only; decode the actual generated symbol
+    // using an independent implementation in the CI control-plane job.
+    let qr_link:Value=body(call(&app,"POST",path,Some(&cookie),Some(ORIGIN),Some(json!({"format":"qr","entries":[entry(&hy,&h)]}))).await).await;
+    let qr_config:Value=body(call(&app,"POST",path,Some(&cookie),Some(ORIGIN),Some(json!({"format":"qr","entries":[entry(&w,&p)]}))).await).await;
+    for (qr,expected) in [
+        (&qr_link,expected.lines().next().unwrap()),
+        (&qr_config,profiles["profiles"][0]["config"].as_str().unwrap()),
+    ]{
+        let svg=qr["data"].as_str().expect("QR SVG");
+        assert!(svg.starts_with("<svg ")&&svg.ends_with("</svg>")&&!svg.contains(expected),"QR must use grid markup, not interpolate credentials");
+        if std::env::var_os("CONNECT_HUB_QR_TEST").is_some(){
+            let directory=tempfile::tempdir().unwrap();
+            let svg_path=directory.path().join("profile.svg");let png_path=directory.path().join("profile.png");
+            std::fs::write(&svg_path,svg).unwrap();
+            let width:i32=svg.split("width=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+            let pixels=(width*8).to_string();
+            let rendered=std::process::Command::new("rsvg-convert").args(["-w",&pixels,"-h",&pixels,"-o"]).arg(&png_path).arg(&svg_path).output().unwrap();
+            assert!(rendered.status.success(),"QR rasterization failed");
+            let decoded=std::process::Command::new("zbarimg").args(["--quiet","--raw"]).arg(&png_path).output().unwrap();
+            assert!(decoded.status.success(),"independent QR decode failed");
+            assert!(decoded.stdout.strip_suffix(b"\n")==Some(expected.as_bytes()),"QR payload changed");
+        }
+    }
     for bad in [
+        json!({"format":"qr","entries":selection}),
         json!({"format":"links","entries":[entry(&w,&p)]}),
         json!({"format":"links","entries":[entry(&hy,&h),entry(&hy,&h)]}),
         json!({"format":"links","entries":[]}),

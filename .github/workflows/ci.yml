@@ -18,7 +18,13 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Format source for review
         run: cargo fmt --all
+      - name: Install independent QR verification tools (CI only)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends librsvg2-bin zbar-tools
       - name: Test domain and server
+        env:
+          CONNECT_HUB_QR_TEST: "1"
         run: cargo test --locked -p connect-hub-domain -p connect-hub-server
       - name: Build server
         run: cargo build --locked --release -p connect-hub-server

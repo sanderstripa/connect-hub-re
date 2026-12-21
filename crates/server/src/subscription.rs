@@ -12,7 +12,7 @@ const MAX_OUTPUT:usize=1024*1024;
 
 #[derive(Clone,Copy,Deserialize,Serialize,PartialEq,Eq)]
 #[serde(rename_all="kebab-case")]
-pub enum Format{Profiles,Links,Base64}
+pub enum Format{Profiles,Links,Base64,Qr}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry{
@@ -62,6 +62,8 @@ pub enum Error{
     Invalid,
     #[error("Sudoku export requires the configured Sudoku executable")]
     Engine,
+    #[error("a QR code requires exactly one supported profile and a payload that fits")]
+    Qr,
     #[error("export exceeds the response size limit")]
     Size,
 }
@@ -80,6 +82,7 @@ fn host(s:&str)->Result<String,Error>{
 impl Request{
     pub fn validate(&self)->Result<(),Error>{
         if self.entries.is_empty()||self.entries.len()>MAX_ENTRIES{return Err(Error::Selection);}
+        if self.format==Format::Qr&&self.entries.len()!=1{return Err(Error::Qr);}
         let mut selected=HashSet::new();
         for e in &self.entries{
             if e.connection_id.len()>128||e.client_id.len()>128||!selected.insert((&e.connection_id,&e.client_id)){return Err(Error::Selection);}
@@ -109,7 +112,7 @@ async fn one(record:&Connection,clients:&[Client],c:&Client,e:&Entry,now:i64,sud
             (Some(p.link),Some(p.config))
         }
         Protocol::Wireguard|Protocol::Amneziawg=>{
-            if format!=Format::Profiles{return Err(Error::Unsupported);}
+            if !matches!(format,Format::Profiles|Format::Qr){return Err(Error::Unsupported);}
             let request=AwgProfileRequest{server_host};
             let p=if record.config.protocol==Protocol::Wireguard{awg::wireguard_profile(record,c,&request,now)}else{awg::profile(record,c,&request,now)}.map_err(invalid)?;
             (None,Some(Value::String(p.config)))
@@ -140,6 +143,10 @@ pub async fn export(request:Request,snapshot:&[(Connection,Vec<Client>)],now:i64
     }
     let (profiles,data)=if request.format==Format::Profiles{
         (Some(profiles),None)
+    }else if request.format==Format::Qr{
+        let p=&profiles[0];
+        let payload=p.link.as_deref().or_else(||p.config.as_ref().and_then(Value::as_str)).ok_or(Error::Unsupported)?;
+        (None,Some(qr_svg(payload)?))
     }else{
         let mut links=String::new();
         for p in &profiles{links.push_str(p.link.as_deref().ok_or(Error::Unsupported)?);links.push('\n');}
@@ -147,4 +154,24 @@ pub async fn export(request:Request,snapshot:&[(Connection,Vec<Client>)],now:i64
         (None,Some(data))
     };
     Ok(Export{format:request.format,profiles,data})
+}
+
+/// Encode the exact selected native link or tunnel configuration, with four
+/// modules of quiet zone. Only fixed SVG markup and numeric grid coordinates
+/// are rendered; credential text is never interpolated into SVG markup.
+fn qr_svg(payload:&str)->Result<String,Error>{
+    use qrcodegen::{QrCode,QrCodeEcc};
+    use std::fmt::Write as _;
+    if payload.is_empty()||payload.len()>2953{return Err(Error::Qr);}
+    let qr=QrCode::encode_binary(payload.as_bytes(),QrCodeEcc::Medium).map_err(|_|Error::Qr)?;
+    let size=qr.size();
+    let side=size+8;
+    let mut svg=format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}" viewBox="0 0 {side} {side}" shape-rendering="crispEdges"><rect width="{side}" height="{side}" fill="#fff"/><path fill="#000" d=""##);
+    for y in 0..size{
+        for x in 0..size{
+            if qr.get_module(x,y){write!(svg,"M{},{}h1v1h-1z",x+4,y+4).map_err(|_|Error::Qr)?;}
+        }
+    }
+    svg.push_str("\"/></svg>");
+    Ok(svg)
 }
