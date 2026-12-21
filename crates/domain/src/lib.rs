@@ -6,29 +6,62 @@ use std::net::IpAddr;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Protocol {
-    Vless, Vmess, Trojan, Shadowsocks, Wireguard, Socks, Http,
-    DokodemoDoor, Sudoku, Mtproto, Tuic, Hysteria2, Amneziawg,
+    Vless,
+    Vmess,
+    Trojan,
+    Shadowsocks,
+    Wireguard,
+    Socks,
+    Http,
+    DokodemoDoor,
+    Sudoku,
+    Mtproto,
+    Tuic,
+    Hysteria2,
+    Amneziawg,
 }
 
 impl Protocol {
-    pub const ALL: [Self; 13] = [Self::Vless, Self::Vmess, Self::Trojan,
-        Self::Shadowsocks, Self::Wireguard, Self::Socks, Self::Http,
-        Self::DokodemoDoor, Self::Sudoku, Self::Mtproto, Self::Tuic,
-        Self::Hysteria2, Self::Amneziawg];
+    pub const ALL: [Self; 13] = [
+        Self::Vless,
+        Self::Vmess,
+        Self::Trojan,
+        Self::Shadowsocks,
+        Self::Wireguard,
+        Self::Socks,
+        Self::Http,
+        Self::DokodemoDoor,
+        Self::Sudoku,
+        Self::Mtproto,
+        Self::Tuic,
+        Self::Hysteria2,
+        Self::Amneziawg,
+    ];
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Vless => "vless", Self::Vmess => "vmess", Self::Trojan => "trojan",
-            Self::Shadowsocks => "shadowsocks", Self::Wireguard => "wireguard",
-            Self::Socks => "socks", Self::Http => "http", Self::DokodemoDoor => "dokodemo-door",
-            Self::Sudoku => "sudoku", Self::Mtproto => "mtproto", Self::Tuic => "tuic",
-            Self::Hysteria2 => "hysteria2", Self::Amneziawg => "amneziawg",
+            Self::Vless => "vless",
+            Self::Vmess => "vmess",
+            Self::Trojan => "trojan",
+            Self::Shadowsocks => "shadowsocks",
+            Self::Wireguard => "wireguard",
+            Self::Socks => "socks",
+            Self::Http => "http",
+            Self::DokodemoDoor => "dokodemo-door",
+            Self::Sudoku => "sudoku",
+            Self::Mtproto => "mtproto",
+            Self::Tuic => "tuic",
+            Self::Hysteria2 => "hysteria2",
+            Self::Amneziawg => "amneziawg",
         }
     }
 }
 impl std::str::FromStr for Protocol {
     type Err = ValidationError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::ALL.into_iter().find(|p| p.name() == s).ok_or(ValidationError::Protocol)
+        Self::ALL
+            .into_iter()
+            .find(|p| p.name() == s)
+            .ok_or(ValidationError::Protocol)
     }
 }
 
@@ -75,7 +108,9 @@ pub struct Client {
     pub updated_at: i64,
 }
 
-fn empty_object() -> Value { serde_json::json!({}) }
+fn empty_object() -> Value {
+    serde_json::json!({})
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ValidationError {
@@ -94,37 +129,69 @@ pub enum ValidationError {
 }
 fn validate_name(s: &str) -> Result<(), ValidationError> {
     let n = s.trim().chars().count();
-    if n == 0 || n > 100 || s.chars().any(char::is_control) { Err(ValidationError::Name) } else { Ok(()) }
+    if n == 0 || n > 100 || s.chars().any(char::is_control) {
+        Err(ValidationError::Name)
+    } else {
+        Ok(())
+    }
 }
 fn validate_object(v: &Value) -> Result<(), ValidationError> {
-    if !v.is_object() || v.to_string().len() > 65_536 { Err(ValidationError::Configuration) } else { Ok(()) }
+    if !v.is_object() || v.to_string().len() > 65_536 {
+        Err(ValidationError::Configuration)
+    } else {
+        Ok(())
+    }
 }
 impl ConnectionDraft {
     pub fn validate(&self) -> Result<(), ValidationError> {
         validate_name(&self.name)?;
-        if self.port == 0 { return Err(ValidationError::Port); }
+        if self.port == 0 {
+            return Err(ValidationError::Port);
+        }
         validate_object(&self.settings)
     }
 }
 impl ClientDraft {
     pub fn validate(&self) -> Result<(), ValidationError> {
         validate_name(&self.name)?;
-        if self.quota_bytes.is_some_and(|n| n < 0) { return Err(ValidationError::Quota); }
-        if self.expires_at.is_some_and(|n| n < 0) { return Err(ValidationError::Expiry); }
+        if self.quota_bytes.is_some_and(|n| n < 0) {
+            return Err(ValidationError::Quota);
+        }
+        if self.expires_at.is_some_and(|n| n < 0) {
+            return Err(ValidationError::Expiry);
+        }
         validate_object(&self.credentials)
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LoginRequest { pub username: String, pub password: String }
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Identity { pub username: String }
+pub struct Identity {
+    pub username: String,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Health { pub product: String, pub version: String, pub storage: String, pub runtime: String }
+pub struct Health {
+    pub product: String,
+    pub version: String,
+    pub storage: String,
+    pub runtime: String,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Dashboard { pub connections: i64, pub clients: i64, pub enabled_connections: i64, pub runtime: String, pub version: String }
+pub struct Dashboard {
+    pub connections: i64,
+    pub clients: i64,
+    pub enabled_connections: i64,
+    pub runtime: String,
+    pub version: String,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ErrorBody { pub error: String }
+pub struct ErrorBody {
+    pub error: String,
+}
 
 #[cfg(test)]
 mod tests {
@@ -138,17 +205,31 @@ mod tests {
     }
     #[test]
     fn rejects_invalid_input() {
-        let mut d = ConnectionDraft { name: "test".into(), protocol: Protocol::Vless,
-            listen: "127.0.0.1".parse().unwrap(), port: 0, enabled: false, settings: empty_object() };
+        let mut d = ConnectionDraft {
+            name: "test".into(),
+            protocol: Protocol::Vless,
+            listen: "127.0.0.1".parse().unwrap(),
+            port: 0,
+            enabled: false,
+            settings: empty_object(),
+        };
         assert_eq!(d.validate(), Err(ValidationError::Port));
-        d.port = 443; d.settings = serde_json::json!([]);
+        d.port = 443;
+        d.settings = serde_json::json!([]);
         assert_eq!(d.validate(), Err(ValidationError::Configuration));
-        d.settings = empty_object(); d.name = "\n".into();
+        d.settings = empty_object();
+        d.name = "\n".into();
         assert_eq!(d.validate(), Err(ValidationError::Name));
     }
     #[test]
     fn client_quota_is_validated() {
-        let c = ClientDraft { name: "device".into(), enabled: true, quota_bytes: Some(-1), expires_at: None, credentials: empty_object() };
+        let c = ClientDraft {
+            name: "device".into(),
+            enabled: true,
+            quota_bytes: Some(-1),
+            expires_at: None,
+            credentials: empty_object(),
+        };
         assert_eq!(c.validate(), Err(ValidationError::Quota));
     }
 }

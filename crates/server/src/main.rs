@@ -3,87 +3,149 @@ use connect_hub_server::{auth, data, http, inspect, xray};
 use std::{net::SocketAddr, path::PathBuf};
 
 #[derive(Parser)]
-#[command(name="connect-hub", version, about="Connect Hub Rust Edition")]
+#[command(name = "connect-hub", version, about = "Connect Hub Rust Edition")]
 struct Cli {
-    #[arg(long, global=true, env="CONNECT_HUB_DATABASE", default_value="data/connect-hub.sqlite")]
+    #[arg(
+        long,
+        global = true,
+        env = "CONNECT_HUB_DATABASE",
+        default_value = "data/connect-hub.sqlite"
+    )]
     database: PathBuf,
-    #[command(subcommand)] command: Command,
+    #[command(subcommand)]
+    command: Command,
 }
 #[derive(Subcommand)]
 enum Command {
     /// Initialize private storage and create an administrator interactively.
-    CreateAdmin { #[arg(long)] username: String },
+    CreateAdmin {
+        #[arg(long)]
+        username: String,
+    },
     /// Run the local development/control-plane server.
     Serve {
-        #[arg(long,env="CONNECT_HUB_BIND",default_value="127.0.0.1:8080")]
+        #[arg(long, env = "CONNECT_HUB_BIND", default_value = "127.0.0.1:8080")]
         bind: SocketAddr,
-        #[arg(long,env="CONNECT_HUB_ORIGIN",default_value="http://127.0.0.1:8080")]
+        #[arg(
+            long,
+            env = "CONNECT_HUB_ORIGIN",
+            default_value = "http://127.0.0.1:8080"
+        )]
         origin: String,
-        #[arg(long,env="CONNECT_HUB_UI_DIR",default_value="crates/web/dist")]
+        #[arg(long, env = "CONNECT_HUB_UI_DIR", default_value = "crates/web/dist")]
         ui_dir: PathBuf,
-        #[arg(long)] api_only: bool,
+        #[arg(long)]
+        api_only: bool,
     },
     /// Validate enabled loopback SOCKS/VLESS records using an explicitly provided Xray core.
-    CheckXray { #[arg(long)] binary: PathBuf },
+    CheckXray {
+        #[arg(long)]
+        binary: PathBuf,
+    },
     /// Run supported local-only network records until interrupted.
-    RunXrayLocal { #[arg(long)] binary: PathBuf },
+    RunXrayLocal {
+        #[arg(long)]
+        binary: PathBuf,
+    },
     /// Inspect a supplied existing SQLite database without modifying it or exporting credentials.
-    InspectData { #[arg(long)] source: PathBuf },
+    InspectData {
+        #[arg(long)]
+        source: PathBuf,
+    },
 }
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_|"info".into())).init();
-    let cli=Cli::parse();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+    let cli = Cli::parse();
     match cli.command {
         Command::CreateAdmin { username } => {
-            let pw=rpassword::prompt_password("Choose administrator password (at least 12 bytes): ")?;
-            let confirmation=rpassword::prompt_password("Confirm password: ")?;
-            anyhow::ensure!(pw==confirmation,"passwords do not match");
-            let db=data::open(&cli.database).await?;
-            auth::create_admin(&db,&username,pw).await?;
+            let pw =
+                rpassword::prompt_password("Choose administrator password (at least 12 bytes): ")?;
+            let confirmation = rpassword::prompt_password("Confirm password: ")?;
+            anyhow::ensure!(pw == confirmation, "passwords do not match");
+            let db = data::open(&cli.database).await?;
+            auth::create_admin(&db, &username, pw).await?;
             println!("Administrator created. Start the server with connect-hub serve.");
         }
         Command::InspectData { source } => {
-            let inv=inspect::inventory(&source).await?;
+            let inv = inspect::inventory(&source).await?;
             println!("{}", serde_json::to_string_pretty(&inv)?);
         }
         Command::CheckXray { binary } => {
-            anyhow::ensure!(cli.database.is_file(), "configuration database does not exist");
+            anyhow::ensure!(
+                cli.database.is_file(),
+                "configuration database does not exist"
+            );
             let db = data::open(&cli.database).await?;
-            let config = xray::render_local(&xray::stored_records(&db).await?, connect_hub_server::now())?;
+            let config =
+                xray::render_local(&xray::stored_records(&db).await?, connect_hub_server::now())?;
             xray::verify(&binary, &config).await?;
             println!("Engine accepted the local candidate configuration.");
         }
         Command::RunXrayLocal { binary } => {
-            anyhow::ensure!(cli.database.is_file(), "configuration database does not exist");
+            anyhow::ensure!(
+                cli.database.is_file(),
+                "configuration database does not exist"
+            );
             let db = data::open(&cli.database).await?;
-            let config = xray::render_local(&xray::stored_records(&db).await?, connect_hub_server::now())?;
-            let mut process=xray::RunningEngine::start(&binary,&config).await?;
-            tracing::info!("Local Xray child process started; protocol traffic is not implied by process liveness");
-            let exit=tokio::select! { result=process.wait()=>Some(result?), _=shutdown()=>None };
-            if let Some(status)=exit { anyhow::bail!("Xray process exited: {status}"); }
+            let config =
+                xray::render_local(&xray::stored_records(&db).await?, connect_hub_server::now())?;
+            let mut process = xray::RunningEngine::start(&binary, &config).await?;
+            tracing::info!(
+                "Local Xray child process started; protocol traffic is not implied by process liveness"
+            );
+            let exit = tokio::select! { result=process.wait()=>Some(result?), _=shutdown()=>None };
+            if let Some(status) = exit {
+                anyhow::bail!("Xray process exited: {status}");
+            }
             process.stop().await?;
         }
-        Command::Serve{bind,origin,ui_dir,api_only} => {
-            anyhow::ensure!(bind.ip().is_loopback(),"this development milestone accepts only loopback bind addresses; use an authenticated TLS reverse proxy for remote access");
-            anyhow::ensure!(api_only || ui_dir.join("index.html").is_file(),"UI is not built: run trunk build in crates/web, or use --api-only");
-            let db=data::open(&cli.database).await?;
-            let admin_count: i64=sqlx::query_scalar("SELECT COUNT(*) FROM administrators").fetch_one(&db).await?;
-            anyhow::ensure!(admin_count>0,"create an administrator before starting: connect-hub create-admin --username admin");
-            let state=http::AppState::new(db,origin).await?;
-            let app=http::router(state,if api_only {None}else{Some(ui_dir)});
-            let listener=tokio::net::TcpListener::bind(bind).await?;
+        Command::Serve {
+            bind,
+            origin,
+            ui_dir,
+            api_only,
+        } => {
+            anyhow::ensure!(
+                bind.ip().is_loopback(),
+                "this development milestone accepts only loopback bind addresses; use an authenticated TLS reverse proxy for remote access"
+            );
+            anyhow::ensure!(
+                api_only || ui_dir.join("index.html").is_file(),
+                "UI is not built: run trunk build in crates/web, or use --api-only"
+            );
+            let db = data::open(&cli.database).await?;
+            let admin_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM administrators")
+                .fetch_one(&db)
+                .await?;
+            anyhow::ensure!(
+                admin_count > 0,
+                "create an administrator before starting: connect-hub create-admin --username admin"
+            );
+            let state = http::AppState::new(db, origin).await?;
+            let app = http::router(state, if api_only { None } else { Some(ui_dir) });
+            let listener = tokio::net::TcpListener::bind(bind).await?;
             tracing::info!(address=%listener.local_addr()?,"Connect Hub Rust Edition listening");
-            axum::serve(listener,app).with_graceful_shutdown(shutdown()).await?;
+            axum::serve(listener, app)
+                .with_graceful_shutdown(shutdown())
+                .await?;
         }
     }
     Ok(())
 }
 async fn shutdown() {
-    #[cfg(unix)] {
-        use tokio::signal::unix::{signal, SignalKind};
-        let mut term=signal(SignalKind::terminate()).expect("register SIGTERM handler");
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("register SIGTERM handler");
         tokio::select! { _=tokio::signal::ctrl_c()=>{}, _=term.recv()=>{} }
     }
-    #[cfg(not(unix))] { let _=tokio::signal::ctrl_c().await; }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

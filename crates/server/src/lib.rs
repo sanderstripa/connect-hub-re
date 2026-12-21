@@ -5,6 +5,8 @@ pub mod inspect;
 pub mod xray;
 
 pub fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock predates Unix epoch").as_secs() as i64
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock predates Unix epoch")
+        .as_secs() as i64
 }

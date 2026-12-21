@@ -63,10 +63,16 @@ async fn real_vless_loopback_traffic(){
     let outcome=timeout(Duration::from_secs(20),async{
         let bin=binary();let server_port=free_port();let mut client_port=free_port();while client_port==server_port{client_port=free_port();}
         let id="93640058-3f65-43d9-820f-668c361d3055";let mut config=configuration(server_port,Protocol::Vless,json!({"id":id}));
+        let (target,task)=target().await;
+        assert!(config["outbounds"][0].get("settings").is_none());
+        // The real core rejects private destinations by default for VLESS.
+        // Permit ONLY this CI echo listener in the synthetic test config.
+        // The production candidate generator retains the engine safety policy.
+        config["outbounds"][0]["settings"]=json!({"firewall":[{"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":target.port()}]});
         config["log"]=json!({"loglevel":"debug","error":server_log.display().to_string()});
         let mut server=start_fixture(&bin,&config).await;
         let client_config=json!({"log":{"loglevel":"debug","error":client_log.display().to_string()},"inbounds":[{"listen":"127.0.0.1","port":client_port,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[{"protocol":"vless","settings":{"address":"127.0.0.1","port":server_port,"id":id,"encryption":"none"},"streamSettings":{"network":"raw","security":"none"}}]});
-        let mut client=start_fixture(&bin,&client_config).await;let(target,task)=target().await;relay(client_port,target,false).await;task.await.unwrap();client.stop().await.unwrap();server.stop().await.unwrap();
+        let mut client=start_fixture(&bin,&client_config).await;relay(client_port,target,false).await;task.await.unwrap();client.stop().await.unwrap();server.stop().await.unwrap();
     }).await;
     if outcome.is_err(){eprintln!("Synthetic VLESS server log:\n{}\nSynthetic VLESS client log:\n{}",std::fs::read_to_string(server_log).unwrap_or_default(),std::fs::read_to_string(client_log).unwrap_or_default());}
     outcome.unwrap();

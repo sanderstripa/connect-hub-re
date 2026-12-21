@@ -1,19 +1,36 @@
 mod api;
-use connect_hub_domain::{Client, ClientDraft, Connection, ConnectionDraft, Dashboard, Identity, LoginRequest, Protocol};
+use connect_hub_domain::{
+    Client, ClientDraft, Connection, ConnectionDraft, Dashboard, Identity, LoginRequest, Protocol,
+};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
-fn main(){leptos::mount::mount_to_body(App);}
-fn confirm(message:&str)->bool{web_sys::window().and_then(|w|w.confirm_with_message(message).ok()).unwrap_or(false)}
-fn saved_dark()->bool{web_sys::window().and_then(|w|w.local_storage().ok().flatten()).and_then(|s|s.get_item("connect-hub-theme").ok().flatten()).as_deref()!=Some("light")}
+fn main() {
+    leptos::mount::mount_to_body(App);
+}
+fn confirm(message: &str) -> bool {
+    web_sys::window()
+        .and_then(|w| w.confirm_with_message(message).ok())
+        .unwrap_or(false)
+}
+fn saved_dark() -> bool {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item("connect-hub-theme").ok().flatten())
+        .as_deref()
+        != Some("light")
+}
 
 #[component]
-fn App()->impl IntoView{
-    let session=RwSignal::new(None::<Identity>);
-    let pending=RwSignal::new(true);
-    let dark=RwSignal::new(saved_dark());
-    spawn_local(async move{session.set(api::get("/auth/session").await.ok());pending.set(false);});
-    view!{
+fn App() -> impl IntoView {
+    let session = RwSignal::new(None::<Identity>);
+    let pending = RwSignal::new(true);
+    let dark = RwSignal::new(saved_dark());
+    spawn_local(async move {
+        session.set(api::get("/auth/session").await.ok());
+        pending.set(false);
+    });
+    view! {
         <main class="app" class:dark=move||dark.get()>
             {move||if pending.get(){view!{<div class="center"><p>"Подключение…"</p></div>}.into_any()}
             else if let Some(identity)=session.get(){view!{<Panel identity session dark/>}.into_any()}
@@ -22,10 +39,12 @@ fn App()->impl IntoView{
     }
 }
 #[component]
-fn Login(session:RwSignal<Option<Identity>>)->impl IntoView{
-    let username=RwSignal::new(String::new());let password=RwSignal::new(String::new());
-    let error=RwSignal::new(String::new());let busy=RwSignal::new(false);
-    view!{<div class="center"><form class="login card" on:submit=move|event|{
+fn Login(session: RwSignal<Option<Identity>>) -> impl IntoView {
+    let username = RwSignal::new(String::new());
+    let password = RwSignal::new(String::new());
+    let error = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    view! {<div class="center"><form class="login card" on:submit=move|event|{
         event.prevent_default();if busy.get_untracked(){return;}busy.set(true);error.set(String::new());
         let request=LoginRequest{username:username.get_untracked(),password:password.get_untracked()};password.set(String::new());
         spawn_local(async move{match api::post("/auth/login",&request).await {Ok(user)=>session.set(Some(user)),Err(e)=>error.set(e)}busy.set(false);});
@@ -36,9 +55,14 @@ fn Login(session:RwSignal<Option<Identity>>)->impl IntoView{
     </form></div>}
 }
 #[component]
-fn Panel(identity:Identity,session:RwSignal<Option<Identity>>,dark:RwSignal<bool>)->impl IntoView{
-    let page=RwSignal::new("dashboard");let error=RwSignal::new(String::new());
-    view!{<div class="shell"><aside class="rail"><div class="brand">"C."</div>
+fn Panel(
+    identity: Identity,
+    session: RwSignal<Option<Identity>>,
+    dark: RwSignal<bool>,
+) -> impl IntoView {
+    let page = RwSignal::new("dashboard");
+    let error = RwSignal::new(String::new());
+    view! {<div class="shell"><aside class="rail"><div class="brand">"C."</div>
         <button class:active=move||page.get()=="dashboard" on:click=move|_|page.set("dashboard")>"Главная"</button>
         <button class:active=move||page.get()=="connections" on:click=move|_|page.set("connections")>"Подключения"</button>
         <div class="rail-end"></div><button on:click=move|_|{dark.update(|d|*d=!*d);if let Some(storage)=web_sys::window().and_then(|w|w.local_storage().ok().flatten()){let _=storage.set_item("connect-hub-theme",if dark.get_untracked(){"dark"}else{"light"});}}>{move||if dark.get(){"Светлая тема"}else{"Тёмная тема"}}</button>
@@ -49,30 +73,75 @@ fn Panel(identity:Identity,session:RwSignal<Option<Identity>>,dark:RwSignal<bool
     </section></div>}
 }
 #[component]
-fn Overview()->impl IntoView{
-    let data=RwSignal::new(None::<Dashboard>);let error=RwSignal::new(String::new());
-    spawn_local(async move{match api::get("/dashboard").await{Ok(v)=>data.set(Some(v)),Err(e)=>error.set(e)}});
-    view!{<h1>"Главная"</h1><p class="error" role="alert">{move||error.get()}</p>
+fn Overview() -> impl IntoView {
+    let data = RwSignal::new(None::<Dashboard>);
+    let error = RwSignal::new(String::new());
+    spawn_local(async move {
+        match api::get("/dashboard").await {
+            Ok(v) => data.set(Some(v)),
+            Err(e) => error.set(e),
+        }
+    });
+    view! {<h1>"Главная"</h1><p class="error" role="alert">{move||error.get()}</p>
         {move||data.get().map(|d|view!{<div class="metrics"><div class="card"><span>"Подключения"</span><strong>{d.connections}</strong></div><div class="card"><span>"Клиенты"</span><strong>{d.clients}</strong></div><div class="card"><span>"Запрошено включение"</span><strong>{d.enabled_connections}</strong></div></div><div class="card status"><div>"Сетевые компоненты"</div><strong>"Не подключены"</strong><p class="muted">"Конфигурации сохраняются, но сетевой трафик еще не обслуживается."</p><p class="muted">"Версия "{d.version}</p></div>})}
     }
 }
 #[derive(Clone)]
-enum ConnectionEdit{New,Existing(Connection)}
+enum ConnectionEdit {
+    New,
+    Existing(Connection),
+}
 #[derive(Clone)]
-enum ClientEdit{New(String),Existing(Client)}
-fn refresh_clients(selected:RwSignal<Option<String>>,clients:RwSignal<Vec<Client>>,error:RwSignal<String>){
-    let Some(id)=selected.get_untracked()else{clients.set(vec![]);return;};
-    spawn_local(async move{let result=api::get::<Vec<Client>>(&format!("/connections/{id}/clients")).await;if selected.get_untracked().as_deref()==Some(id.as_str()){match result{Ok(v)=>clients.set(v),Err(e)=>error.set(e)}}});
+enum ClientEdit {
+    New(String),
+    Existing(Client),
+}
+fn refresh_clients(
+    selected: RwSignal<Option<String>>,
+    clients: RwSignal<Vec<Client>>,
+    error: RwSignal<String>,
+) {
+    let Some(id) = selected.get_untracked() else {
+        clients.set(vec![]);
+        return;
+    };
+    spawn_local(async move {
+        let result = api::get::<Vec<Client>>(&format!("/connections/{id}/clients")).await;
+        if selected.get_untracked().as_deref() == Some(id.as_str()) {
+            match result {
+                Ok(v) => clients.set(v),
+                Err(e) => error.set(e),
+            }
+        }
+    });
 }
 #[component]
-fn Connections()->impl IntoView{
-    let list=RwSignal::new(Vec::<Connection>::new());let selected=RwSignal::new(None::<String>);let clients=RwSignal::new(Vec::<Client>::new());
-    let reload=RwSignal::new(0u64);let error=RwSignal::new(String::new());let editor=RwSignal::new(None::<ConnectionEdit>);let client_editor=RwSignal::new(None::<ClientEdit>);
-    Effect::new(move|_|{let _=reload.get();spawn_local(async move{match api::get::<Vec<Connection>>("/connections").await{Ok(rows)=>{
-        let current=selected.get_untracked();let next=current.filter(|id|rows.iter().any(|c|&c.id==id)).or_else(||rows.first().map(|c|c.id.clone()));
-        selected.set(next);list.set(rows);refresh_clients(selected,clients,error);
-    },Err(e)=>error.set(e)}});});
-    view!{<div class="section-heading"><h1>"Подключения"</h1><button class="primary" on:click=move|_|editor.set(Some(ConnectionEdit::New))>"Создать подключение"</button></div>
+fn Connections() -> impl IntoView {
+    let list = RwSignal::new(Vec::<Connection>::new());
+    let selected = RwSignal::new(None::<String>);
+    let clients = RwSignal::new(Vec::<Client>::new());
+    let reload = RwSignal::new(0u64);
+    let error = RwSignal::new(String::new());
+    let editor = RwSignal::new(None::<ConnectionEdit>);
+    let client_editor = RwSignal::new(None::<ClientEdit>);
+    Effect::new(move |_| {
+        let _ = reload.get();
+        spawn_local(async move {
+            match api::get::<Vec<Connection>>("/connections").await {
+                Ok(rows) => {
+                    let current = selected.get_untracked();
+                    let next = current
+                        .filter(|id| rows.iter().any(|c| &c.id == id))
+                        .or_else(|| rows.first().map(|c| c.id.clone()));
+                    selected.set(next);
+                    list.set(rows);
+                    refresh_clients(selected, clients, error);
+                }
+                Err(e) => error.set(e),
+            }
+        });
+    });
+    view! {<div class="section-heading"><h1>"Подключения"</h1><button class="primary" on:click=move|_|editor.set(Some(ConnectionEdit::New))>"Создать подключение"</button></div>
       <p class="error" role="alert">{move||error.get()}</p><div class="connections"><div class="card connection-list">
         {move||if list.get().is_empty(){Some(view!{<p class="muted">"Нет конфигураций подключений."</p>})}else{None}}
         {move||list.get().into_iter().map(|c|{let id=c.id.clone();let highlight=id.clone();let edit=c.clone();view!{<div class="connection-row" class:selected=move||selected.get().as_deref()==Some(highlight.as_str())><button class="connection-select" on:click=move|_|{clients.set(vec![]);selected.set(Some(id.clone()));refresh_clients(selected,clients,error);}><strong>{c.config.name}</strong><span>{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</span></button><button aria-label="Изменить подключение" on:click=move|_|editor.set(Some(ConnectionEdit::Existing(edit.clone())))>"Изменить"</button></div>}}).collect_view()}
@@ -85,10 +154,35 @@ fn Connections()->impl IntoView{
     }
 }
 #[component]
-fn ConnectionEditor(value:ConnectionEdit,editor:RwSignal<Option<ConnectionEdit>>,reload:RwSignal<u64>)->impl IntoView{
-    let (id,initial)=match value{ConnectionEdit::New=>(None,ConnectionDraft{name:String::new(),protocol:Protocol::Vless,listen:"0.0.0.0".parse().unwrap(),port:443,enabled:false,settings:serde_json::json!({})}),ConnectionEdit::Existing(c)=>(Some(c.id),c.config)};
-    let name=RwSignal::new(initial.name);let protocol=RwSignal::new(initial.protocol.name().to_owned());let listen=RwSignal::new(initial.listen.to_string());let port=RwSignal::new(initial.port.to_string());let enabled=RwSignal::new(initial.enabled);let settings=RwSignal::new(serde_json::to_string_pretty(&initial.settings).unwrap_or_default());let error=RwSignal::new(String::new());let busy=RwSignal::new(false);
-    view!{<div class="overlay"><form class="card modal" on:submit=move|event|{event.prevent_default();if busy.get_untracked(){return;}let draft=(||->Result<ConnectionDraft,String>{let draft=ConnectionDraft{name:name.get_untracked(),protocol:protocol.get_untracked().parse().map_err(|e:connect_hub_domain::ValidationError|e.to_string())?,listen:listen.get_untracked().parse().map_err(|_|"Некорректный IP-адрес".to_owned())?,port:port.get_untracked().parse().map_err(|_|"Некорректный порт".to_owned())?,enabled:enabled.get_untracked(),settings:serde_json::from_str(&settings.get_untracked()).map_err(|e|e.to_string())?};draft.validate().map_err(|e|e.to_string())?;Ok(draft)})();match draft{Err(e)=>error.set(e),Ok(draft)=>{let id=id.clone();busy.set(true);spawn_local(async move{let result:Result<Connection,String>=if let Some(id)=id{api::put(&format!("/connections/{id}"),&draft).await}else{api::post("/connections",&draft).await};match result{Ok(_)=>{editor.set(None);reload.update(|n|*n+=1);},Err(e)=>error.set(e)}busy.set(false);});}}}>
+fn ConnectionEditor(
+    value: ConnectionEdit,
+    editor: RwSignal<Option<ConnectionEdit>>,
+    reload: RwSignal<u64>,
+) -> impl IntoView {
+    let (id, initial) = match value {
+        ConnectionEdit::New => (
+            None,
+            ConnectionDraft {
+                name: String::new(),
+                protocol: Protocol::Vless,
+                listen: "0.0.0.0".parse().unwrap(),
+                port: 443,
+                enabled: false,
+                settings: serde_json::json!({}),
+            },
+        ),
+        ConnectionEdit::Existing(c) => (Some(c.id), c.config),
+    };
+    let name = RwSignal::new(initial.name);
+    let protocol = RwSignal::new(initial.protocol.name().to_owned());
+    let listen = RwSignal::new(initial.listen.to_string());
+    let port = RwSignal::new(initial.port.to_string());
+    let enabled = RwSignal::new(initial.enabled);
+    let settings =
+        RwSignal::new(serde_json::to_string_pretty(&initial.settings).unwrap_or_default());
+    let error = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    view! {<div class="overlay"><form class="card modal" on:submit=move|event|{event.prevent_default();if busy.get_untracked(){return;}let draft=(||->Result<ConnectionDraft,String>{let draft=ConnectionDraft{name:name.get_untracked(),protocol:protocol.get_untracked().parse().map_err(|e:connect_hub_domain::ValidationError|e.to_string())?,listen:listen.get_untracked().parse().map_err(|_|"Некорректный IP-адрес".to_owned())?,port:port.get_untracked().parse().map_err(|_|"Некорректный порт".to_owned())?,enabled:enabled.get_untracked(),settings:serde_json::from_str(&settings.get_untracked()).map_err(|e|e.to_string())?};draft.validate().map_err(|e|e.to_string())?;Ok(draft)})();match draft{Err(e)=>error.set(e),Ok(draft)=>{let id=id.clone();busy.set(true);spawn_local(async move{let result:Result<Connection,String>=if let Some(id)=id{api::put(&format!("/connections/{id}"),&draft).await}else{api::post("/connections",&draft).await};match result{Ok(_)=>{editor.set(None);reload.update(|n|*n+=1);},Err(e)=>error.set(e)}busy.set(false);});}}}>
       <h2>"Конфигурация подключения"</h2><label>"Название"<input required prop:value=move||name.get() on:input=move|e|name.set(event_target_value(&e))/></label>
       <label>"Протокол"<select prop:value=move||protocol.get() on:change=move|e|protocol.set(event_target_value(&e))>{Protocol::ALL.into_iter().map(|p|view!{<option value=p.name()>{p.name()}</option>}).collect_view()}</select></label>
       <div class="fields"><label>"Адрес"<input required prop:value=move||listen.get() on:input=move|e|listen.set(event_target_value(&e))/></label><label>"Порт"<input type="number" min="1" max="65535" required prop:value=move||port.get() on:input=move|e|port.set(event_target_value(&e))/></label></div>
@@ -99,10 +193,44 @@ fn ConnectionEditor(value:ConnectionEdit,editor:RwSignal<Option<ConnectionEdit>>
     </form></div>}
 }
 #[component]
-fn ClientEditor(value:ClientEdit,editor:RwSignal<Option<ClientEdit>>,reload:RwSignal<u64>)->impl IntoView{
-    let (connection,id,initial)=match value{ClientEdit::New(c)=>(c,None,ClientDraft{name:String::new(),enabled:true,quota_bytes:None,expires_at:None,credentials:serde_json::json!({})}),ClientEdit::Existing(c)=>(c.connection_id,Some(c.id),c.config)};
-    let name=RwSignal::new(initial.name);let enabled=RwSignal::new(initial.enabled);let quota=RwSignal::new(initial.quota_bytes.map(|n|n.to_string()).unwrap_or_default());let expires=RwSignal::new(initial.expires_at.map(|n|n.to_string()).unwrap_or_default());let credentials=RwSignal::new(serde_json::to_string_pretty(&initial.credentials).unwrap_or_default());let error=RwSignal::new(String::new());let busy=RwSignal::new(false);
-    view!{<div class="overlay"><form class="card modal" on:submit=move|event|{event.prevent_default();if busy.get_untracked(){return;}let draft=(||->Result<ClientDraft,String>{fn number(s:String)->Result<Option<i64>,String>{if s.trim().is_empty(){Ok(None)}else{s.parse::<i64>().map(Some).map_err(|_|"Некорректное число".into())}}let draft=ClientDraft{name:name.get_untracked(),enabled:enabled.get_untracked(),quota_bytes:number(quota.get_untracked())?,expires_at:number(expires.get_untracked())?,credentials:serde_json::from_str(&credentials.get_untracked()).map_err(|e|e.to_string())?};draft.validate().map_err(|e|e.to_string())?;Ok(draft)})();match draft{Err(e)=>error.set(e),Ok(draft)=>{let path=format!("/connections/{connection}/clients");let id=id.clone();busy.set(true);spawn_local(async move{let result:Result<Client,String>=if let Some(id)=id{api::put(&format!("{path}/{id}"),&draft).await}else{api::post(&path,&draft).await};match result{Ok(_)=>{editor.set(None);reload.update(|n|*n+=1);},Err(e)=>error.set(e)}busy.set(false);});}}}>
+fn ClientEditor(
+    value: ClientEdit,
+    editor: RwSignal<Option<ClientEdit>>,
+    reload: RwSignal<u64>,
+) -> impl IntoView {
+    let (connection, id, initial) = match value {
+        ClientEdit::New(c) => (
+            c,
+            None,
+            ClientDraft {
+                name: String::new(),
+                enabled: true,
+                quota_bytes: None,
+                expires_at: None,
+                credentials: serde_json::json!({}),
+            },
+        ),
+        ClientEdit::Existing(c) => (c.connection_id, Some(c.id), c.config),
+    };
+    let name = RwSignal::new(initial.name);
+    let enabled = RwSignal::new(initial.enabled);
+    let quota = RwSignal::new(
+        initial
+            .quota_bytes
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
+    );
+    let expires = RwSignal::new(
+        initial
+            .expires_at
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
+    );
+    let credentials =
+        RwSignal::new(serde_json::to_string_pretty(&initial.credentials).unwrap_or_default());
+    let error = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    view! {<div class="overlay"><form class="card modal" on:submit=move|event|{event.prevent_default();if busy.get_untracked(){return;}let draft=(||->Result<ClientDraft,String>{fn number(s:String)->Result<Option<i64>,String>{if s.trim().is_empty(){Ok(None)}else{s.parse::<i64>().map(Some).map_err(|_|"Некорректное число".into())}}let draft=ClientDraft{name:name.get_untracked(),enabled:enabled.get_untracked(),quota_bytes:number(quota.get_untracked())?,expires_at:number(expires.get_untracked())?,credentials:serde_json::from_str(&credentials.get_untracked()).map_err(|e|e.to_string())?};draft.validate().map_err(|e|e.to_string())?;Ok(draft)})();match draft{Err(e)=>error.set(e),Ok(draft)=>{let path=format!("/connections/{connection}/clients");let id=id.clone();busy.set(true);spawn_local(async move{let result:Result<Client,String>=if let Some(id)=id{api::put(&format!("{path}/{id}"),&draft).await}else{api::post(&path,&draft).await};match result{Ok(_)=>{editor.set(None);reload.update(|n|*n+=1);},Err(e)=>error.set(e)}busy.set(false);});}}}>
       <h2>"Конфигурация клиента"</h2><label>"Название"<input required prop:value=move||name.get() on:input=move|e|name.set(event_target_value(&e))/></label><label class="check"><input type="checkbox" prop:checked=move||enabled.get() on:change=move|e|enabled.set(event_target_checked(&e))/>"Включён"</label>
       <label>"Лимит, байт (необязательно)"<input type="number" min="0" prop:value=move||quota.get() on:input=move|e|quota.set(event_target_value(&e))/></label><label>"Истечение, Unix-время (необязательно)"<input type="number" min="0" prop:value=move||expires.get() on:input=move|e|expires.set(event_target_value(&e))/></label>
       <label>"Учетные данные (JSON)"<textarea rows="5" prop:value=move||credentials.get() on:input=move|e|credentials.set(event_target_value(&e))></textarea></label><p class="error" role="alert">{move||error.get()}</p>
