@@ -1,0 +1,150 @@
+//! Private, transactional-snapshot profile export. This does not publish an
+//! anonymous subscription URL or grant access to accounts not selected explicitly.
+use crate::{awg,hy2,mtproto,sudoku,tuic};
+use base64::{Engine as _,engine::general_purpose::STANDARD};
+use connect_hub_domain::{Client,Connection,Protocol,AwgProfileRequest,Hy2ProfileRequest,MtprotoProfileRequest,SudokuProfileRequest,TuicProfileRequest};
+use serde::{Deserialize,Serialize};
+use serde_json::Value;
+use std::{collections::HashSet,net::IpAddr,path::Path};
+
+const MAX_ENTRIES:usize=16;
+const MAX_OUTPUT:usize=1024*1024;
+
+#[derive(Clone,Copy,Deserialize,Serialize,PartialEq,Eq)]
+#[serde(rename_all="kebab-case")]
+pub enum Format{Profiles,Links,Base64}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry{
+    pub connection_id:String,
+    pub client_id:String,
+    pub server_host:String,
+    /// Required for adapters that emit a local SOCKS endpoint.
+    pub local_port:Option<u16>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request{
+    pub format:Format,
+    pub entries:Vec<Entry>,
+}
+#[derive(Serialize)]
+pub struct Profile{
+    connection_id:String,
+    client_id:String,
+    protocol:Protocol,
+    connection_name:String,
+    client_name:String,
+    #[serde(skip_serializing_if="Option::is_none")]
+    link:Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    config:Option<Value>,
+}
+#[derive(Serialize)]
+pub struct Export{
+    pub format:Format,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub profiles:Option<Vec<Profile>>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub data:Option<String>,
+}
+#[derive(Debug,thiserror::Error)]
+pub enum Error{
+    #[error("select between 1 and 16 distinct client profiles")]
+    Selection,
+    #[error("selected client or connection not found")]
+    NotFound,
+    #[error("selected client or connection is inactive")]
+    Inactive,
+    #[error("the selected protocol or export format is not supported")]
+    Unsupported,
+    #[error("invalid or unsupported profile parameters, account or credentials")]
+    Invalid,
+    #[error("Sudoku export requires the configured Sudoku executable")]
+    Engine,
+    #[error("export exceeds the response size limit")]
+    Size,
+}
+fn host(s:&str)->Result<String,Error>{
+    // No URL, userinfo, path, query or injected delimiter. Hosts are not resolved
+    // and no network request is made using them.
+    if let Ok(ip)=s.parse::<IpAddr>(){
+        if ip.is_unspecified()||ip.is_multicast(){return Err(Error::Invalid);}
+        return Ok(if ip.is_ipv6(){format!("[{ip}]")}else{ip.to_string()});
+    }
+    if s.len()>253||!s.contains('.')||!s.split('.').all(|l|!l.is_empty()&&l.len()<=63&&!l.starts_with('-')&&!l.ends_with('-')&&l.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')){
+        return Err(Error::Invalid);
+    }
+    Ok(s.into())
+}
+impl Request{
+    pub fn validate(&self)->Result<(),Error>{
+        if self.entries.is_empty()||self.entries.len()>MAX_ENTRIES{return Err(Error::Selection);}
+        let mut selected=HashSet::new();
+        for e in &self.entries{
+            if e.connection_id.len()>128||e.client_id.len()>128||!selected.insert((&e.connection_id,&e.client_id)){return Err(Error::Selection);}
+            host(&e.server_host)?;
+            if e.local_port==Some(0){return Err(Error::Invalid);}
+        }
+        Ok(())
+    }
+}
+async fn one(record:&Connection,clients:&[Client],c:&Client,e:&Entry,now:i64,sudoku_binary:Option<&Path>,format:Format)->Result<Profile,Error>{
+    if !record.config.enabled||!c.config.enabled||c.config.expires_at.is_some_and(|t|t<=now){return Err(Error::Inactive);}
+    let server_host=e.server_host.clone();
+    let local_port=||e.local_port.ok_or(Error::Invalid);
+    let invalid=|_:String|Error::Invalid;
+    let (link,config)=match record.config.protocol{
+        Protocol::Mtproto=>{
+            let p=mtproto::profile(record,c,&MtprotoProfileRequest{server_host},now).map_err(invalid)?;
+            (Some(p.link),None)
+        }
+        Protocol::Tuic=>{
+            let p=tuic::profile(record,c,&TuicProfileRequest{server_host,local_port:local_port()?,udp_relay_mode:None},now).map_err(invalid)?;
+            (Some(p.link),Some(p.config))
+        }
+        Protocol::Hysteria2=>{
+            hy2::validate_profile_account(record,clients,now).map_err(invalid)?;
+            let p=hy2::profile(record,c,&Hy2ProfileRequest{server_host,local_port:local_port()?},now).map_err(invalid)?;
+            (Some(p.link),Some(p.config))
+        }
+        Protocol::Wireguard|Protocol::Amneziawg=>{
+            if format!=Format::Profiles{return Err(Error::Unsupported);}
+            let request=AwgProfileRequest{server_host};
+            let p=if record.config.protocol==Protocol::Wireguard{awg::wireguard_profile(record,c,&request,now)}else{awg::profile(record,c,&request,now)}.map_err(invalid)?;
+            (None,Some(Value::String(p.config)))
+        }
+        Protocol::Sudoku=>{
+            let config=sudoku::render_client(record,c,&SudokuProfileRequest{server_address:format!("{}:{}",host(&server_host)?,record.config.port),local_port:local_port()?},now).map_err(invalid)?;
+            let bin=sudoku_binary.ok_or(Error::Engine)?;
+            let p=sudoku::export_profile(bin,config).await.map_err(|_|Error::Engine)?;
+            (Some(p.link),Some(p.config))
+        }
+        _=>return Err(Error::Unsupported),
+    };
+    if link.as_ref().is_some_and(|s|s.chars().any(|c|c.is_control()||c.is_whitespace())){return Err(Error::Invalid);}
+    Ok(Profile{connection_id:record.id.clone(),client_id:c.id.clone(),protocol:record.config.protocol,connection_name:record.config.name.clone(),client_name:c.config.name.clone(),link,config})
+}
+pub async fn export(request:Request,snapshot:&[(Connection,Vec<Client>)],now:i64,sudoku_binary:Option<&Path>)->Result<Export,Error>{
+    request.validate()?;
+    let mut profiles=Vec::with_capacity(request.entries.len());
+    let mut bytes=0usize;
+    // Explicit, ordered selections; no implicit selection of an entire inbound.
+    for e in &request.entries{
+        let (r,clients)=snapshot.iter().find(|(r,_)|r.id==e.connection_id).ok_or(Error::NotFound)?;
+        let c=clients.iter().find(|c|c.id==e.client_id&&c.connection_id==r.id).ok_or(Error::NotFound)?;
+        let p=one(r,clients,c,e,now,sudoku_binary,request.format).await?;
+        bytes+=serde_json::to_vec(&p).map_err(|_|Error::Invalid)?.len();
+        if bytes>MAX_OUTPUT/2{return Err(Error::Size);}
+        profiles.push(p);
+    }
+    let (profiles,data)=if request.format==Format::Profiles{
+        (Some(profiles),None)
+    }else{
+        let mut links=String::new();
+        for p in &profiles{links.push_str(p.link.as_deref().ok_or(Error::Unsupported)?);links.push('\n');}
+        let data=if request.format==Format::Base64{STANDARD.encode(links.as_bytes())}else{links};
+        (None,Some(data))
+    };
+    Ok(Export{format:request.format,profiles,data})
+}

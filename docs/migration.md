@@ -18,7 +18,7 @@ Functional baseline: Connect Hub 1.3.1. This document distinguishes implemented 
 | TUIC | Independent Rust TUIC v5 adapter: strict settings, native credentials and TLS-verified profiles, process control and stats | Public listener policy, durable quotas/expiry, multiple listeners, advanced routing, complete client interoperability and certificate management |
 | AmneziaWG | Independent Rust awgtun CLI adapter: native X25519 keys, 2.0–3.1 parameters, split-tunnel profiles, private UAPI and isolated Linux TUN | Public deployment, IPv6, Xray routing, Internet forwarding, port forwarding, quotas, expiry, interoperability and multiple interfaces |
 | Hysteria2 | Initial independent Rust Shoes adapter: native profiles, private TLS process control, explicit target allowlist and per-listener stats | Public listener policy, multiple accounts on one port, congestion and obfuscation parity, quotas/expiry, full certificate and client interoperability |
-| Subscriptions, QR, API integration | Pending | Exact observable behavior and credential preservation |
+| Subscriptions, QR, API integration | Initial private export API for six protocol types (native config and/or link lists) | Xray profiles, QR, persistent revocable subscriptions, UI, client integrations and exact observable behavior |
 | Nodes, tunnels, routing, DNS, geodata | Pending | Real routing, health, statistics and multi-node behavior |
 | Dashboard | Configuration counts only | Actual CPU/RAM/disk/network/traffic metrics |
 | Security and system management | Pending | Fail2ban, SSH guard, certificates, system updates, compatibility with existing host services |

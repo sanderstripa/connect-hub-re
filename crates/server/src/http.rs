@@ -1,4 +1,4 @@
-use crate::{auth, awg, data, forward, hy2, mtproto, sudoku, tuic};
+use crate::{auth, awg, data, forward, hy2, mtproto, sudoku, subscription, tuic};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State},
@@ -27,6 +27,7 @@ pub struct AppState {
     dummy_hash: String,
     login_attempts: Mutex<VecDeque<Instant>>,
     login_slots: Semaphore,
+    subscription_slot: Semaphore,
     runtime: Mutex<Engines>,
 }
 struct Engines {
@@ -89,6 +90,7 @@ impl AppState {
             dummy_hash,
             login_attempts: Mutex::new(VecDeque::new()),
             login_slots: Semaphore::new(2),
+            subscription_slot: Semaphore::new(1),
             runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard),mtproto:mtproto::MtprotoRuntime::new(mtproto),tuic:tuic::TuicRuntime::new(tuic),awg:awg::AwgRuntime::new(awg),hy2:hy2::Hy2Runtime::new(hy2),wg:awg::AwgRuntime::new_wireguard(wg),forward:forward::ForwardRuntime::new(forward)}),
         }))
     }
@@ -192,6 +194,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/auth/session", get(session))
         .route("/auth/logout", post(logout))
         .route("/dashboard", get(dashboard))
+        .route("/subscriptions/export",post(subscription_export))
         .route("/runtime/xray", get(runtime_status).post(runtime_action))
         .route("/runtime/wg",get(wg_status).post(wg_action))
         .route("/runtime/wg/peers",get(wg_peers))
@@ -656,4 +659,23 @@ async fn forward_action(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(act
 async fn forward_stats(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Vec<ForwardStats>>,ApiError>{
     identity(&s,&headers).await?;
     Ok(Json(s.runtime.lock().await.forward.stats().map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
+}
+
+async fn subscription_export(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(request):Json<subscription::Request>)->Result<Json<subscription::Export>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    request.validate().map_err(|e|ApiError(StatusCode::BAD_REQUEST,e.to_string()))?;
+    // One consistent read, shared by both database backends. Only one export
+    // at a time may invoke the configured local Sudoku binary.
+    let _slot=s.subscription_slot.try_acquire().map_err(|_|ApiError(StatusCode::TOO_MANY_REQUESTS,"another profile export is in progress".into()))?;
+    let snapshot=data::runtime_snapshot(&s.db).await?;
+    let bin=s.runtime.lock().await.sudoku.binary().ok();
+    let result=subscription::export(request,&snapshot,crate::now(),bin.as_deref()).await.map_err(|e|{
+        let status=match &e{
+            subscription::Error::NotFound=>StatusCode::NOT_FOUND,
+            subscription::Error::Engine=>StatusCode::CONFLICT,
+            _=>StatusCode::BAD_REQUEST,
+        };
+        ApiError(status,e.to_string())
+    })?;
+    Ok(Json(result))
 }

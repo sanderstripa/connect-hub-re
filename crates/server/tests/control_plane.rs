@@ -304,3 +304,67 @@ async fn runtime_api_controls_real_process_and_serializes_configuration_edits() 
     assert_eq!(call(&app,"DELETE",&client_path,Some(&cookie),Some(ORIGIN),None).await.status(),StatusCode::NO_CONTENT);
     assert_eq!(call(&app,"POST",endpoint,Some(&cookie),Some(ORIGIN),Some(json!("start"))).await.status(),StatusCode::CONFLICT);
 }
+
+#[tokio::test]
+async fn private_subscription_export_is_exact_ordered_and_fail_closed(){
+    use base64::{Engine as _,engine::general_purpose::STANDARD};
+    use connect_hub_domain::{ConnectionDraft,ClientDraft,Protocol};
+    let (_directory,app,db)=app().await;
+    let cookie=login(&app).await;
+    let create=|protocol,name:&str,port,settings|ConnectionDraft{name:name.into(),protocol,listen:"127.0.0.1".parse().unwrap(),port,enabled:true,settings};
+    let client=|credentials|ClientDraft{name:"device".into(),enabled:true,quota_bytes:None,expires_at:None,credentials};
+    let mt=data::create_connection(&db,create(Protocol::Mtproto,"Telegram",20001,json!({"fake_tls_domain":"example.test"}))).await.unwrap();
+    let m=data::create_client(&db,&mt.id,client(json!({"secret":"0123456789abcdef0123456789abcdef"}))).await.unwrap();
+    let hy=data::create_connection(&db,create(Protocol::Hysteria2,"Hysteria",20002,json!({"sni":"example.test"}))).await.unwrap();
+    let h=data::create_client(&db,&hy.id,client(json!({"auth":"fixture+value@not-a-real-secret"}))).await.unwrap();
+    let tu=data::create_connection(&db,create(Protocol::Tuic,"TUIC",20003,json!({"sni":"example.test"}))).await.unwrap();
+    let t=data::create_client(&db,&tu.id,client(json!({"uuid":"b3d0fe8c-236d-48e9-a500-b6f28e2d435b","password":"fixture-password:+%@"}))).await.unwrap();
+    let w=data::create_connection(&db,create(Protocol::Wireguard,"WireGuard",20004,connect_hub_server::awg::generate_wireguard_settings().unwrap())).await.unwrap();
+    let keys=connect_hub_server::awg::generate_credentials().unwrap();
+    let p=data::create_client(&db,&w.id,client(json!({"private_key":keys.private_key,"public_key":keys.public_key,"preshared_key":keys.preshared_key,"address":"10.78.0.2","keepalive":"25"}))).await.unwrap();
+    let aw=data::create_connection(&db,create(Protocol::Amneziawg,"AWG",20005,connect_hub_server::awg::generate_settings().unwrap())).await.unwrap();
+    let keys=connect_hub_server::awg::generate_credentials().unwrap();
+    let a=data::create_client(&db,&aw.id,client(json!({"private_key":keys.private_key,"public_key":keys.public_key,"preshared_key":keys.preshared_key,"address":"10.77.0.2","keepalive":"15-25"}))).await.unwrap();
+    let entry=|r:&Connection,c:&Client|json!({"connection_id":r.id,"client_id":c.id,"server_host":"example.test","local_port":1080});
+    let path="/api/v1/subscriptions/export";
+    let selection=vec![entry(&hy,&h),entry(&mt,&m),entry(&tu,&t)];
+    let request=json!({"format":"links","entries":selection});
+    assert_eq!(call(&app,"POST",path,None,Some(ORIGIN),Some(request.clone())).await.status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&app,"POST",path,Some(&cookie),Some("https://other.invalid"),Some(request.clone())).await.status(),StatusCode::FORBIDDEN);
+    let response=call(&app,"POST",path,Some(&cookie),Some(ORIGIN),Some(request.clone())).await;
+    assert_eq!(response.status(),StatusCode::OK);assert_eq!(response.headers()[header::CACHE_CONTROL],"no-store");
+    let plain:Value=body(response).await;
+    let expected=vec![
+        connect_hub_server::hy2::profile(&hy,&h,&connect_hub_domain::Hy2ProfileRequest{server_host:"example.test".into(),local_port:1080},connect_hub_server::now()).unwrap().link,
+        connect_hub_server::mtproto::profile(&mt,&m,&connect_hub_domain::MtprotoProfileRequest{server_host:"example.test".into()},connect_hub_server::now()).unwrap().link,
+        connect_hub_server::tuic::profile(&tu,&t,&connect_hub_domain::TuicProfileRequest{server_host:"example.test".into(),local_port:1080,udp_relay_mode:None},connect_hub_server::now()).unwrap().link,
+    ].join("\n")+"\n";
+    assert!(plain["data"].as_str()==Some(expected.as_str()),"export must preserve native links and selection order");
+    let response=call(&app,"POST",path,Some(&cookie),Some(ORIGIN),Some(json!({"format":"base64","entries":selection}))).await;
+    assert_eq!(response.status(),StatusCode::OK);
+    let encoded:Value=body(response).await;
+    assert!(STANDARD.decode(encoded["data"].as_str().unwrap()).unwrap()==expected.as_bytes(),"Base64 round trip changed links");
+    let profiles:Value=body(call(&app,"POST",path,Some(&cookie),Some(ORIGIN),Some(json!({"format":"profiles","entries":[entry(&w,&p),entry(&aw,&a)]}))).await).await;
+    assert_eq!(profiles["profiles"].as_array().unwrap().len(),2);
+    for (i,c) in [p.clone(),a.clone()].iter().enumerate(){
+        let text=profiles["profiles"][i]["config"].as_str().expect("native tunnel configuration");
+        assert!(text.contains(c.config.credentials["private_key"].as_str().unwrap()),"native client key not preserved");
+        assert!(profiles["profiles"][i]["link"].is_null());
+    }
+    for bad in [
+        json!({"format":"links","entries":[entry(&w,&p)]}),
+        json!({"format":"links","entries":[entry(&hy,&h),entry(&hy,&h)]}),
+        json!({"format":"links","entries":[]}),
+        json!({"format":"links","entries":[{"connection_id":hy.id,"client_id":h.id,"server_host":"https://evil.invalid/path","local_port":1080}]}),
+    ]{
+        let r=call(&app,"POST",path,Some(&cookie),Some(ORIGIN),Some(bad)).await;
+        assert_eq!(r.status(),StatusCode::BAD_REQUEST);
+    }
+    let missing=json!({"format":"links","entries":[entry(&hy,&h),entry(&mt,&h)]});
+    let response=call(&app,"POST",path,Some(&cookie),Some(ORIGIN),Some(missing)).await;
+    assert_eq!(response.status(),StatusCode::NOT_FOUND);
+    let error:Value=body(response).await;assert!(error["data"].is_null()&&error["profiles"].is_null());
+    let mut disabled=m.config.clone();disabled.enabled=false;
+    data::update_client(&db,&mt.id,&m.id,disabled).await.unwrap();
+    assert_eq!(call(&app,"POST",path,Some(&cookie),Some(ORIGIN),Some(request)).await.status(),StatusCode::BAD_REQUEST);
+}

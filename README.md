@@ -33,6 +33,10 @@ The development service is intended for loopback only. A deployment-grade TLS in
 
 SQLite remains the default. PostgreSQL uses the same typed CRUD, authentication and runtime snapshot interface over a local Unix socket, with an independent schema and SQLx migrations. See [PostgreSQL storage](docs/postgres.md) for explicit configuration, the restricted role requirement and offline transfer from a Rust Edition SQLite backup. Remote PostgreSQL and the original panel database import are not yet implemented.
 
+## Private profile export
+
+See [Subscriptions](docs/subscriptions.md) for the authenticated export API, native configurations and link lists. This initial stage does not publish client-facing subscription URLs or generate QR codes.
+
 ## Local engine development
 
 Use an explicitly supplied, checksum-verified Xray executable. Run the server with `serve --xray-binary /path/to/xray` to enable the core controls on the dashboard. Without that argument the controls remain unavailable.

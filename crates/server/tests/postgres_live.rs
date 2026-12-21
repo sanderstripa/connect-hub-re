@@ -120,6 +120,16 @@ async fn postgres_copy_api_runtime_and_reopen(){
     let changed:Client=body(response).await;assert_eq!(changed.config.name,"renamed-device");
     assert_eq!(call(&app,"DELETE",&path,Some(&cookie),Some(ORIGIN),None).await.status(),StatusCode::NO_CONTENT);
     assert!(data::get_client(&pg,&old.id,&client.id).await.is_err(),"foreign key cascade failed");
+    // The same private export endpoint uses the PostgreSQL snapshot and
+    // preserves the selected account's credential. Remove the fixture after.
+    let sub_c=data::create_connection(&pg,ConnectionDraft{name:"postgres-subscription".into(),protocol:Protocol::Mtproto,listen:"127.0.0.1".parse().unwrap(),port:21100,enabled:true,settings:json!({"fake_tls_domain":"example.test"})}).await.unwrap();
+    let sub_p=data::create_client(&pg,&sub_c.id,ClientDraft{name:"sample".into(),enabled:true,quota_bytes:None,expires_at:None,credentials:json!({"secret":"0123456789abcdef0123456789abcdef"})}).await.unwrap();
+    let response=call(&app,"POST","/api/v1/subscriptions/export",Some(&cookie),Some(ORIGIN),Some(json!({"format":"links","entries":[{"connection_id":sub_c.id,"client_id":sub_p.id,"server_host":"example.test"}]}))).await;
+    assert_eq!(response.status(),StatusCode::OK);
+    let links:Value=body(response).await;
+    let native=connect_hub_server::mtproto::profile(&sub_c,&sub_p,&connect_hub_domain::MtprotoProfileRequest{server_host:"example.test".into()},connect_hub_server::now()).unwrap().link+"\n";
+    assert!(links["data"].as_str()==Some(native.as_str()),"export must preserve native link");
+    data::delete_connection(&pg,&sub_c.id).await.unwrap();
     // Run native forwarding from the PostgreSQL-backed runtime snapshot.
     let port=loop{let socket=TcpListener::bind("127.0.0.1:0").await.unwrap();let p=socket.local_addr().unwrap().port();if !(20000..20013).contains(&p){break p;}};
     let create=call(&app,"POST","/api/v1/connections",Some(&cookie),Some(ORIGIN),Some(json!({"name":"postgres-forward","protocol":"dokodemo-door","listen":"127.0.0.1","port":port,"enabled":true,"settings":{"address":"127.0.0.1","port":echo_addr.port(),"network":"tcp"}}))).await;

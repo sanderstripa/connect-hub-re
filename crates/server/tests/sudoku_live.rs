@@ -185,6 +185,10 @@ async fn real_sudoku_keys_profiles_whitelist_stats_and_process_lifecycle(){
             let profile:SudokuProfile=parse(write(&app,&profile_path,&cookie,json!({"server_address":format!("127.0.0.1:{server_port}"),"local_port":port})).await,StatusCode::OK).await;
             assert!(profile.link.starts_with("sudoku://"));
             assert_eq!(profile.config["key"],client.config.credentials["key"]);
+            let export:Value=parse(write(&app,"/api/v1/subscriptions/export",&cookie,json!({"format":"profiles","entries":[{"connection_id":record.id,"client_id":client.id,"server_host":"127.0.0.1","local_port":port}]})).await,StatusCode::OK).await;
+            assert!(export["profiles"][0]["link"].as_str().is_some_and(|s|s.starts_with("sudoku://")));
+            assert!(export["profiles"][0]["config"]==profile.config,"subscription changed native Sudoku configuration");
+
             let started:RuntimeStatus=parse(write(&app,runtime,&cookie,json!("start")).await,StatusCode::OK).await;
             assert_eq!(started.phase,RuntimePhase::Running);
             assert_eq!(call(&app,"DELETE",&format!("{clients_path}/{}",client.id),Some(&cookie),Some(ORIGIN),None).await.status(),StatusCode::CONFLICT);
