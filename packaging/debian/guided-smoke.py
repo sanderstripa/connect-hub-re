@@ -95,8 +95,14 @@ with opener.open(request, timeout=5) as response:
 assert json.load(opener.open(origin + "/api/v1/auth/session", timeout=5))["username"] == username
 print("Guided Debian install: menus, generated credentials, verified HTTPS, real login and preserved older instance")
 
-state = json.load(opener.open(origin + "/api/v1/network/vless", timeout=5))
+protocol = os.getenv("CONNECT_HUB_RE_CI_PROTOCOL", "vless")
+assert protocol in {"vless", "trojan"}
+network_path = f"/api/v1/network/{protocol}"
+state = json.load(opener.open(origin + network_path, timeout=5))
 assert state["available"] == publication
+if not bootstrap:
+    trojan = json.load(opener.open(origin + "/api/v1/network/trojan", timeout=5))
+    assert trojan["available"] == publication
 
 def post(path, payload):
     req = urllib.request.Request(origin + path, data=json.dumps(payload).encode(),
@@ -105,15 +111,16 @@ def post(path, payload):
 
 if publication:
     assert state["entry"] is None
-    ids = post("/api/v1/network/vless", None)
+    ids = post(network_path, None)
     try:
-        post("/api/v1/network/vless", None)
+        post(network_path, None)
     except urllib.error.HTTPError as error:
         assert error.code == 409
     else:
         raise AssertionError("a second first connection was unexpectedly created")
     assert post("/api/v1/runtime/xray", "start")["phase"] == "running"
-    profile = post("/api/v1/connections/{connection_id}/clients/{client_id}/published-vless".format(**ids), None)
+    path = "/api/v1/connections/{connection_id}/clients/{client_id}/published-".format(**ids)
+    profile = post(path + protocol, None)
     output = Path("/var/tmp/re-ci-published-profile")
     fd = os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "w") as stream:

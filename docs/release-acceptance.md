@@ -26,8 +26,9 @@ during renewal, and verifies the trust root and hostname on client requests.
 It does not exercise public DNS, firewall reachability, a production CA, or
 Windows-to-Debian installation.
 
-The Trojan/WebSocket candidate is separately opt-in at the trusted HTTPS
-edge in isolated development. It preserves the same one-active-public-listener
-limit and refuses unexpected binding, path, credentials or runtime policies.
-The independent-client fixture checks that exported profiles use trusted
-TLS; the Debian wizard and browser UI are separate acceptance steps for Trojan.
+The Debian wizard's trusted HTTPS edge can route VLESS or Trojan over
+WebSocket. The browser creates the first client for the selected protocol.
+Both still use the one-active-public-listener limit and reject unexpected
+bindings, paths, credentials and runtime policies. The installed-package
+fixture exercises each protocol independently from a separate client,
+checking trusted transport, real traffic and rejection of the wrong secret.

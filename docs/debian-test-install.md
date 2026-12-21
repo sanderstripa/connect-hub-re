@@ -105,14 +105,15 @@ end-to-end verification.
 
 The top-level launcher builds locally without redistributing the binary or changing the project license.
 
-### First VLESS connection with an already trusted certificate
+### First WebSocket connection over trusted HTTPS
 
 If Debian trusts the matching certificate, or automatic HTTPS succeeds, the
-installer can enable the isolated VLESS/TCP-over-WebSocket path behind the
-HTTPS frontend. The engine is hash-verified and remains on loopback; clients
-connect to the HTTPS address. On the Network page, create the first connection
-and client, then start VLESS before copying the private link. Accept or import
-the link only in clients that verify TLS against a trusted root.
+installer can enable either VLESS or Trojan over WebSocket behind the HTTPS
+frontend. The engine is hash-verified and remains on loopback. On the Network
+page, choose VLESS or Trojan and create the first client. Start the connection
+before copying its private link. This milestone supports one active published
+connection at a time. Import the link only in a client that verifies TLS.
 
-The self-signed demo mode does **not** make this path available. End-to-end issuance and renewal, other public protocols, and the Windows
-installation path are separate acceptance checks. See the [release gates](release-acceptance.md).
+The self-signed demo does **not** make this path available. Public issuance
+and renewal, other public protocols, and the Windows installation path are
+separate acceptance checks. See the [release gates](release-acceptance.md).

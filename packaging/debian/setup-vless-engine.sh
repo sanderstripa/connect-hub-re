@@ -54,4 +54,4 @@ IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 19
 IPAddressDeny=::/128 ::ffff:0:0/96 fc00::/7 fe80::/10 ff00::/8
 UNIT
 install -D -m 0644 "$work/30-published-vless.conf" "$dropin"
-printf 'CONNECT_HUB_XRAY_BINARY=%s/xray\nCONNECT_HUB_XRAY_PUBLISHED_WS=true\n' "$app" >>"$config"
+printf 'CONNECT_HUB_XRAY_BINARY=%s/xray\nCONNECT_HUB_XRAY_PUBLISHED_WS=true\nCONNECT_HUB_XRAY_PUBLISHED_TROJAN=true\n' "$app" >>"$config"

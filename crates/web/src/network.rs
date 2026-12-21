@@ -1,4 +1,4 @@
-use crate::{api, nodes::Nodes, published_vless::PublishedVless};
+use crate::{api, nodes::Nodes, published_vless::PublishedWebsocket};
 use connect_hub_domain::{LocalNetworkSnapshot, NetworkEngine, NetworkRoute, RuntimePhase};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
@@ -104,7 +104,7 @@ pub(crate) fn LocalNetwork() -> impl IntoView {
                 <p class="muted">"Статус компонента не подтверждает прохождение трафика до клиента."</p>
             </section>
         })}
-        <PublishedVless/>
+        <PublishedWebsocket/>
         <Nodes/>
     }
 }

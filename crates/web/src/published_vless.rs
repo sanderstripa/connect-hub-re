@@ -6,18 +6,46 @@ use connect_hub_domain::{
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
+#[derive(Clone, Copy)]
+enum Protocol {
+    Vless,
+    Trojan,
+}
+
+impl Protocol {
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Vless => "vless",
+            Self::Trojan => "trojan",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Vless => "VLESS",
+            Self::Trojan => "Trojan",
+        }
+    }
+}
+
 #[component]
-pub(crate) fn PublishedVless() -> impl IntoView {
-    let state = RwSignal::new(None::<PublishedVlessState>);
+pub(crate) fn PublishedWebsocket() -> impl IntoView {
+    let states = RwSignal::new(None::<(PublishedVlessState, PublishedVlessState)>);
     let busy = RwSignal::new(false);
     let error = RwSignal::new(String::new());
     let link = RwSignal::new(None::<String>);
     let refresh = move || {
         busy.set(true);
         spawn_local(async move {
-            match api::get("/network/vless").await {
+            let result: Result<_, String> = async {
+                let vless = api::get::<PublishedVlessState>("/network/vless").await?;
+                let trojan = api::get::<PublishedVlessState>("/network/trojan").await?;
+                Ok((vless, trojan))
+            }
+            .await;
+            match result {
                 Ok(value) => {
-                    state.set(Some(value));
+                    states.set(Some(value));
                     error.set(String::new());
                 }
                 Err(message) => error.set(message),
@@ -27,15 +55,28 @@ pub(crate) fn PublishedVless() -> impl IntoView {
     };
     refresh();
 
-    let generate = move |_| {
+    let active = move || {
+        states.get().and_then(|(vless, trojan)| {
+            vless
+                .entry
+                .map(|entry| (Protocol::Vless, entry))
+                .or_else(|| trojan.entry.map(|entry| (Protocol::Trojan, entry)))
+        })
+    };
+    let running = move || {
+        states
+            .get()
+            .is_some_and(|(s, _)| s.phase == RuntimePhase::Running)
+    };
+    let generate = move |protocol: Protocol| {
         if busy.get_untracked() {
             return;
         }
         busy.set(true);
         error.set(String::new());
         spawn_local(async move {
-            let result: Result<PublishedVlessEntry, String> =
-                api::post("/network/vless", &()).await;
+            let endpoint = format!("/network/{}", protocol.slug());
+            let result: Result<PublishedVlessEntry, String> = api::post(&endpoint, &()).await;
             match result {
                 Ok(_) => refresh(),
                 Err(message) => {
@@ -67,15 +108,17 @@ pub(crate) fn PublishedVless() -> impl IntoView {
         if busy.get_untracked() {
             return;
         }
-        let Some(entry) = state.get_untracked().and_then(|state| state.entry) else {
+        let Some((protocol, entry)) = active() else {
             return;
         };
         busy.set(true);
         error.set(String::new());
         spawn_local(async move {
             let url = format!(
-                "/connections/{}/clients/{}/published-vless",
-                entry.connection_id, entry.client_id
+                "/connections/{}/clients/{}/published-{}",
+                entry.connection_id,
+                entry.client_id,
+                protocol.slug()
             );
             let result: Result<PublishedVlessProfile, String> = api::post(&url, &()).await;
             match result {
@@ -87,24 +130,32 @@ pub(crate) fn PublishedVless() -> impl IntoView {
     };
 
     view! {
-        <Show when=move || state.get().is_some_and(|s| s.available)>
+        <Show when=move || states.get().is_some_and(|(v, t)| v.available || t.available)>
             <section class="card status" aria-labelledby="publication-heading">
-                <h2 id="publication-heading">"Подключение VLESS через HTTPS"</h2>
-                <p class="muted">"Создаёт первое подключение и ключ клиента для опубликованного HTTPS-адреса панели."</p>
+                <h2 id="publication-heading">"Подключение через HTTPS"</h2>
+                <p class="muted">"Создаёт первое подключение и ключ клиента для доверенного HTTPS-адреса панели."</p>
                 <p class="error" role="alert">{move || error.get()}</p>
-                <Show when=move || state.get().and_then(|s| s.entry).is_none() fallback=move || view! {
+                <Show when=move || active().is_some() fallback=move || view! {
                     <div class="actions">
-                        <button type="button" class="primary" disabled=move || busy.get() || state.get().is_some_and(|s| s.phase == RuntimePhase::Running)
-                            on:click=move |_| change(RuntimeAction::Start)>"Запустить VLESS"</button>
-                        <button type="button" disabled=move || busy.get() || !state.get().is_some_and(|s| s.phase == RuntimePhase::Running)
-                            on:click=move |_| change(RuntimeAction::Stop)>"Остановить VLESS"</button>
-                        <button type="button" disabled=move || busy.get() || !state.get().is_some_and(|s| s.phase == RuntimePhase::Running)
-                            on:click=reveal>"Показать ссылку клиента"</button>
+                        <Show when=move || states.get().is_some_and(|(v, _)| v.available)>
+                            <button class="primary" type="button" disabled=move || busy.get()
+                                on:click=move |_| generate(Protocol::Vless)>"Создать VLESS и первого клиента"</button>
+                        </Show>
+                        <Show when=move || states.get().is_some_and(|(_, t)| t.available)>
+                            <button type="button" disabled=move || busy.get()
+                                on:click=move |_| generate(Protocol::Trojan)>"Создать Trojan и первого клиента"</button>
+                        </Show>
                     </div>
                 }>
-                    <button class="primary" type="button" disabled=move || busy.get() on:click=generate>
-                        "Создать VLESS и первого клиента"
-                    </button>
+                    <p class="muted">{move || active().map(|(p, _)| p.label())}</p>
+                    <div class="actions">
+                        <button type="button" class="primary" disabled=move || busy.get() || running()
+                            on:click=move |_| change(RuntimeAction::Start)>"Запустить подключение"</button>
+                        <button type="button" disabled=move || busy.get() || !running()
+                            on:click=move |_| change(RuntimeAction::Stop)>"Остановить подключение"</button>
+                        <button type="button" disabled=move || busy.get() || !running()
+                            on:click=reveal>"Показать ссылку клиента"</button>
+                    </div>
                 </Show>
                 {move || link.get().map(|value| view! {
                     <label>"Приватная ссылка первого клиента"
