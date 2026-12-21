@@ -54,6 +54,14 @@ jobs:
           test -s crates/web/dist/index.html
           find crates/web/dist -name '*.wasm' -size +0c | grep -q .
           git diff --exit-code -- Cargo.lock
+      - name: Real browser login and configuration workflow
+        run: |
+          driver=$(command -v chromedriver || true)
+          if [ -z "$driver" ] && [ -n "$CHROMEWEBDRIVER" ]; then driver="$CHROMEWEBDRIVER/chromedriver"; fi
+          test -x "$driver"
+          export CONNECT_HUB_BROWSER_DRIVER="$driver"
+          export CONNECT_HUB_TEST_UI_DIR="$GITHUB_WORKSPACE/crates/web/dist"
+          cargo test --locked -p connect-hub-server --test browser_live -- --ignored --test-threads=1
   local-xray:
     runs-on: ubuntu-latest
     steps:
@@ -68,7 +76,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/xray"
           curl --fail --location --silent --show-error https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o "$RUNNER_TEMP/xray.zip"
           echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $RUNNER_TEMP/xray.zip" | sha256sum --check
-          unzip -q "$RUNNER_TEMP/xray.zip" xray -d "$RUNNER_TEMP/xray"
+          unzip -q "$RUNNER_TEMP/xray.zip" xray geoip.dat geosite.dat -d "$RUNNER_TEMP/xray"
           chmod 700 "$RUNNER_TEMP/xray/xray"
       - name: Exercise local SOCKS and VLESS traffic with the real engine
         run: |

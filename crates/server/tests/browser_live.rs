@@ -1,0 +1,76 @@
+//! Real Chromium/WebDriver end-to-end UI test. All traffic stays on loopback.
+use connect_hub_server::{auth, data, http};
+use serde_json::{Value,json};
+use std::{path::PathBuf,process::Stdio,time::Duration};
+use tokio::{net::TcpListener,process::{Child,Command},time::{sleep,timeout}};
+
+const PASSWORD:&str="browser-fixture-password";
+const WEB_ELEMENT:&str="element-6066-11e4-a52e-4f735466cecf";
+async fn webdriver(base:&str,method:&str,path:&str,payload:Option<Value>)->Result<Value,String>{
+    let mut command=Command::new("curl");
+    command.args(["--noproxy","*","--silent","--show-error","--max-time","5","--fail-with-body","-X",method]).arg(format!("{base}{path}")).kill_on_drop(true);
+    if let Some(payload)=payload{command.args(["-H","Content-Type: application/json","--data-binary"]).arg(payload.to_string());}
+    let output=command.output().await.map_err(|e|e.to_string())?;
+    if !output.status.success(){return Err(String::from_utf8_lossy(&output.stdout).into_owned());}
+    let value:Value=serde_json::from_slice(&output.stdout).map_err(|e|e.to_string())?;
+    Ok(value.get("value").cloned().unwrap_or(Value::Null))
+}
+struct Browser{base:String,session:String,driver:Child}
+impl Browser {
+    async fn start(driver_path:PathBuf,profile:PathBuf)->anyhow::Result<Self>{
+        let port=std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+        let base=format!("http://127.0.0.1:{port}");
+        let driver=Command::new(driver_path).arg(format!("--port={port}")).arg("--allowed-ips=127.0.0.1").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
+        let mut ready=false;for _ in 0..50{if webdriver(&base,"GET","/status",None).await.is_ok_and(|v|v["ready"]==true){ready=true;break;}sleep(Duration::from_millis(100)).await;}
+        anyhow::ensure!(ready,"WebDriver did not become ready");
+        let session=webdriver(&base,"POST","/session",Some(json!({"capabilities":{"alwaysMatch":{"browserName":"chrome","goog:chromeOptions":{"args":["--headless=new","--no-sandbox","--disable-dev-shm-usage", "--window-size=1280,900",format!("--user-data-dir={}",profile.display())]}}}}))).await.map_err(anyhow::Error::msg)?;
+        let session=session["sessionId"].as_str().ok_or_else(||anyhow::anyhow!("no WebDriver session ID"))?.to_owned();
+        Ok(Self{base,session,driver})
+    }
+    async fn request(&self,method:&str,path:&str,payload:Option<Value>)->Result<Value,String>{webdriver(&self.base,method,&format!("/session/{}{path}",self.session),payload).await}
+    async fn element(&self,using:&str,value:&str)->String{
+        for _ in 0..80{
+            if let Ok(result)=self.request("POST","/element",Some(json!({"using":using,"value":value}))).await{
+                if let Some(id)=result[WEB_ELEMENT].as_str(){return id.to_owned();}
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("UI element not found: {using} {value}")
+    }
+    async fn click(&self,using:&str,value:&str){let id=self.element(using,value).await;self.request("POST",&format!("/element/{id}/click"),Some(json!({}))).await.unwrap();}
+    async fn type_text(&self,selector:&str,value:&str){let id=self.element("css selector",selector).await;self.request("POST",&format!("/element/{id}/value"),Some(json!({"text":value}))).await.unwrap();}
+    async fn close(mut self){let _=self.request("DELETE","",None).await;let _=self.driver.kill().await;}
+}
+
+#[tokio::test]
+#[ignore="requires built WASM assets, Chrome and WebDriver"]
+async fn login_create_connection_and_client_logout_in_real_browser(){
+    timeout(Duration::from_secs(90),async{
+        let dir=tempfile::tempdir().unwrap();
+        let db=data::open(&dir.path().join("browser.sqlite")).await.unwrap();
+        auth::create_admin(&db,"admin",PASSWORD.into()).await.unwrap();
+        let assets=PathBuf::from(std::env::var_os("CONNECT_HUB_TEST_UI_DIR").expect("set asset path"));assert!(assets.join("index.html").is_file());
+        let driver=PathBuf::from(std::env::var_os("CONNECT_HUB_BROWSER_DRIVER").expect("set chromedriver path"));
+        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();let origin=format!("http://{}",listener.local_addr().unwrap());
+        let app=http::router(http::AppState::new(db.clone(),origin.clone()).await.unwrap(),Some(assets));
+        let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap();});
+        let browser=Browser::start(driver,dir.path().join("chrome-profile")).await.unwrap();
+        browser.request("POST","/url",Some(json!({"url":origin}))).await.unwrap();
+        browser.type_text("input[autocomplete=username]","admin").await;
+        browser.type_text("input[autocomplete=current-password]",PASSWORD).await;
+        browser.click("css selector","form.login button.primary").await;
+        browser.click("xpath","//button[normalize-space(.)='Подключения']").await;
+        browser.click("xpath","//button[normalize-space(.)='Создать подключение']").await;
+        browser.type_text(".modal input[required]","Browser connection").await;
+        browser.click("css selector",".modal button.primary").await;
+        browser.click("xpath","//button[normalize-space(.)='Создать клиента']").await;
+        browser.type_text(".modal input[required]","Browser device").await;
+        browser.click("css selector",".modal button.primary").await;
+        browser.element("xpath","//strong[normalize-space(.)='Browser device']").await;
+        let connections=data::list_connections(&db).await.unwrap();assert_eq!(connections.len(),1);assert_eq!(connections[0].config.name,"Browser connection");
+        let clients=data::list_clients(&db,&connections[0].id).await.unwrap();assert_eq!(clients.len(),1);assert_eq!(clients[0].config.name,"Browser device");
+        browser.click("xpath","//button[normalize-space(.)='Выйти']").await;
+        browser.element("css selector","form.login").await;
+        browser.close().await;server.abort();
+    }).await.unwrap();
+}

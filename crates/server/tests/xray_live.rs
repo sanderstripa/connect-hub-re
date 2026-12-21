@@ -31,6 +31,16 @@ async fn target()->(SocketAddr,tokio::task::JoinHandle<()>) {
     let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();let addr=listener.local_addr().unwrap();
     let task=tokio::spawn(async move{let(mut s,_)=listener.accept().await.unwrap();let mut message=[0;17];s.read_exact(&mut message).await.unwrap();s.write_all(&message).await.unwrap();});(addr,task)
 }
+async fn start_fixture(binary: &std::path::Path, config: &Value) -> RunningEngine {
+    // These are synthetic CI credentials, never a user's stored configuration.
+    let mut fixture=tempfile::Builder::new().suffix(".json").tempfile().unwrap();
+    serde_json::to_writer(fixture.as_file_mut(),config).unwrap();
+    use std::io::Write;
+    fixture.as_file_mut().flush().unwrap();
+    let output=tokio::process::Command::new(binary).arg("run").arg("-test").arg("-format=json").arg("-config").arg(fixture.path()).output().await.unwrap();
+    assert!(output.status.success(),"synthetic Xray fixture rejected: {}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    RunningEngine::start(binary,config).await.unwrap()
+}
 fn binary()->PathBuf{std::env::var_os("CONNECT_HUB_XRAY_TEST_BINARY").map(PathBuf::from).expect("set CONNECT_HUB_XRAY_TEST_BINARY to a verified Xray core")}
 
 #[tokio::test]
@@ -38,7 +48,7 @@ fn binary()->PathBuf{std::env::var_os("CONNECT_HUB_XRAY_TEST_BINARY").map(PathBu
 async fn real_authenticated_socks_traffic_and_rejection(){
     timeout(Duration::from_secs(20),async{
         let bin=binary();let port=free_port();let config=configuration(port,Protocol::Socks,json!({"username":"alice","password":"secret"}));
-        let mut engine=RunningEngine::start(&bin,&config).await.unwrap();
+        let mut engine=start_fixture(&bin,&config).await;
         let mut wrong=connect(port).await;let reply=authenticate(&mut wrong,b"wrong").await;assert_ne!(reply[1],0);drop(wrong);
         let (target,task)=target().await;relay(port,target,true).await;task.await.unwrap();engine.stop().await.unwrap();
     }).await.unwrap();
@@ -50,8 +60,8 @@ async fn real_vless_loopback_traffic(){
     timeout(Duration::from_secs(20),async{
         let bin=binary();let server_port=free_port();let mut client_port=free_port();while client_port==server_port{client_port=free_port();}
         let id="93640058-3f65-43d9-820f-668c361d3055";let config=configuration(server_port,Protocol::Vless,json!({"id":id}));
-        let mut server=RunningEngine::start(&bin,&config).await.unwrap();
+        let mut server=start_fixture(&bin,&config).await;
         let client_config=json!({"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":client_port,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"127.0.0.1","port":server_port,"users":[{"id":id,"encryption":"none"}]}]}}]});
-        let mut client=RunningEngine::start(&bin,&client_config).await.unwrap();let(target,task)=target().await;relay(client_port,target,false).await;task.await.unwrap();client.stop().await.unwrap();server.stop().await.unwrap();
+        let mut client=start_fixture(&bin,&client_config).await;let(target,task)=target().await;relay(client_port,target,false).await;task.await.unwrap();client.stop().await.unwrap();server.stop().await.unwrap();
     }).await.unwrap();
 }

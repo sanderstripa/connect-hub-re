@@ -101,7 +101,7 @@ fn binary(path: &Path) -> Result<PathBuf, EngineError> {
     Ok(path)
 }
 fn private_config(config: &Value) -> Result<NamedTempFile, EngineError> {
-    let mut file=NamedTempFile::new()?;
+    let mut file=tempfile::Builder::new().prefix("connect-hub-xray-").suffix(".json").tempfile()?;
     serde_json::to_writer(file.as_file_mut(),config)?;
     file.as_file_mut().flush()?;
     Ok(file)
