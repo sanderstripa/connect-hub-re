@@ -14,11 +14,11 @@ before declaring replacement of the earlier panel supported.
 | Safe lifecycle | Verified backup, update, startup failure rollback and fresh re-login; no overwrite of a previous service or implicit old-database import. |
 | Repository | Document the supported configurations and boundaries, preserve independent Rust implementation, and publish only verified installables as authorized by the owner. |
 
-The initial public WebSocket contract requires a trusted HTTPS edge routing
-exactly `/connect-re/vless` to `127.0.0.1:19090`. The app and Xray
-remain loopback-bound. With `--xray-published-ws` explicitly enabled, one
-VLESS/WS listener with authenticated clients is allowed; its app API can return
-a TLS client link. The Debian guided installer can set up this one edge when it verifies an already trusted certificate; a self-signed demo does not publish the protocol. The installed-package acceptance test must also prove authentication and traffic from a separate container. This is not a declaration that certificate issuance/renewal, other protocol deployment, or the Windows path is finished.
+Published WebSocket connections are opt-in behind a trusted HTTPS edge.
+The app and Xray remain loopback-bound. The Debian guided installer sets up
+the edge only when the certificate is trusted; a self-signed install cannot
+publish these routes. The installed-package acceptance test must also prove
+authentication and real traffic from a separate container.
 
 Managed HTTPS has a separate local lifecycle test with Caddy and Pebble.
 That test validates HTTP-01, observes delivery of a new leaf certificate
@@ -26,15 +26,12 @@ during renewal, and verifies the trust root and hostname on client requests.
 It does not exercise public DNS, firewall reachability, a production CA, or
 Windows-to-Debian installation.
 
-The Debian wizard's trusted HTTPS edge can route VLESS or Trojan over
-WebSocket. Both can run at once on distinct fixed loopback ports and edge
-paths. Only one published connection per protocol is allowed, and unexpected
-listeners, paths, credentials and runtime policies are rejected. The package
-fixture starts both in one runtime, then tests trusted transport, real traffic
-and wrong-secret rejection for each from separate clients.
+The Debian wizard's trusted HTTPS edge routes VLESS, Trojan and VMess over
+WebSocket. All three can run at once on distinct fixed loopback ports and
+edge paths. Only one published connection per protocol is allowed, and
+unexpected listeners, paths, credentials and runtime policies are rejected.
+The package fixture starts them in one runtime, then tests trusted transport,
+real traffic and wrong-secret rejection for each from separate clients.
 
-VMess over WebSocket is an independent opt-in for the development HTTPS edge.
-The exported link uses the [v2rayN v2 profile format](https://github.com/2dust/v2rayN/wiki/Description-of-VMess-share-link),
-with AEAD (zero alter ID) and normal TLS verification. The isolated fixture
-checks actual authenticated traffic and wrong credentials; the Debian wizard
-and browser do not yet enable this route.
+The VMess link uses the [v2rayN v2 profile format](https://github.com/2dust/v2rayN/wiki/Description-of-VMess-share-link),
+with AEAD (zero alter ID) and normal TLS verification.

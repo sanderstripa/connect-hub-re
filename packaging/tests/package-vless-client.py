@@ -1,4 +1,5 @@
 """Independent Xray client consuming the exact link issued by the installed panel."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -6,16 +7,31 @@ import subprocess
 import time
 import urllib.parse
 
-uri = urllib.parse.urlsplit(Path("/fixture/profile").read_text().strip())
-args = urllib.parse.parse_qs(uri.query)
-assert uri.hostname == "panel.fixture.invalid" and args["security"] == ["tls"]
+profile = Path("/fixture/profile").read_text().strip()
 protocol = os.environ.get("CONNECT_HUB_RE_CI_PROTOCOL", "vless")
-assert protocol in {"vless", "trojan"} and uri.scheme == protocol
-assert args["path"] == [f"/connect-re/{protocol}"] and "allowInsecure" not in args
-credential = urllib.parse.unquote(uri.username)
-endpoint = {"address": "11.78.0.2", "port": uri.port}
-if protocol == "vless":
-    authentication = {"id": credential, "encryption": "none"}
+assert protocol in {"vless", "trojan", "vmess"} and profile.startswith(f"{protocol}://")
+hostname = "panel.fixture.invalid"
+if protocol == "vmess":
+    parsed = json.loads(base64.b64decode(profile.removeprefix("vmess://"), validate=True))
+    assert parsed["v"] == "2" and parsed["aid"] == "0" and parsed["scy"] == "auto"
+    assert parsed["add"] == hostname
+    assert parsed["tls"] == "tls" and parsed["net"] == "ws" and "allowInsecure" not in parsed
+    port, path, host, sni = int(parsed["port"]), parsed["path"], parsed["host"], parsed["sni"]
+    credential = parsed["id"]
+else:
+    uri = urllib.parse.urlsplit(profile)
+    args = urllib.parse.parse_qs(uri.query)
+    assert uri.hostname == hostname and args["security"] == ["tls"] and args["type"] == ["ws"]
+    assert "allowInsecure" not in args
+    port, path, host, sni = uri.port, args["path"][0], args["host"][0], args["sni"][0]
+    credential = urllib.parse.unquote(uri.username)
+assert port == 18443 and path == f"/connect-re/{protocol}" and host == sni == hostname
+endpoint = {"address": "11.78.0.2", "port": port}
+if protocol in {"vless", "vmess"}:
+    if protocol == "vmess":
+        authentication = {"id": credential, "alterId": 0, "security": "auto"}
+    else:
+        authentication = {"id": credential, "encryption": args["encryption"][0]}
     settings = {"vnext": [{**endpoint, "users": [authentication]}]}
     field = "id"
 else:
@@ -29,8 +45,8 @@ config = {
     "inbounds": [{"listen": "127.0.0.1", "port": 19801, "protocol": "socks", "settings": {"auth": "noauth"}}],
     "outbounds": [{"protocol": protocol, "settings": settings, "streamSettings": {
         "network": "ws", "security": "tls",
-        "wsSettings": {"path": args["path"][0], "host": args["host"][0]},
-        "tlsSettings": {"serverName": args["sni"][0], "allowInsecure": False,
+        "wsSettings": {"path": path, "host": host},
+        "tlsSettings": {"serverName": sni, "allowInsecure": False,
             "certificates": [{"usage": "verify", "certificate": Path("/fixture/ca.crt").read_text().splitlines()}]},
     }}],
 }

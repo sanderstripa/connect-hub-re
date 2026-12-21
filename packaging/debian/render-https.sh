@@ -34,6 +34,9 @@ ACME
     handle /connect-re/trojan {
         reverse_proxy 127.0.0.1:19091
     }
+    handle /connect-re/vmess {
+        reverse_proxy 127.0.0.1:19092
+    }
 CADDY
     fi
     cat <<CADDY

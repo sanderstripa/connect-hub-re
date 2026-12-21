@@ -122,7 +122,7 @@ jobs:
           # do not run its system-wide service in this isolated test.
           docker exec re-guided-test systemctl disable --now caddy.service || true
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 re-guided-test python3 /packaging/guided-smoke.py
-      - name: Install trusted HTTPS and test concurrent VLESS and Trojan from separate containers
+      - name: Install trusted HTTPS and test concurrent VLESS, Trojan and VMess from separate containers
         run: |
           fixture=$(mktemp -d)
           net=re-package-vless-test
@@ -165,10 +165,10 @@ jobs:
             install -D -m 0644 /fixture/fullchain.pem "$dir/fullchain.pem"
           '
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_PUBLICATION=1 \
-            -e CONNECT_HUB_RE_CI_PROTOCOL=both \
+            -e CONNECT_HUB_RE_CI_PROTOCOL=all \
             -e CONNECT_HUB_RE_CI_HOST=panel.fixture.invalid -e CONNECT_HUB_RE_CI_CA=/fixture/ca.crt \
             "$box" python3 /packaging/guided-smoke.py
-          for protocol in vless trojan; do
+          for protocol in vless trojan vmess; do
             docker exec "$box" cat "/var/tmp/re-ci-published-profile-$protocol" > "$fixture/profile"
             docker run --rm --network "$net" --ip 11.78.0.3 -e CONNECT_HUB_RE_CI_PROTOCOL="$protocol" \
               -v "$fixture:/fixture:ro" -v "$fixture/xray:/usr/local/bin/xray:ro" \

@@ -9,8 +9,8 @@ Functional baseline: Connect Hub 1.3.1. This document distinguishes implemented 
 | SQLite | Persistence and private backup/restore into a fresh path via the native CLI | Larger data and failure recovery, operational restore procedure, automatic scheduling |
 | PostgreSQL | Initial typed PostgreSQL storage via local Unix socket, schema migration, consistent snapshots and offline SQLite-to-PostgreSQL copy | Remote verified TLS, production backup/restore, larger datasets, multi-process deployment, original database import mapping |
 | Connections and clients | Metadata and CRUD implemented | Preserve real protocol parameters and secret values; quota, expiry, statistics, link generation and enforcement |
-| Xray — SOCKS, VLESS, HTTP | Local adapter and authenticated process-control API; typed transport settings | Public listener policy, full TLS/REALITY interoperability, atomic apply/rollback, stats and quota/expiry enforcement |
-| VMess, Trojan, Shadowsocks | Initial local adapter (single-account AEAD for Shadowsocks) | Full credentials, SS2022, traffic, stats and quota/expiry interoperability |
+| Xray — SOCKS, VLESS, HTTP | Local adapter and authenticated process-control API; typed transport settings; VLESS/WS independently verified through the installed Debian HTTPS edge | Other public transports, full TLS/REALITY interoperability, atomic apply/rollback, stats and quota/expiry enforcement |
+| VMess, Trojan, Shadowsocks | Local adapter (single-account AEAD for Shadowsocks); trusted HTTPS routes for Trojan and VMess, with independent Xray client traffic verified | Installed VMess acceptance, other public transports, full credentials, SS2022, stats and quota/expiry interoperability |
 | WireGuard | Initial standard WireGuard mode of the independent Rust tunnel adapter, X25519/PSK, native profiles and isolated Linux TUN | Public deployment, IPv6, optional PSK, Internet routing, durable accounting, quotas/expiry, multiple interfaces, rollback |
 | DokodemoDoor | Initial native Rust fixed-destination TCP/UDP forwarder: loopback-only, explicit target allowlist, bounded flows and process counters | Transparent interception, public listener policy, full routing behavior, long-lived flows, durable accounting and rollback |
 | Sudoku | Initial independent adapter: native master and additional device key generation, exact whitelist, transport settings, controller stats, client profile export and explicit process control | Per-address binding, multiple listeners, reverse proxy, usage persistence, quotas/expiry, full transport and external client interoperability |
@@ -26,8 +26,8 @@ Functional baseline: Connect Hub 1.3.1. This document distinguishes implemented 
 | Component updates | Pending | Independent Rust release channel, version comparisons, checksum verification, failure and rollback behavior |
 | Migration | Read-only SQLite inventory implemented | Independently specified field mapping, import into new schema, preserve IDs/keys/settings/certificates/statistics, transactional rollback, exact parity reports |
 | Web UI | Initial login, dashboard and configuration workspace | Full route and feature parity, current visual design, localization, both themes, responsive layouts, browser validation |
-| Linux installer and service | Debian 13 amd64 test package, isolated fresh install, and same-schema upgrades with startup rollback | Host acceptance including opt-in BBR, swap and Fail2ban; schema-changing upgrades; arm64 |
-| Windows installer | Pending | Native Rust GUI, SSH fingerprint verification, install/update/uninstall, password handling, real Windows and server testing |
+| Linux installer and service | Debian 13 amd64 no-token bootstrap, guided menus with generated credentials, isolated fresh install, and same-schema upgrades with startup rollback | Production host acceptance including opt-in BBR, swap and Fail2ban; schema-changing upgrades; arm64 |
+| Windows installer | Native Rust GUI passed end-to-end installation from Windows into disposable Debian 13, with SSH host verification and trusted HTTPS login | Production host testing and installable release; Windows-driven update/uninstall acceptance |
 
 ## Data migration policy
 
@@ -37,4 +37,4 @@ Before a real cutover: make and verify a restorable backup, run a dry-run invent
 
 ## Delivery approach
 
-Commit independently working slices with tests. No production release or migration instruction for a live server until the entire matrix has observable acceptance evidence. The current stage provides configuration APIs, a browser workspace and local-only network process supervisors, not a working full VPN control plane.
+Commit independently working slices with tests. No production release or migration instruction for a live server until the entire matrix has observable acceptance evidence. The current stage provides configuration APIs, a browser workspace, and tested VLESS/Trojan traffic through the installed HTTPS edge. It is not yet a full replacement for the earlier panel.

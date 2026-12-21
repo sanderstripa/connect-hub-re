@@ -96,14 +96,15 @@ assert json.load(opener.open(origin + "/api/v1/auth/session", timeout=5))["usern
 print("Guided Debian install: menus, generated credentials, verified HTTPS, real login and preserved older instance")
 
 protocol = os.getenv("CONNECT_HUB_RE_CI_PROTOCOL", "vless")
-assert protocol in {"vless", "trojan", "both"}
-protocols = ["vless", "trojan"] if protocol == "both" else [protocol]
+assert protocol in {"vless", "trojan", "vmess", "both", "all"}
+protocols = {"both": ["vless", "trojan"], "all": ["vless", "trojan", "vmess"]}.get(protocol, [protocol])
 network_path = f"/api/v1/network/{protocols[0]}"
 state = json.load(opener.open(origin + network_path, timeout=5))
 assert state["available"] == publication
 if not bootstrap:
-    trojan = json.load(opener.open(origin + "/api/v1/network/trojan", timeout=5))
-    assert trojan["available"] == publication
+    for kind in ("vless", "trojan", "vmess"):
+        advertised = json.load(opener.open(origin + f"/api/v1/network/{kind}", timeout=5))
+        assert advertised["available"] == publication
 
 def post(path, payload):
     req = urllib.request.Request(origin + path, data=json.dumps(payload).encode(),

@@ -47,11 +47,11 @@ dropin=/etc/systemd/system/connect-hub-re.service.d/30-published-vless.conf
 [[ ! -e $dropin && ! -L $dropin ]]
 cat >"$work/30-published-vless.conf" <<'UNIT'
 [Service]
-# The panel and VLESS listener still bind only to localhost. Permit public
+# The panel and published listeners still bind only to localhost. Permit public
 # destination traffic without removing the private/reserved-network boundary.
 IPAddressDeny=
 IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4
 IPAddressDeny=::/128 ::ffff:0:0/96 fc00::/7 fe80::/10 ff00::/8
 UNIT
 install -D -m 0644 "$work/30-published-vless.conf" "$dropin"
-printf 'CONNECT_HUB_XRAY_BINARY=%s/xray\nCONNECT_HUB_XRAY_PUBLISHED_WS=true\nCONNECT_HUB_XRAY_PUBLISHED_TROJAN=true\n' "$app" >>"$config"
+printf 'CONNECT_HUB_XRAY_BINARY=%s/xray\nCONNECT_HUB_XRAY_PUBLISHED_WS=true\nCONNECT_HUB_XRAY_PUBLISHED_TROJAN=true\nCONNECT_HUB_XRAY_PUBLISHED_VMESS=true\n' "$app" >>"$config"

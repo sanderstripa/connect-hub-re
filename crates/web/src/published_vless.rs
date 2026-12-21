@@ -10,6 +10,7 @@ use wasm_bindgen_futures::spawn_local;
 enum Protocol {
     Vless,
     Trojan,
+    Vmess,
 }
 
 impl Protocol {
@@ -17,6 +18,7 @@ impl Protocol {
         match self {
             Self::Vless => "vless",
             Self::Trojan => "trojan",
+            Self::Vmess => "vmess",
         }
     }
 
@@ -24,13 +26,20 @@ impl Protocol {
         match self {
             Self::Vless => "VLESS",
             Self::Trojan => "Trojan",
+            Self::Vmess => "VMess",
         }
     }
 }
 
 #[component]
 pub(crate) fn PublishedWebsocket() -> impl IntoView {
-    let states = RwSignal::new(None::<(PublishedVlessState, PublishedVlessState)>);
+    let states = RwSignal::new(
+        None::<(
+            PublishedVlessState,
+            PublishedVlessState,
+            PublishedVlessState,
+        )>,
+    );
     let busy = RwSignal::new(false);
     let error = RwSignal::new(String::new());
     let link = RwSignal::new(None::<(Protocol, String)>);
@@ -40,7 +49,8 @@ pub(crate) fn PublishedWebsocket() -> impl IntoView {
             let result: Result<_, String> = async {
                 let vless = api::get::<PublishedVlessState>("/network/vless").await?;
                 let trojan = api::get::<PublishedVlessState>("/network/trojan").await?;
-                Ok((vless, trojan))
+                let vmess = api::get::<PublishedVlessState>("/network/vmess").await?;
+                Ok((vless, trojan, vmess))
             }
             .await;
             match result {
@@ -56,21 +66,27 @@ pub(crate) fn PublishedWebsocket() -> impl IntoView {
     refresh();
 
     let entry = move |protocol| {
-        states.get().and_then(|(vless, trojan)| match protocol {
-            Protocol::Vless => vless.entry,
-            Protocol::Trojan => trojan.entry,
-        })
+        states
+            .get()
+            .and_then(|(vless, trojan, vmess)| match protocol {
+                Protocol::Vless => vless.entry,
+                Protocol::Trojan => trojan.entry,
+                Protocol::Vmess => vmess.entry,
+            })
     };
     let available = move |protocol| {
-        states.get().is_some_and(|(vless, trojan)| match protocol {
-            Protocol::Vless => vless.available,
-            Protocol::Trojan => trojan.available,
-        })
+        states
+            .get()
+            .is_some_and(|(vless, trojan, vmess)| match protocol {
+                Protocol::Vless => vless.available,
+                Protocol::Trojan => trojan.available,
+                Protocol::Vmess => vmess.available,
+            })
     };
     let running = move || {
         states
             .get()
-            .is_some_and(|(s, _)| s.phase == RuntimePhase::Running)
+            .is_some_and(|(s, _, _)| s.phase == RuntimePhase::Running)
     };
     let generate = move |protocol: Protocol| {
         if busy.get_untracked() {
@@ -152,14 +168,15 @@ pub(crate) fn PublishedWebsocket() -> impl IntoView {
     };
 
     view! {
-        <Show when=move || available(Protocol::Vless) || available(Protocol::Trojan)>
+        <Show when=move || available(Protocol::Vless) || available(Protocol::Trojan) || available(Protocol::Vmess)>
             <section class="card status" aria-labelledby="publication-heading">
                 <h2 id="publication-heading">"Подключения через HTTPS"</h2>
                 <p class="muted">"Создай подключение и ключ клиента для доверенного HTTPS-адреса панели."</p>
                 <p class="error" role="alert">{move || error.get()}</p>
                 {protocol_row(Protocol::Vless)}
                 {protocol_row(Protocol::Trojan)}
-                <Show when=move || entry(Protocol::Vless).is_some() || entry(Protocol::Trojan).is_some()>
+                {protocol_row(Protocol::Vmess)}
+                <Show when=move || entry(Protocol::Vless).is_some() || entry(Protocol::Trojan).is_some() || entry(Protocol::Vmess).is_some()>
                     <div class="actions">
                         <button type="button" class="primary" disabled=move || busy.get() || running()
                             on:click=move |_| change(RuntimeAction::Start)>"Запустить подключения"</button>
