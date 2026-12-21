@@ -457,11 +457,12 @@ fn public_websocket_mode_restricts_the_listener_and_exports_only_the_selected_cl
 async fn xray_accepts_the_exact_published_websocket_candidate() {
     use connect_hub_server::xray::publication::{Kind, Publication};
     let engine = PathBuf::from(std::env::var_os("CONNECT_HUB_XRAY_TEST_BINARY").expect("verified Xray test binary"));
-    let route = Publication::with_trojan("https://panel.example:18443", true).unwrap();
+    let route = Publication::with_routes("https://panel.example:18443", true, true).unwrap();
     let mut both = Vec::new();
     for (kind, credentials) in [
         (Kind::Vless, json!({"id":"577d747e-740a-4f2a-bec6-25971eefafdd"})),
         (Kind::Trojan, json!({"password":"disposable-fixture-password"})),
+        (Kind::Vmess, json!({"id":"47aab704-0e91-46df-beb1-f6b94164567d"})),
     ] {
         let (mut record, mut client) = records_with(
             kind.port(), kind.protocol(), credentials,
@@ -475,7 +476,7 @@ async fn xray_accepts_the_exact_published_websocket_candidate() {
         both.push(record);
     }
     let candidate = route.render(&both, 0).unwrap();
-    assert_eq!(candidate["inbounds"].as_array().unwrap().len(), 2);
+    assert_eq!(candidate["inbounds"].as_array().unwrap().len(), 3);
     xray::verify(&engine, &candidate).await.unwrap();
     let vless_only = Publication::from_https_origin("https://panel.example:18443").unwrap();
     assert!(vless_only.render(&both, 0).is_err());

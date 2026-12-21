@@ -574,3 +574,39 @@ async fn published_trojan_requires_an_explicit_edge_and_its_own_profile_route() 
     assert!(uri.contains("path=%2Fconnect-re%2Ftrojan"));
     assert!(!uri.contains("allowInsecure"));
 }
+
+#[tokio::test]
+async fn vmess_publication_uses_a_separate_opt_in_and_verified_tls_profile_shape() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use connect_hub_domain::PublishedVlessEntry;
+    const PUBLIC_ORIGIN: &str = "https://panel.fixture.invalid:18443";
+    let dir = tempfile::tempdir().unwrap();
+    let db = data::open(&dir.path().join("vmess.sqlite")).await.unwrap();
+    auth::create_admin(&db, "admin", PASSWORD.into()).await.unwrap();
+    let hash = auth::hash("dummy fixture password".into()).await.unwrap();
+    let token = auth::authenticate(&db, "admin", PASSWORD.into(), &hash).await.unwrap();
+    let cookie = format!("{}={token}", auth::COOKIE);
+    let state = http::AppState::with_xray(
+        db, PUBLIC_ORIGIN.into(), Some("/nonexecuted/fixture/xray".into()),
+    ).await.unwrap();
+    state.configure_xray_publication(true).await.unwrap();
+    let app = http::router(state.clone(), None);
+    let endpoint = "/api/v1/network/vmess";
+    assert_eq!(call(&app, "POST", endpoint, Some(&cookie), Some(PUBLIC_ORIGIN), None).await.status(), StatusCode::CONFLICT);
+    state.configure_xray_routes(true, true).await.unwrap();
+    let response = call(&app, "POST", endpoint, Some(&cookie), Some(PUBLIC_ORIGIN), None).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let entry: PublishedVlessEntry = body(response).await;
+    let url = format!("/api/v1/connections/{}/clients/{}/published-vmess", entry.connection_id, entry.client_id);
+    assert_eq!(call(&app, "POST", &url, Some(&cookie), Some(ORIGIN), None).await.status(), StatusCode::FORBIDDEN);
+    let profile: Value = body(call(&app, "POST", &url, Some(&cookie), Some(PUBLIC_ORIGIN), None).await).await;
+    let encoded = profile["uri"].as_str().unwrap().strip_prefix("vmess://").unwrap();
+    let data: Value = serde_json::from_slice(&STANDARD.decode(encoded).unwrap()).unwrap();
+    assert_eq!(data["aid"], "0");
+    assert_eq!(data["tls"], "tls");
+    assert_eq!(data["net"], "ws");
+    assert_eq!(data["path"], "/connect-re/vmess");
+    assert_eq!(data["sni"], "panel.fixture.invalid");
+    assert!(data.get("allowInsecure").is_none());
+    assert_eq!(uuid::Uuid::parse_str(data["id"].as_str().unwrap()).unwrap().get_version_num(), 4);
+}

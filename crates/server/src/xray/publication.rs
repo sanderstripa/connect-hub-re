@@ -3,6 +3,7 @@
 use super::{
     EngineError, PasswordCredential, Security, Settings, Transport, VlessCredential, render_local,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use connect_hub_domain::{
     Client, Connection, Protocol, PublishedVlessEntry, PublishedVlessProfile,
 };
@@ -14,11 +15,14 @@ pub const PUBLISHED_WS_PATH: &str = "/connect-re/vless";
 pub const PUBLISHED_WS_PORT: u16 = 19090;
 pub const TROJAN_WS_PATH: &str = "/connect-re/trojan";
 pub const TROJAN_WS_PORT: u16 = 19091;
+pub const VMESS_WS_PATH: &str = "/connect-re/vmess";
+pub const VMESS_WS_PORT: u16 = 19092;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Vless,
     Trojan,
+    Vmess,
 }
 
 impl Kind {
@@ -26,6 +30,7 @@ impl Kind {
         match self {
             Self::Vless => PUBLISHED_WS_PATH,
             Self::Trojan => TROJAN_WS_PATH,
+            Self::Vmess => VMESS_WS_PATH,
         }
     }
 
@@ -33,6 +38,7 @@ impl Kind {
         match self {
             Self::Vless => PUBLISHED_WS_PORT,
             Self::Trojan => TROJAN_WS_PORT,
+            Self::Vmess => VMESS_WS_PORT,
         }
     }
 
@@ -40,6 +46,7 @@ impl Kind {
         match self {
             Self::Vless => Protocol::Vless,
             Self::Trojan => Protocol::Trojan,
+            Self::Vmess => Protocol::Vmess,
         }
     }
 
@@ -47,6 +54,7 @@ impl Kind {
         match self {
             Self::Vless => "VLESS · HTTPS",
             Self::Trojan => "Trojan · HTTPS",
+            Self::Vmess => "VMess · HTTPS",
         }
     }
 }
@@ -56,6 +64,7 @@ pub struct Publication {
     host: String,
     port: u16,
     trojan: bool,
+    vmess: bool,
 }
 
 impl Publication {
@@ -64,6 +73,10 @@ impl Publication {
     }
 
     pub fn with_trojan(origin: &str, trojan: bool) -> anyhow::Result<Self> {
+        Self::with_routes(origin, trojan, false)
+    }
+
+    pub fn with_routes(origin: &str, trojan: bool, vmess: bool) -> anyhow::Result<Self> {
         let uri: axum::http::Uri = origin.parse()?;
         let authority = uri
             .authority()
@@ -93,6 +106,7 @@ impl Publication {
             host: host.to_ascii_lowercase(),
             port,
             trojan,
+            vmess,
         })
     }
 
@@ -120,7 +134,11 @@ impl Publication {
     }
 
     pub fn supports(&self, kind: Kind) -> bool {
-        kind == Kind::Vless || self.trojan
+        match kind {
+            Kind::Vless => true,
+            Kind::Trojan => self.trojan,
+            Kind::Vmess => self.vmess,
+        }
     }
 
     pub fn first_client(
@@ -174,6 +192,22 @@ impl Publication {
             .ok_or_else(|| EngineError::Credentials(record.id.clone()))?;
         let fail = || EngineError::Credentials(record.id.clone());
         let (scheme, key, extra) = match kind {
+            Kind::Vmess => {
+                let credential: VlessCredential =
+                    serde_json::from_value(client.config.credentials.clone())
+                        .map_err(|_| fail())?;
+                let id = Uuid::parse_str(&credential.id).map_err(|_| fail())?;
+                // v2rayN v2 share format; VMess AEAD only (zero alter ID),
+                // authenticated TLS and the fixed route of this HTTPS edge.
+                let profile = serde_json::to_vec(&json!({
+                    "v":"2", "ps":"Connect Hub RE", "add":self.host, "port":self.port.to_string(),
+                    "id":id.to_string(), "aid":"0", "scy":"auto", "net":"ws", "type":"none",
+                    "host":self.host, "path":kind.path(), "tls":"tls", "sni":self.host
+                }))?;
+                return Ok(PublishedVlessProfile {
+                    uri: format!("vmess://{}", STANDARD.encode(profile)),
+                });
+            }
             Kind::Vless => {
                 let credential: VlessCredential =
                     serde_json::from_value(client.config.credentials.clone())
@@ -212,11 +246,13 @@ impl Publication {
     fn validate_routes(&self, records: &[(Connection, Vec<Client>)]) -> Result<usize, EngineError> {
         let mut vless = false;
         let mut trojan = false;
+        let mut vmess = false;
         for (record, _) in records.iter().filter(|(record, _)| record.config.enabled) {
             let fail = || EngineError::UnsupportedSettings(record.id.clone());
             let (kind, seen) = match record.config.protocol {
                 Protocol::Vless => (Kind::Vless, &mut vless),
                 Protocol::Trojan if self.trojan => (Kind::Trojan, &mut trojan),
+                Protocol::Vmess if self.vmess => (Kind::Vmess, &mut vmess),
                 _ => return Err(fail()),
             };
             if *seen
@@ -236,7 +272,7 @@ impl Publication {
             }
             *seen = true;
         }
-        let count = usize::from(vless) + usize::from(trojan);
+        let count = usize::from(vless) + usize::from(trojan) + usize::from(vmess);
         if count == 0 {
             Err(EngineError::Empty)
         } else {

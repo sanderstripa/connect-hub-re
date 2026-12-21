@@ -32,3 +32,9 @@ paths. Only one published connection per protocol is allowed, and unexpected
 listeners, paths, credentials and runtime policies are rejected. The package
 fixture starts both in one runtime, then tests trusted transport, real traffic
 and wrong-secret rejection for each from separate clients.
+
+VMess over WebSocket is an independent opt-in for the development HTTPS edge.
+The exported link uses the [v2rayN v2 profile format](https://github.com/2dust/v2rayN/wiki/Description-of-VMess-share-link),
+with AEAD (zero alter ID) and normal TLS verification. The isolated fixture
+checks actual authenticated traffic and wrong credentials; the Debian wizard
+and browser do not yet enable this route.

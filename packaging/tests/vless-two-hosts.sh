@@ -8,6 +8,7 @@ options=(--xray-published-ws)
 case $protocol in
     vless) port=19090 ;;
     trojan) port=19091; options+=(--xray-published-trojan) ;;
+    vmess) port=19092; options+=(--xray-published-vmess) ;;
     *) exit 64 ;;
 esac
 panel=$(realpath -- "$1")
@@ -91,34 +92,49 @@ device=$(jq -er .client_id <<<"$entries")
 call -d '"start"' "$origin/api/v1/runtime/xray" | jq -e '.phase == "running"' >/dev/null
 call -X POST "$origin/api/v1/connections/$connection/clients/$device/published-$protocol" | jq -er .uri >"$work/profile"
 python3 - "$work" "$protocol" <<'PYTEST'
+import base64
 import json
 from pathlib import Path
 import sys
 import urllib.parse
 root = Path(sys.argv[1])
 protocol = sys.argv[2]
-uri = urllib.parse.urlsplit((root / "profile").read_text().strip())
-args = urllib.parse.parse_qs(uri.query)
-assert uri.scheme == protocol and args["security"] == ["tls"] and args["type"] == ["ws"]
-assert args["path"] == [f"/connect-re/{protocol}"]
-assert uri.hostname == "panel.fixture.invalid" and uri.port == 18443
-assert "allowInsecure" not in args
-credential = urllib.parse.unquote(uri.username)
-settings = {"address": "11.77.0.1", "port": uri.port}
-if protocol == "vless":
-    auth = {"id": credential, "encryption": args["encryption"][0]}
-    settings = {"vnext": [{**settings, "users": [auth]}]}
+profile = (root / "profile").read_text().strip()
+assert profile.startswith(f"{protocol}://")
+if protocol == "vmess":
+    parsed = json.loads(base64.b64decode(profile.removeprefix("vmess://"), validate=True))
+    assert parsed["v"] == "2" and parsed["aid"] == "0" and parsed["scy"] == "auto"
+    assert parsed["add"] == "panel.fixture.invalid" and int(parsed["port"]) == 18443
+    assert parsed["tls"] == "tls" and parsed["net"] == "ws" and "allowInsecure" not in parsed
+    assert parsed["path"] == "/connect-re/vmess"
+    port, path, host, sni = int(parsed["port"]), parsed["path"], parsed["host"], parsed["sni"]
+    auth = {"id": parsed["id"], "alterId": 0, "security": "auto"}
+    settings = {"vnext": [{"address": "11.77.0.1", "port": port, "users": [auth]}]}
     auth_field = "id"
 else:
-    settings["password"] = credential
-    auth = settings
-    auth_field = "password"
+    uri = urllib.parse.urlsplit(profile)
+    args = urllib.parse.parse_qs(uri.query)
+    assert uri.scheme == protocol and args["security"] == ["tls"] and args["type"] == ["ws"]
+    assert args["path"] == [f"/connect-re/{protocol}"]
+    assert uri.hostname == "panel.fixture.invalid" and uri.port == 18443
+    assert "allowInsecure" not in args
+    credential = urllib.parse.unquote(uri.username)
+    port, path, host, sni = uri.port, args["path"][0], args["host"][0], args["sni"][0]
+    endpoint = {"address": "11.77.0.1", "port": port}
+    if protocol == "vless":
+        auth = {"id": credential, "encryption": args["encryption"][0]}
+        settings = {"vnext": [{**endpoint, "users": [auth]}]}
+        auth_field = "id"
+    else:
+        auth = {**endpoint, "password": credential}
+        settings = auth
+        auth_field = "password"
 config = {
     "inbounds":[{"listen":"127.0.0.1","port":19801,"protocol":"socks","settings":{"auth":"noauth"}}],
     "outbounds":[{"protocol":protocol,"settings":settings,
       "streamSettings":{"network":"ws","security":"tls",
-        "wsSettings":{"path":args["path"][0],"host":args["host"][0]},
-        "tlsSettings":{"serverName":args["sni"][0],"allowInsecure":False,
+        "wsSettings":{"path":path,"host":host},
+        "tlsSettings":{"serverName":sni,"allowInsecure":False,
          "certificates":[{"usage":"verify","certificate":(root/"cert.pem").read_text().splitlines()}]}}}]
 }
 (root / "client.json").write_text(json.dumps(config))

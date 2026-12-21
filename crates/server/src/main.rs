@@ -57,6 +57,9 @@ enum Command {
         /// Allow the guarded Trojan/WS path in an edge already routing it on loopback.
         #[arg(long, env = "CONNECT_HUB_XRAY_PUBLISHED_TROJAN", requires = "xray_published_ws")]
         xray_published_trojan: bool,
+        /// Allow the guarded VMess/WS path in an edge already routing it on loopback.
+        #[arg(long, env = "CONNECT_HUB_XRAY_PUBLISHED_VMESS", requires = "xray_published_ws")]
+        xray_published_vmess: bool,
         /// Trusted Sudoku core path; no data listener starts automatically.
         #[arg(long, env="CONNECT_HUB_SUDOKU_BINARY")]
         sudoku_binary: Option<PathBuf>,
@@ -224,6 +227,7 @@ async fn main() -> anyhow::Result<()> {
             xray_binary,
             xray_published_ws,
             xray_published_trojan,
+            xray_published_vmess,
             sudoku_binary,
             allow_sudoku_wildcard,
             telemt_binary,
@@ -269,7 +273,7 @@ async fn main() -> anyhow::Result<()> {
             let forward=(!forward_local_target.is_empty()).then_some(connect_hub_server::forward::ForwardOptions{local_targets:forward_local_target});
             let state = http::AppState::with_networks(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard, telemt_binary,tuic,awg,hy2,wg,forward).await?;
             if xray_published_ws {
-                state.configure_xray_publication(xray_published_trojan).await?;
+                state.configure_xray_routes(xray_published_trojan, xray_published_vmess).await?;
             }
             let app = http::router(state, if api_only { None } else { Some(ui_dir) });
             let listener = tokio::net::TcpListener::bind(bind).await?;

@@ -50,7 +50,10 @@ impl AppState {
         self.configure_xray_publication(false).await
     }
     pub async fn configure_xray_publication(&self, trojan: bool) -> anyhow::Result<()> {
-        self.runtime.lock().await.xray.enable_publication(&self.origin, trojan)
+        self.configure_xray_routes(trojan, false).await
+    }
+    pub async fn configure_xray_routes(&self, trojan: bool, vmess: bool) -> anyhow::Result<()> {
+        self.runtime.lock().await.xray.enable_publication(&self.origin, trojan, vmess)
     }
     pub async fn new(db: Store, origin: String) -> anyhow::Result<Arc<Self>> {
         Self::with_xray(db, origin, None).await
@@ -211,10 +214,14 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
             .post(|state, headers| seed_published(state, headers, PublishedKind::Vless)))
         .route("/network/trojan", get(|state, headers| published_state(state, headers, PublishedKind::Trojan))
             .post(|state, headers| seed_published(state, headers, PublishedKind::Trojan)))
+        .route("/network/vmess", get(|state, headers| published_state(state, headers, PublishedKind::Vmess))
+            .post(|state, headers| seed_published(state, headers, PublishedKind::Vmess)))
         .route("/connections/{id}/clients/{client}/published-vless",
             post(|state, headers, ids| published_profile(state, headers, ids, PublishedKind::Vless)))
         .route("/connections/{id}/clients/{client}/published-trojan",
             post(|state, headers, ids| published_profile(state, headers, ids, PublishedKind::Trojan)))
+        .route("/connections/{id}/clients/{client}/published-vmess",
+            post(|state, headers, ids| published_profile(state, headers, ids, PublishedKind::Vmess)))
         .route("/runtime/wg",get(wg_status).post(wg_action))
         .route("/runtime/wg/peers",get(wg_peers))
         .route("/runtime/wg/credentials",post(wg_credentials))
