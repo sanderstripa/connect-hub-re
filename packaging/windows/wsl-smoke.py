@@ -97,10 +97,14 @@ def through_launcher(installer):
     threading.Thread(target=reader, daemon=True).start()
     buf = ""
 
-    def expect(prompt, seconds):
+    closing = "Нажми Enter, чтобы закрыть окно."
+
+    def expect(prompt, seconds, *, allow_closing=False):
         nonlocal buf
         deadline = time.monotonic() + seconds
         while prompt not in VT.sub("", buf):
+            if not allow_closing and closing in VT.sub("", buf):
+                raise RuntimeError(f"The launcher ended before {prompt!r}.")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise RuntimeError(f"Timed out while waiting for {prompt!r}.")
@@ -119,8 +123,8 @@ def through_launcher(installer):
             ("IP-адрес или домен сервера", "127.0.0.1", 15),
             ("Порт SSH", str(SSH_PORT), 15),
             ("Пользователь SSH", "root", 15),
-            ("Начать установку?", "д", 15),
-            ("Включить BBR", "n", 1200),
+            ("Начать установку?", "y", 15),
+            ("Включить BBR", "n", 600),
             ("Подкачка в ГиБ", "0", 25),
             ("Установить Fail2ban", "n", 25),
             ("Публичный IPv4 или домен", "127.0.0.1", 25),
@@ -128,7 +132,7 @@ def through_launcher(installer):
         ]:
             expect(prompt, seconds)
             proc.write(answer + "\r")
-        expect("Нажми Enter, чтобы закрыть окно.", 180)
+        expect(closing, 180, allow_closing=True)
         transcript = VT.sub("", buf)
         username = re.search(r"Логин:\s*(hub-re-[0-9a-f]{8})", transcript)
         password = re.search(r"Пароль:\s*([0-9a-f]{48})", transcript)
@@ -141,6 +145,15 @@ def through_launcher(installer):
         if proc.isalive() or proc.exitstatus != 0:
             raise RuntimeError("The native launcher did not exit successfully.")
         return username[1], password[1]
+    except RuntimeError:
+        # This is only the disposable fixture transcript. Remove generated
+        # passwords and terminal control codes before emitting diagnostics.
+        snapshot = VT.sub("", buf)
+        snapshot = re.sub(r"Пароль:[^\r\n]*", "Пароль: [redacted]", snapshot)
+        snapshot = re.sub(r"[0-9a-fA-F]{36,}", "[redacted]", snapshot)
+        snapshot = re.sub(r"[^\x20-\x7e\u0400-\u04ff\r\n]", "", snapshot)
+        print("Fixture terminal tail:", snapshot[-1600:], flush=True)
+        raise
     finally:
         if proc.isalive():
             proc.terminate(force=True)
@@ -181,7 +194,7 @@ if __name__ == "__main__":
         raise SystemExit("The disposable Windows runner already has SSH state.")
     try:
         prepare_ssh(distro, ssh_dir)
-        print("Native OpenSSH verified the isolated Debian host key.")
+        print("Native OpenSSH verified the isolated Debian host key.", flush=True)
         verify_https(distro, *through_launcher(Path(installer).resolve(strict=True)))
         print("Native Windows launcher installed Connect Hub RE; HTTPS and login verified.")
     finally:

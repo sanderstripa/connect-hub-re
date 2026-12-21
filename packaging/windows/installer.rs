@@ -140,6 +140,49 @@ fn read(prompt: &str) -> io::Result<String> {
     Ok(input)
 }
 
+// The inherited native OpenSSH uses the console to display the remote
+// UTF-8 session. Restore the user's console settings when the child exits.
+#[cfg(windows)]
+struct ConsoleCodePages(u32, u32);
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetConsoleCP() -> u32;
+    fn GetConsoleOutputCP() -> u32;
+    fn SetConsoleCP(code_page: u32) -> i32;
+    fn SetConsoleOutputCP(code_page: u32) -> i32;
+}
+
+#[cfg(windows)]
+impl ConsoleCodePages {
+    fn utf8() -> io::Result<Self> {
+        // SAFETY: these documented Win32 calls take only scalar code pages
+        // and operate on the console attached to this interactive process.
+        unsafe {
+            let previous = Self(GetConsoleCP(), GetConsoleOutputCP());
+            if previous.0 == 0 || previous.1 == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if SetConsoleCP(65001) == 0 || SetConsoleOutputCP(65001) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(previous)
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ConsoleCodePages {
+    fn drop(&mut self) {
+        // SAFETY: both values were returned by the same attached console.
+        unsafe {
+            SetConsoleCP(self.0);
+            SetConsoleOutputCP(self.1);
+        }
+    }
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args_os().skip(1).eq(["--version"]) {
         println!("Connect Hub RE Installer (development build)");
@@ -171,9 +214,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!("При первом входе сверь отпечаток ключа с отпечатком сервера у провайдера.");
     println!("Пароль запрашивает OpenSSH, приложение его не сохраняет.");
-    if read("Начать установку? [д/Н]: ")?.trim().to_lowercase() != "д" {
+    if !matches!(read("Начать установку? [д/y/Н]: ")?.trim().to_lowercase().as_str(), "д" | "y") {
         return Ok(());
     }
+    #[cfg(windows)]
+    let _console_code_pages = ConsoleCodePages::utf8()?;
     let status = ssh_command(ssh, &target, remote_command(BOOTSTRAP)?).status()?;
     if !status.success() {
         return Err(format!("SSH или мастер завершился с ошибкой ({status}).").into());
