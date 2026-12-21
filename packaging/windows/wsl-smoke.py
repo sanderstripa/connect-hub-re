@@ -192,11 +192,22 @@ if __name__ == "__main__":
     fixture_files = [ssh_dir / n for n in ("id_ed25519", "id_ed25519.pub", "known_hosts")]
     if any(p.exists() for p in fixture_files):
         raise SystemExit("The disposable Windows runner already has SSH state.")
+    # A WSL2 systemd service does not keep its guest alive. Hold one foreground
+    # WSL client until the external Windows SSH and HTTPS checks are complete.
+    lifetime = subprocess.Popen(
+        ["wsl.exe", "--distribution", distro, "--user", "root", "--exec", "sleep", "1800"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
     try:
         prepare_ssh(distro, ssh_dir)
+        if lifetime.poll() is not None:
+            raise RuntimeError("The Debian WSL2 guest lifetime client exited.")
         print("Native OpenSSH verified the isolated Debian host key.", flush=True)
         verify_https(distro, *through_launcher(Path(installer).resolve(strict=True)))
         print("Native Windows launcher installed Connect Hub RE; HTTPS and login verified.")
     finally:
+        if lifetime.poll() is None:
+            lifetime.terminate()
+            lifetime.wait(timeout=10)
         for f in fixture_files:
             f.unlink(missing_ok=True)
