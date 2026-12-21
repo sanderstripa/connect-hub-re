@@ -51,6 +51,10 @@ See [Sudoku integration](docs/sudoku.md) for the independent configuration schem
 
 See [MTProto integration](docs/mtproto.md) for the independent Rust Telemt engine interface, client secrets, Telegram links, user counters and local activation limits. Supply a trusted executable with `serve --telemt-binary /path/to/telemt`. No engine is bundled or starts automatically.
 
+## TUIC development
+
+See [TUIC integration](docs/tuic.md) for the independent Rust TUIC v5 interface, multi-user credentials, TLS-verified profiles and process-scoped counters. Explicitly supply a trusted server executable, certificate and private key. The development adapter only binds loopback and no engine starts automatically.
+
 ## Migration inventory
 
 Before importing any previous data, inspect an explicitly supplied **disposable SQLite backup**:

@@ -48,6 +48,17 @@ enum Command {
         /// Trusted local Rust Telemt executable; omitted disables process control.
         #[arg(long,env="CONNECT_HUB_TELEMT_BINARY")]
         telemt_binary: Option<PathBuf>,
+        /// Trusted Rust TUIC server, with operator-supplied certificate and key.
+        #[arg(long,env="CONNECT_HUB_TUIC_BINARY",requires_all=["tuic_cert","tuic_key"])]
+        tuic_binary: Option<PathBuf>,
+        #[arg(long,requires="tuic_binary")]
+        tuic_cert: Option<PathBuf>,
+        #[arg(long,requires="tuic_binary")]
+        tuic_key: Option<PathBuf>,
+        /// Local test fixtures only; disables the engine's private-destination protections.
+        #[arg(long,requires="tuic_binary")]
+        allow_tuic_local_destinations: bool,
+
     },
     /// Validate enabled loopback SOCKS/VLESS records using an explicitly provided Xray core.
     CheckXray {
@@ -125,6 +136,7 @@ async fn main() -> anyhow::Result<()> {
             sudoku_binary,
             allow_sudoku_wildcard,
             telemt_binary,
+            tuic_binary,tuic_cert,tuic_key,allow_tuic_local_destinations,
         } => {
             anyhow::ensure!(
                 bind.ip().is_loopback(),
@@ -142,7 +154,12 @@ async fn main() -> anyhow::Result<()> {
                 admin_count > 0,
                 "create an administrator before starting: connect-hub create-admin --username admin"
             );
-            let state = http::AppState::with_all_engines(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard, telemt_binary).await?;
+            let tuic=match (tuic_binary,tuic_cert,tuic_key){
+                (Some(binary),Some(certificate),Some(private_key))=>Some(connect_hub_server::tuic::TuicOptions{binary,certificate,private_key,allow_local_destinations:allow_tuic_local_destinations}),
+                (None,None,None)=>None,
+                _=>anyhow::bail!("TUIC requires an executable, certificate and private key"),
+            };
+            let state = http::AppState::with_tuic(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard, telemt_binary,tuic).await?;
             let app = http::router(state, if api_only { None } else { Some(ui_dir) });
             let listener = tokio::net::TcpListener::bind(bind).await?;
             tracing::info!(address=%listener.local_addr()?,"Connect Hub Rust Edition listening");

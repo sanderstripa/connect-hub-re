@@ -320,3 +320,34 @@ pub struct MtprotoUserStats {
     pub active_unique_ips: u64,
     pub total_octets: u64,
 }
+
+/// TUIC v5 uses an independent UUID and password for each client.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct TuicCredentials {
+    pub uuid: String,
+    pub password: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuicProfileRequest {
+    pub server_host: String,
+    pub local_port: u16,
+    #[serde(default)]
+    pub udp_relay_mode: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct TuicProfile {
+    pub link: String,
+    pub config: Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TuicUserStats {
+    pub client_id: String,
+    pub display_name: String,
+    pub active_connections: u64,
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+}

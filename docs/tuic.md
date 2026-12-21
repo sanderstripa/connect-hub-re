@@ -1,0 +1,51 @@
+# TUIC v5 (Rust) development adapter
+
+The independent network engine is [Itsusinn/tuic](https://github.com/Itsusinn/tuic), release v2.5.0. The official Linux x86_64 musl server and client binaries are downloaded and SHA-256 verified only by CI. No external code or executable is bundled, and no service or network path is installed implicitly. The engine is supplied by the operator.
+
+The control plane supports a single enabled **loopback UDP** listener with multiple UUID/password client records. The engine is supervised by the Rust process; changes to connection/client records are locked while any managed engine is running. Unsupported settings are rejected, not ignored.
+
+## Explicit development activation
+
+```sh
+connect-hub serve --tuic-binary /path/to/tuic-server --tuic-cert /path/to/cert.pem --tuic-key /path/to/private.key
+```
+
+All three files must be trusted, operator-supplied regular files. The private key must not grant access to group/other on Unix. The certificate must match the configured SNI. Paths are not supplied by the browser or included in client profiles. There is no automatic certificate issuance or TLS-verification bypass. Trust a private CA explicitly in the client if needed. The panel checks executable/file paths and settings during Validate; actual engine configuration acceptance is tested at startup.
+
+The engine defaults to blocking loopback/private destinations. Only an explicit operator flag `--allow-tuic-local-destinations` relaxes those protections; use it exclusively with disposable, isolated test networks. CI runs in a network namespace that contains only the loopback interface. The flag is not an API setting.
+
+## Connection settings
+
+Common `listen`, `port`, and `enabled` properties apply. Independent settings schema:
+
+```json
+{
+  "sni": "example.com",
+  "congestion_control": "bbr",
+  "alpn": ["h3", "spdy/3.1"],
+  "udp_relay_mode": "native",
+  "max_idle_time": 30,
+  "authentication_timeout": 3,
+  "max_udp_relay_packet_size": 1500,
+  "max_connections_per_user": 64
+}
+```
+
+Required: matching DNS SNI. Defaults are shown. Supported congestion selectors are bbr, cubic, and new_reno (newreno is accepted as an alias); the native engine receives its own spelling. QUIC backend is Quinn. UDP mode selects the profile's datagram or stream mode. Authentication timeout, idle timeout, per-user connection ceiling and packet ceiling are translated into native config. Their limit/saturation behavior is not yet a completed acceptance suite. Replayable early authentication and 0-RTT are deliberately disabled. No arbitrary TOML, external controller, automatic routing, ACME or certificate path may be supplied in the database settings.
+
+Client credentials: `{"uuid":"<valid non-nil UUID>","password":"<nonempty password>"}`. Generate UUID v4 and 256-bit password in the panel. Existing UUID/password values are preserved on profile generation; URI components are percent-encoded. Duplicate enabled UUIDs are rejected. Disabled/expired clients are omitted. An enabled account with positive traffic quota or future expiration cannot activate until durable enforcement is implemented.
+
+## API and observable state
+
+- GET/POST `/api/v1/runtime/tuic`: status and explicit validate/start/stop/restart.
+- POST `/api/v1/runtime/tuic/credentials`: native client UUID/password generation.
+- POST `/api/v1/connections/{id}/clients/{client}/tuic-profile`: JSON body with `server_host`, `local_port`, optional `udp_relay_mode` (native/quic). Returns a TUIC link and Rust-client JSON; TLS verification remains enabled.
+- GET `/api/v1/runtime/tuic/users`: projected Connect Hub client IDs, display names, live connection counts, and upload/download bytes from the engine's controller. No secret, TLS key, client IP or controller token is returned. The private controller is a loopback HTTP endpoint secured with a freshly generated 256-bit bearer token; Connect Hub uses only read operations.
+
+Mutations/private exports require administrator authentication and exact Origin. Profiles and credentials are sensitive, with no-store HTTP responses. The private generated engine file is mode 0600 under an owned temporary directory.
+
+Traffic statistics are **process-scoped snapshots**, sampled periodically or on closure by the engine. They are not durable billing records. Readiness is an observed UDP port and authenticated controller, not proof of client connectivity.
+
+## Acceptance boundary
+
+CI covers native and stream-based UDP, TCP, TLS trust and hostname verification, bad credentials/disabled users, statistics, lifecycle, and browser config/profile flow with independent local fixtures. It does not assert public-Internet deployment, every third-party client, complete old-profile import, BBR/NewReno throughput, TLS issuance, advanced routing/Xray handoff, multi-listener behavior, durable usage or live quota/expiry enforcement. No live server is changed and no release is created.

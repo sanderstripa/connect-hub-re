@@ -196,6 +196,7 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("xpath","//strong[normalize-space(.)='Исполняемый файл не задан']").await;
         browser.element("xpath","//h2[normalize-space(.)='Sudoku Core']").await;
         browser.element("xpath","//h2[normalize-space(.)='MTProto · Telemt']").await;
+        browser.element("xpath","//h2[normalize-space(.)='TUIC Core']").await;
         browser.element("xpath","//button[normalize-space(.)='Запустить' and @disabled]").await;
         browser
             .click("xpath", "//button[normalize-space(.)='Подключения']")
@@ -253,6 +254,36 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         let link=browser.element("css selector",".modal textarea[readonly]").await;
         let value=browser.request("GET",&format!("/element/{link}/property/value"),None).await.unwrap();
         assert!(value.as_str().is_some_and(|s|s.starts_with("tg://proxy?server=127.0.0.1&port=443&secret=ee")));
+        browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
+        // TUIC client credential generation and TLS-safe profile in the real UI.
+        browser.click("xpath","//button[normalize-space(.)='Создать подключение']").await;
+        browser.type_text(".modal input[required]","Browser TUIC").await;
+        browser.click("css selector",".modal select option[value=tuic]").await;
+        browser.click("xpath","//button[normalize-space(.)='Шаблон TUIC']").await;
+        browser.click("css selector",".modal input[type=checkbox]").await;
+        browser.click("css selector",".modal button.primary").await;
+        browser.click("xpath","//button[contains(@class,'connection-select')][strong[normalize-space(.)='Browser TUIC']]").await;
+        browser.click("xpath","//button[normalize-space(.)='Создать клиента']").await;
+        browser.type_text(".modal input[required]","TUIC browser device").await;
+        browser.click("xpath","//button[normalize-space(.)='Создать UUID и пароль TUIC']").await;
+        let credentials=browser.element("css selector",".modal textarea").await;
+        let mut generated=false;
+        for _ in 0..80{
+            let value=browser.request("GET",&format!("/element/{credentials}/property/value"),None).await.unwrap();
+            if value.as_str().and_then(|v|serde_json::from_str::<Value>(v).ok()).is_some_and(|v|v["uuid"].as_str().is_some_and(|s|s.len()==36)&&v["password"].as_str().is_some_and(|s|s.len()==64)){
+                generated=true;break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert!(generated,"TUIC UUID and password were not generated");
+        browser.click("css selector",".modal button.primary").await;
+        browser.element("xpath","//strong[normalize-space(.)='TUIC browser device']").await;
+        browser.click("xpath","//button[normalize-space(.)='Профиль']").await;
+        browser.type_text(".modal input[required]","127.0.0.1").await;
+        browser.click("xpath","//button[normalize-space(.)='Сформировать профиль']").await;
+        let link=browser.element("css selector",".modal textarea[readonly]").await;
+        let value=browser.request("GET",&format!("/element/{link}/property/value"),None).await.unwrap();
+        assert!(value.as_str().is_some_and(|s|s.starts_with("tuic://")&&s.contains("@127.0.0.1:443?")&&s.contains("allow_insecure=0")));
         browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
         browser
             .click("xpath", "//button[normalize-space(.)='Выйти']")

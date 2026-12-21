@@ -5,6 +5,7 @@ pub mod inspect;
 pub mod mtproto;
 pub mod runtime;
 pub mod sudoku;
+pub mod tuic;
 pub mod xray;
 
 pub fn now() -> i64 {

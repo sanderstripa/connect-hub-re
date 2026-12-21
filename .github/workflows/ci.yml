@@ -130,3 +130,26 @@ jobs:
           test_bin=$(jq -r 'select(.reason=="compiler-artifact" and .target.name=="mtproto_live" and .executable!=null)|.executable' "$RUNNER_TEMP/telemt-tests.json")
           test -x "$test_bin"
           sudo unshare --net -- sh -c 'ip link set lo up; exec runuser -u "$SUDO_USER" -- env CONNECT_HUB_TELEMT_TEST_BINARY="$1" "$2" --ignored --test-threads=1' sh "$CONNECT_HUB_TELEMT_TEST_BINARY" "$test_bin"
+  local-tuic:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      - name: Download checksum-verified Rust TUIC server and client
+        run: |
+          mkdir -p "$RUNNER_TEMP/tuic"
+          curl --fail --location --silent --show-error https://github.com/Itsusinn/tuic/releases/download/v2.5.0/tuic-server-x86_64-linux-musl -o "$RUNNER_TEMP/tuic/server"
+          curl --fail --location --silent --show-error https://github.com/Itsusinn/tuic/releases/download/v2.5.0/tuic-client-x86_64-linux-musl -o "$RUNNER_TEMP/tuic/client"
+          echo "d056071a146c04ab8d4455a3798f31f39072f19e209e508595f1879e2d6b372c  $RUNNER_TEMP/tuic/server" | sha256sum --check
+          echo "428023b242749767c5b955537f47ea54f93985caf95002246fe1b2cc90607a75  $RUNNER_TEMP/tuic/client" | sha256sum --check
+          chmod 700 "$RUNNER_TEMP/tuic/server" "$RUNNER_TEMP/tuic/client"
+          echo "CONNECT_HUB_TUIC_SERVER_TEST_BINARY=$RUNNER_TEMP/tuic/server" >> "$GITHUB_ENV"
+          echo "CONNECT_HUB_TUIC_CLIENT_TEST_BINARY=$RUNNER_TEMP/tuic/client" >> "$GITHUB_ENV"
+      - name: Real TUIC TCP and UDP, TLS verification, authentication and traffic stats in isolation
+        run: |
+          cargo test --locked -p connect-hub-server --test tuic_live --no-run --message-format=json > "$RUNNER_TEMP/tuic-tests.json"
+          test_bin=$(jq -r 'select(.reason=="compiler-artifact" and .target.name=="tuic_live" and .executable!=null)|.executable' "$RUNNER_TEMP/tuic-tests.json")
+          test -x "$test_bin"
+          sudo unshare --net -- sh -c 'ip link set lo up; exec runuser -u "$SUDO_USER" -- env CONNECT_HUB_TUIC_SERVER_TEST_BINARY="$1" CONNECT_HUB_TUIC_CLIENT_TEST_BINARY="$2" "$3" --ignored --test-threads=1' sh "$CONNECT_HUB_TUIC_SERVER_TEST_BINARY" "$CONNECT_HUB_TUIC_CLIENT_TEST_BINARY" "$test_bin"
