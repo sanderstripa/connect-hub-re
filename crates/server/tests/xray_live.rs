@@ -264,13 +264,13 @@ async fn real_xhttp_and_websocket_traffic() {
 
 #[tokio::test]
 #[ignore = "requires a verified external Xray core and OpenSSL"]
-async fn real_core_accepts_tls_and_reality_candidates() {
+async fn real_tls_and_reality_traffic_with_local_certificate() {
     let binary=binary();
     let dir=tempfile::tempdir().unwrap();
     let key=dir.path().join("key.pem");
     let certificate=dir.path().join("certificate.pem");
     let status=tokio::process::Command::new("openssl")
-        .args(["req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost"])
+        .args(["req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost"])
         .arg("-keyout").arg(&key).arg("-out").arg(&certificate)
         .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
         .status().await.unwrap();
@@ -279,15 +279,40 @@ async fn real_core_accepts_tls_and_reality_candidates() {
     let private=std::fs::read_to_string(&key).unwrap();
     let id=json!({"id":"93640058-3f65-43d9-820f-668c361d3055"});
     let port=free_port();
-    let tls=configuration_with(port,Protocol::Vless,id.clone(),json!({"security":{"type":"tls","certificate":cert.lines().collect::<Vec<_>>(),"key":private.lines().collect::<Vec<_>>(),"alpn":["h2"]}}));
+    let mut tls=configuration_with(port,Protocol::Vless,id.clone(),json!({"security":{"type":"tls","certificate":cert.lines().collect::<Vec<_>>(),"key":private.lines().collect::<Vec<_>>(),"alpn":["h2"]}}));
+    let (echo,task)=target().await;
+    tls["outbounds"][0]["settings"]=json!({"finalRules":[{"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":echo.port()}]});
     let mut process=start_fixture(&binary,&tls).await;
+    let client_port=free_port();
+    let client_config=json!({"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":client_port,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[{"protocol":"vless","settings":{"address":"127.0.0.1","port":port,"id":"93640058-3f65-43d9-820f-668c361d3055","encryption":"none"},"streamSettings":{"network":"raw","security":"tls","tlsSettings":{"serverName":"localhost","alpn":["h2"],"certificates":[{"usage":"verify","certificate":cert.lines().collect::<Vec<_>>()}]}}}]});
+    let mut client=start_fixture(&binary,&client_config).await;
+    timeout(Duration::from_secs(12),relay(client_port,echo,false)).await.unwrap();
+    task.await.unwrap();
+    client.stop().await.unwrap();
     process.stop().await.unwrap();
     // Fixed synthetic X25519 bytes, not a production private key. The fallback
     // target stays on the loopback, and no external network request is made.
     let target_port=free_port();
-    let reality=configuration_with(port,Protocol::Vless,id,json!({"security":{"type":"reality","target":format!("127.0.0.1:{target_port}"),"server_names":["localhost"],"private_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA","short_ids":["0123456789abcdef"]}}));
+    let mut fallback=tokio::process::Command::new("openssl")
+        .arg("s_server").arg("-accept").arg(format!("127.0.0.1:{target_port}"))
+        .arg("-cert").arg(&certificate).arg("-key").arg(&key)
+        .args(["-tls1_3","-alpn","h2,http/1.1","-www"])
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .kill_on_drop(true).spawn().unwrap();
+    drop(connect(target_port).await);
+    let server_port=free_port();
+    let mut reality=configuration_with(server_port,Protocol::Vless,id,json!({"security":{"type":"reality","target":format!("127.0.0.1:{target_port}"),"server_names":["localhost"],"private_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA","short_ids":["0123456789abcdef"]}}));
+    let (echo,task)=target().await;
+    reality["outbounds"][0]["settings"]=json!({"finalRules":[{"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":echo.port()}]});
     let mut process=start_fixture(&binary,&reality).await;
+    let client_port=free_port();
+    let client_config=json!({"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":client_port,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[{"protocol":"vless","settings":{"address":"127.0.0.1","port":server_port,"id":"93640058-3f65-43d9-820f-668c361d3055","encryption":"none"},"streamSettings":{"network":"raw","security":"reality","realitySettings":{"serverName":"localhost","fingerprint":"chrome","password":"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw","shortId":"0123456789abcdef"}}}]});
+    let mut client=start_fixture(&binary,&client_config).await;
+    timeout(Duration::from_secs(12),relay(client_port,echo,false)).await.unwrap();
+    task.await.unwrap();
+    client.stop().await.unwrap();
     process.stop().await.unwrap();
+    fallback.kill().await.unwrap();
 }
 
 #[tokio::test]
