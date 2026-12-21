@@ -285,6 +285,21 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         let value=browser.request("GET",&format!("/element/{link}/property/value"),None).await.unwrap();
         assert!(value.as_str().is_some_and(|s|s.starts_with("tuic://")&&s.contains("@127.0.0.1:443?")&&s.contains("allow_insecure=0")));
         browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
+        // A real browser renders an export QR from the Rust API, not an
+        // external QR image service. Inspect only dimensions, not secret pixels.
+        browser.click("xpath","//button[normalize-space(.)='Экспорт']").await;
+        browser.type_text(".modal input[required]","127.0.0.1").await;
+        browser.click("css selector",".modal select option[value=qr]").await;
+        browser.click("xpath","//button[normalize-space(.)='Сформировать экспорт']").await;
+        let img=browser.element("css selector",".modal img.export-qr").await;
+        let mut loaded=false;
+        for _ in 0..80{
+            let width=browser.request("GET",&format!("/element/{img}/property/naturalWidth"),None).await.unwrap();
+            if width.as_u64().is_some_and(|w|w>20){loaded=true;break;}
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert!(loaded,"native QR image failed to render");
+        browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
         // Hysteria2 client credential generation and TLS-safe profile in the real UI.
         browser.click("xpath","//button[normalize-space(.)='Создать подключение']").await;
         browser.type_text(".modal input[required]","Browser Hysteria2").await;

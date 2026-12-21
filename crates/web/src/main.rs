@@ -218,6 +218,7 @@ fn Connections() -> impl IntoView {
     let editor = RwSignal::new(None::<ConnectionEdit>);
     let client_editor = RwSignal::new(None::<ClientEdit>);
     let profile_editor=RwSignal::new(None::<Client>);
+    let export_editor=RwSignal::new(None::<(Client,Protocol)>);
     Effect::new(move |_| {
         let _ = reload.get();
         spawn_local(async move {
@@ -241,7 +242,7 @@ fn Connections() -> impl IntoView {
         {move||list.get().into_iter().map(|c|{let id=c.id.clone();let highlight=id.clone();let edit=c.clone();view!{<div class="connection-row" class:selected=move||selected.get().as_deref()==Some(highlight.as_str())><button class="connection-select" on:click=move|_|{clients.set(vec![]);selected.set(Some(id.clone()));refresh_clients(selected,clients,error);}><strong>{c.config.name}</strong><span>{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</span></button><button aria-label="Изменить подключение" on:click=move|_|editor.set(Some(ConnectionEdit::Existing(edit.clone())))>"Изменить"</button></div>}}).collect_view()}
       </div><div class="card detail">
       {move||{let id=selected.get();let row=list.get().into_iter().find(|c|Some(&c.id)==id.as_ref());row.map(|c|{let add=c.id.clone();let remove=c.id.clone();view!{<div class="section-heading"><div><h2>{c.config.name}</h2><p class="muted">{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</p></div><button class="danger" on:click=move|_|{if confirm("Удалить подключение и все его записи клиентов?"){let path=format!("/connections/{remove}");spawn_local(async move{match api::delete(&path).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div><p class="muted">"Запрошенное состояние: "{if c.config.enabled{"включено"}else{"выключено"}}" · Фактический статус ядра — на главной"</p><div class="section-heading"><h2>"Клиенты"</h2>{if c.config.protocol==Protocol::DokodemoDoor{None}else{Some(view!{<button class="primary" on:click=move|_|client_editor.set(Some(ClientEdit::New(add.clone())))>"Создать клиента"</button>})}}</div>}})}}
-      {move||clients.get().into_iter().map(|c|{let edit=c.clone();let profile=c.clone();let has_profile=list.get_untracked().iter().any(|r|r.id==c.connection_id&&matches!(r.config.protocol,Protocol::Sudoku|Protocol::Mtproto|Protocol::Tuic|Protocol::Amneziawg|Protocol::Hysteria2|Protocol::Wireguard));let path=format!("/connections/{}/clients/{}",c.connection_id,c.id);view!{<div class="client-row"><div><strong>{c.config.name}</strong><p class="muted">{if c.config.enabled{"Включён"}else{"Выключен"}}</p></div><button on:click=move|_|client_editor.set(Some(ClientEdit::Existing(edit.clone())))>"Изменить"</button>{if has_profile{Some(view!{<button on:click=move|_|profile_editor.set(Some(profile.clone()))>"Профиль"</button>})}else{None}}<button class="danger" on:click=move|_|{if confirm("Удалить запись клиента?"){let p=path.clone();spawn_local(async move{match api::delete(&p).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div>}}).collect_view()}
+      {move||clients.get().into_iter().map(|c|{let edit=c.clone();let profile=c.clone();let export=c.clone();let export_proto=list.get_untracked().iter().find(|r|r.id==c.connection_id).map(|r|r.config.protocol).filter(|p|*p!=Protocol::DokodemoDoor);let has_profile=list.get_untracked().iter().any(|r|r.id==c.connection_id&&matches!(r.config.protocol,Protocol::Sudoku|Protocol::Mtproto|Protocol::Tuic|Protocol::Amneziawg|Protocol::Hysteria2|Protocol::Wireguard));let path=format!("/connections/{}/clients/{}",c.connection_id,c.id);view!{<div class="client-row"><div><strong>{c.config.name}</strong><p class="muted">{if c.config.enabled{"Включён"}else{"Выключен"}}</p></div><button on:click=move|_|client_editor.set(Some(ClientEdit::Existing(edit.clone())))>"Изменить"</button>{if has_profile{Some(view!{<button on:click=move|_|profile_editor.set(Some(profile.clone()))>"Профиль"</button>})}else{None}}{export_proto.map(|proto|view!{<button on:click=move|_|export_editor.set(Some((export.clone(),proto)))>"Экспорт"</button>})}<button class="danger" on:click=move|_|{if confirm("Удалить запись клиента?"){let p=path.clone();spawn_local(async move{match api::delete(&p).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div>}}).collect_view()}
       </div></div>
       {move||editor.get().map(|value|view!{<ConnectionEditor value editor reload/>})}
       {move||client_editor.get().map(|value|{
@@ -254,6 +255,7 @@ fn Connections() -> impl IntoView {
           let is_wg=list.get_untracked().iter().any(|r|&r.id==id&&r.config.protocol==Protocol::Wireguard);
           view!{<ClientEditor value editor=client_editor reload is_sudoku is_mtproto is_tuic is_awg is_hy2 is_wg/>}
       })}
+      {move||export_editor.get().map(|(client,proto)|view!{<ExportEditor client proto editor=export_editor/>})}
       {move||profile_editor.get().map(|client|{let proto=list.get_untracked().iter().find(|r|r.id==client.connection_id).map(|r|r.config.protocol);match proto{Some(Protocol::Wireguard)=>view!{<WgProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Hysteria2)=>view!{<Hy2ProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Amneziawg)=>view!{<AwgProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Tuic)=>view!{<TuicProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Mtproto)=>view!{<MtprotoProfileEditor client editor=profile_editor/>}.into_any(),_=>view!{<ProfileEditor client editor=profile_editor/>}.into_any()}})}
     }
 }
@@ -859,4 +861,65 @@ fn ForwardTraffic()->impl IntoView{
         <p class="error" role="alert">{move||error.get()}</p>
         {move||rows.get().map(|rows|rows.into_iter().map(|r|view!{<div class="client-row"><strong>{r.display_name}</strong><span>{format!("TCP: {} · UDP: {} · ↑ {} Б / ↓ {} Б",r.active_tcp,r.active_udp,r.upload_bytes,r.download_bytes)}</span></div>}).collect_view())}
     }
+}
+
+/// Encode the server-generated SVG as an image URL rather than inserting
+/// markup into the DOM. The image is local, with no external QR services.
+fn qr_image_url(svg:&str)->String{
+    use std::fmt::Write as _;
+    let mut url=String::from("data:image/svg+xml,");
+    for byte in svg.bytes(){let _=write!(url,"%{byte:02X}");}
+    url
+}
+#[component]
+fn ExportEditor(client:Client,proto:Protocol,editor:RwSignal<Option<(Client,Protocol)>>)->impl IntoView{
+    let is_xray=matches!(proto,Protocol::Vless|Protocol::Vmess|Protocol::Trojan|Protocol::Shadowsocks|Protocol::Socks|Protocol::Http);
+    let links=matches!(proto,Protocol::Mtproto|Protocol::Sudoku|Protocol::Tuic|Protocol::Hysteria2);
+    let qr=links||matches!(proto,Protocol::Wireguard|Protocol::Amneziawg);
+    let needs_port=is_xray||matches!(proto,Protocol::Sudoku|Protocol::Tuic|Protocol::Hysteria2);
+    let host=RwSignal::new(String::new());
+    let tls=RwSignal::new(String::new());
+    let port=RwSignal::new("1080".to_owned());
+    let format=RwSignal::new("profiles".to_owned());
+    let output=RwSignal::new(None::<serde_json::Value>);
+    let error=RwSignal::new(String::new());
+    let busy=RwSignal::new(false);
+    let connection_id=client.connection_id.clone();let client_id=client.id.clone();
+    view!{<div class="overlay"><form class="card modal" on:submit=move|event|{
+        event.prevent_default();if busy.get_untracked(){return;}
+        let local_port=if needs_port{match port.get_untracked().parse::<u16>(){Ok(p) if p>0=>Some(p),_=>{error.set("Некорректный локальный порт".into());return;}}}else{None};
+        let name=tls.get_untracked();
+        let request=serde_json::json!({"format":format.get_untracked(),"entries":[{"connection_id":connection_id,"client_id":client_id,"server_host":host.get_untracked(),"local_port":local_port,"tls_server_name":if is_xray&&!name.is_empty(){Some(name)}else{None}}]});
+        busy.set(true);output.set(None);error.set(String::new());
+        spawn_local(async move{
+            match api::post::<serde_json::Value,_>("/subscriptions/export",&request).await{
+                Ok(value)=>output.set(Some(value)),Err(e)=>error.set(e),
+            }
+            busy.set(false);
+        });
+    }><h2>"Экспорт — "{client.config.name}</h2>
+      <label>"Адрес сервера"<input required placeholder="example.com" disabled=move||busy.get() prop:value=move||host.get() on:input=move|e|{host.set(event_target_value(&e));output.set(None);}/></label>
+      {if needs_port{Some(view!{<label>"Локальный порт клиента"<input required type="number" min="1" max="65535" disabled=move||busy.get() prop:value=move||port.get() on:input=move|e|{port.set(event_target_value(&e));output.set(None);}/></label>})}else{None}}
+      {if is_xray{Some(view!{<label>"Имя сервера TLS / REALITY (необязательно)"<input disabled=move||busy.get() prop:value=move||tls.get() on:input=move|e|{tls.set(event_target_value(&e));output.set(None);}/></label>})}else{None}}
+      <label>"Формат"<select disabled=move||busy.get() prop:value=move||format.get() on:change=move|e|{format.set(event_target_value(&e));output.set(None);}>
+        <option value="profiles">"Нативный профиль"</option>
+        {if links{Some(view!{<option value="links">"Ссылка"</option><option value="base64">"Base64"</option>})}else{None}}
+        {if qr{Some(view!{<option value="qr">"QR-код"</option>})}else{None}}
+      </select></label>
+      <p class="error" role="alert">{move||error.get()}</p>
+      {move||output.get().map(|value|{
+          let data=value["data"].as_str().map(str::to_owned);
+          let profile=&value["profiles"][0];
+          let link=profile["link"].as_str().map(str::to_owned);
+          let config=profile.get("config").map(|v|v.as_str().map(str::to_owned).unwrap_or_else(||serde_json::to_string_pretty(v).unwrap_or_default()));
+          let is_qr=value["format"]=="qr";
+          view!{<div class="export-output">
+            <p class="muted">"Содержит данные доступа. Передавайте только владельцу устройства."</p>
+            {data.map(|data|if is_qr{view!{<img class="export-qr" alt="QR-код профиля клиента" src=qr_image_url(&data)/>}.into_any()}else{view!{<label>"Данные"<textarea readonly rows="5" prop:value=data></textarea></label>}.into_any()})}
+            {link.map(|link|view!{<label>"Ссылка"<textarea readonly rows="4" prop:value=link></textarea></label>})}
+            {config.map(|config|view!{<label>"Конфигурация клиента"<textarea readonly rows="8" prop:value=config></textarea></label>})}
+          </div>}
+      })}
+      <div class="actions"><button type="button" disabled=move||busy.get() on:click=move|_|editor.set(None)>"Закрыть"</button><button class="primary" disabled=move||busy.get()>"Сформировать экспорт"</button></div>
+    </form></div>}
 }

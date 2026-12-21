@@ -11,4 +11,6 @@ The authenticated administrator API `POST /api/v1/subscriptions/export` requires
 
 Treat the response as private credentials. Responses use no-store; no links or parameters are included in request URLs, and no secret-bearing configuration is logged. Export is not proof of running service or of public connectivity. Keep the local-only runtime constraints.
 
-Still pending: Xray share links and corresponding QR, managed subscription records and revocable client-facing fetch credentials, native application integration/compatibility, UI, and public deployment. No public anonymous endpoint is added by this stage.
+The connection workspace includes an Export action for an individual client, with only the formats available for its protocol. It renders QR as a local image without inserting SVG markup. Multi-client selection remains available via the API only.
+
+Still pending: Xray share links and corresponding QR, managed subscription records and revocable client-facing fetch credentials, native application integration/compatibility, multi-client export UI, and public deployment. No public anonymous endpoint is added by this stage.
