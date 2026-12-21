@@ -152,7 +152,7 @@ def through_launcher(installer):
         snapshot = re.sub(r"Пароль:[^\r\n]*", "Пароль: [redacted]", snapshot)
         snapshot = re.sub(r"[0-9a-fA-F]{36,}", "[redacted]", snapshot)
         snapshot = re.sub(r"[^\x20-\x7e\u0400-\u04ff\r\n]", "", snapshot)
-        print("Fixture terminal tail:", snapshot[-1600:], flush=True)
+        print("Fixture terminal tail:", ascii(snapshot[-1600:]), flush=True)
         raise
     finally:
         if proc.isalive():
