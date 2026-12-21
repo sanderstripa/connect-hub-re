@@ -403,6 +403,7 @@ dependencies = [
  "anyhow",
  "argon2",
  "axum",
+ "base64",
  "clap",
  "connect-hub-domain",
  "curve25519-dalek",

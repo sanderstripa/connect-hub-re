@@ -1,0 +1,27 @@
+# AmneziaWG local Rust integration
+
+Connect Hub RE uses the independently maintained Rust [awgtun CLI v0.12.0](https://github.com/AYastrebov/awgtun/releases/tag/v0.12.0) (BSD-3-Clause). Its upstream [UAPI contract](https://github.com/AYastrebov/awgtun/blob/v0.12.0/AMNEZIA.md) and [CLI](https://github.com/AYastrebov/awgtun/blob/v0.12.0/awgtun-cli/src/main.rs) define the engine interface. No upstream source or binaries are vendored or redistributed here. The CI Linux x86_64 archive is pinned to SHA-256 `618be8553eb93b5937ff060574ccf936e01bf45d3955ee7983923650eb0babfd`.
+
+The app generates X25519 private/public keys using curve25519-dalek and OS randomness, plus independent PSKs. The administrator must protect the private database and exported configuration; credentials and obfuscation parameters are sensitive. Imported keys must be canonical 32-byte base64 and the public key must match the private key.
+
+## API and configuration
+
+Authenticated settings/credentials generation: POST `/api/v1/runtime/awg/settings` and `/api/v1/runtime/awg/credentials`. Client profiles: POST `/api/v1/connections/{id}/clients/{client}/awg-profile`, JSON `{"server_host":"example.test"}`. All mutations and private exports require the exact configured Origin. All responses are no-store. There is no automatic save or activation when generating keys.
+
+Connection protocol: `amneziawg`. The current engine binds wildcard IPv4 and IPv6; the record must explicitly use IPv4 wildcard `0.0.0.0`. Set the port on the connection record. Settings:
+
+- `server_private_key` (base64), `subnet` (canonical private IPv4 /16–/30), `mtu` (1280–1420, default 1280), optional array `dns` (up to two IPv4 addresses for client profile only). The server address is network + 1.
+- `obfuscation`: bounded `jc/jmin/jmax`, `s1–s4`, disjoint `h1–h4` (nonzero u32 scalar or inclusive interval), optional `i1–i5` signature strings, `header_protection_key` (base64), `content_padding_addition`, `rekey_after_time`, `rekey_timeout`, `reject_after_time`, `keepalive_timeout`, `max_handshake_attempts`, `random_trailers`. Cookie suppression is rejected, not silently enabled. Local bounds are stricter than some upstream inputs. Omissions preserve documented engine defaults. The generator chooses independent keys, randomized disjoint headers and bounded padding; generated profiles require a 3.1-capable client.
+- Peer credentials: `private_key`, `public_key`, `preshared_key`, `address` (unique client IPv4 within subnet excluding network/server/broadcast), optional string `keepalive` (scalar or range 0–65535). The server accepts only the peer's assigned /32. Exported .conf preserves key material, parameters and client keepalive; it routes **only the configured subnet**, not the Internet.
+
+Unknown settings or credentials fail validation; disabled or already expired peers are omitted, and positive quotas and future-expiry policies are refused. One enabled connection, maximum 512 peer records; duplicate keys or addresses fail. Client addresses are explicitly assigned, not auto-allocated. IPv6, address import mapping, per-device groups, share URI, routing via Xray, outbound adapter, NAT, forwarding, and host-level system management are not implemented.
+
+## Runtime scope
+
+For a disposable Linux network namespace only, explicitly supply `--awg-binary /trusted/awgtun-cli --awg-ip-binary /trusted/ip --allow-awg-isolated-network` to the server. Never start the panel with elevated permissions on a production host to exercise this stage. The panel must run in a dedicated namespace distinct from PID 1's network namespace; both IPv4 and IPv6 forwarding must be disabled and no default route may exist. The operator owns isolation for the entire lifetime (including firewall, physical underlay, route changes and appropriate Linux permissions for TUN). No host/default route, NAT, sysctl or firewall changes are performed by production code. The external CLI requires suitable network capabilities; it is invoked in foreground with privilege drop disabled solely for the isolated fixture. The app does not set capabilities or elevate itself.
+
+The exclusively reserved transient interface `ch-awg0` must not already exist. The child creates it; the adapter configures only its address, MTU and link state with direct, fixed iproute2 arguments. The core receives secrets through an inherited full-duplex Unix socket on fd 0 (not a public UAPI socket, command line or config file), with bounded responses, timeouts and explicit errno checks. Readback verifies server public key, UDP port and exact peer address inventory. Failure ends the child, which releases the transient TUN. There is no automatic restart or zero-downtime replacement.
+
+GET/POST `/api/v1/runtime/awg` reads status or validates/starts/stops/restarts; GET `/api/v1/runtime/awg/peers` returns only stable client IDs/names and current process RX/TX counters, not peer keys or endpoints. Database changes are locked while any engine runs. No accumulated accounting or Internet/client-app compatibility claim is made.
+
+CI exercises the pinned server and client core in disposable connected network namespaces, with no external routes: two enrolled identities, actual TCP and UDP echo, wrong key rejection, peer counters and lifecycle. Browser/API tests exercise key generation, profile export and authorization without any network privileges. This is not a production VPN installation procedure.

@@ -351,3 +351,25 @@ pub struct TuicUserStats {
     pub upload_bytes: u64,
     pub download_bytes: u64,
 }
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AwgCredentials {
+    pub private_key: String,
+    pub public_key: String,
+    pub preshared_key: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AwgProfileRequest {
+    pub server_host: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AwgProfile {
+    pub config: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AwgPeerStats {
+    pub client_id: String,
+    pub display_name: String,
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+}

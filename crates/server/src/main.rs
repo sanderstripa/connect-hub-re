@@ -58,6 +58,15 @@ enum Command {
         /// Local test fixtures only; disables the engine's private-destination protections.
         #[arg(long,requires="tuic_binary")]
         allow_tuic_local_destinations: bool,
+        /// Trusted Rust awgtun-cli, only for a dedicated isolated Linux network.
+        #[arg(long, requires_all=["awg_ip_binary","allow_awg_isolated_network"])]
+        awg_binary: Option<PathBuf>,
+        /// Trusted iproute2 executable used only to inspect the namespace and configure the new TUN.
+        #[arg(long, requires="awg_binary")]
+        awg_ip_binary: Option<PathBuf>,
+        /// Acknowledge isolated wildcard UDP/TUN operation; no default route or IP forwarding.
+        #[arg(long, requires="awg_binary")]
+        allow_awg_isolated_network: bool,
 
     },
     /// Validate enabled loopback SOCKS/VLESS records using an explicitly provided Xray core.
@@ -137,6 +146,7 @@ async fn main() -> anyhow::Result<()> {
             allow_sudoku_wildcard,
             telemt_binary,
             tuic_binary,tuic_cert,tuic_key,allow_tuic_local_destinations,
+            awg_binary,awg_ip_binary,allow_awg_isolated_network,
         } => {
             anyhow::ensure!(
                 bind.ip().is_loopback(),
@@ -159,7 +169,12 @@ async fn main() -> anyhow::Result<()> {
                 (None,None,None)=>None,
                 _=>anyhow::bail!("TUIC requires an executable, certificate and private key"),
             };
-            let state = http::AppState::with_tuic(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard, telemt_binary,tuic).await?;
+            let awg=match (awg_binary,awg_ip_binary,allow_awg_isolated_network){
+                (Some(binary),Some(ip_binary),true)=>Some(connect_hub_server::awg::AwgOptions{binary,ip_binary}),
+                (None,None,false)=>None,
+                _=>anyhow::bail!("AWG requires trusted executable paths and explicit isolated-network permission"),
+            };
+            let state = http::AppState::with_awg(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard, telemt_binary,tuic,awg).await?;
             let app = http::router(state, if api_only { None } else { Some(ui_dir) });
             let listener = tokio::net::TcpListener::bind(bind).await?;
             tracing::info!(address=%listener.local_addr()?,"Connect Hub Rust Edition listening");

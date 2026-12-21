@@ -153,3 +153,42 @@ jobs:
           test_bin=$(jq -r 'select(.reason=="compiler-artifact" and .target.name=="tuic_live" and .executable!=null)|.executable' "$RUNNER_TEMP/tuic-tests.json")
           test -x "$test_bin"
           sudo unshare --net -- sh -c 'ip link set lo up; exec runuser -u "$SUDO_USER" -- env CONNECT_HUB_TUIC_SERVER_TEST_BINARY="$1" CONNECT_HUB_TUIC_CLIENT_TEST_BINARY="$2" "$3" --ignored --test-threads=1' sh "$CONNECT_HUB_TUIC_SERVER_TEST_BINARY" "$CONNECT_HUB_TUIC_CLIENT_TEST_BINARY" "$test_bin"
+  local-awg:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      - name: Download checksum-verified Rust awgtun CLI
+        run: |
+          mkdir -p "$RUNNER_TEMP/awgtun"
+          curl --fail --location --silent --show-error https://github.com/AYastrebov/awgtun/releases/download/v0.12.0/awgtun-cli-0.12.0-x86_64-unknown-linux-gnu.tar.gz -o "$RUNNER_TEMP/awgtun.tar.gz"
+          echo "618be8553eb93b5937ff060574ccf936e01bf45d3955ee7983923650eb0babfd  $RUNNER_TEMP/awgtun.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/awgtun.tar.gz" -C "$RUNNER_TEMP/awgtun"
+          core=$(find "$RUNNER_TEMP/awgtun" -type f -name awgtun-cli -print -quit)
+          test -x "$core"
+          echo "CONNECT_HUB_AWG_TEST_BINARY=$core" >> "$GITHUB_ENV"
+      - name: Real AWG TCP and UDP tunnel, authentication, traffic and lifecycle
+        run: |
+          cargo test --locked -p connect-hub-server --test awg_live --no-run --message-format=json > "$RUNNER_TEMP/awg-tests.json"
+          test_bin=$(jq -r 'select(.reason=="compiler-artifact" and .target.name=="awg_live" and .executable!=null)|.executable' "$RUNNER_TEMP/awg-tests.json")
+          test -x "$test_bin"
+          ip_bin=$(command -v ip)
+          sudo modprobe tun
+          sudo unshare --mount --net --propagation private -- bash -euc '
+            mkdir -p /run/netns
+            mount -t tmpfs tmpfs /run/netns
+            "$2" link set lo up
+            "$2" netns add awg-peer
+            trap '\''"$2" netns del awg-peer'\'' EXIT
+            "$2" link add ch-underlay type veth peer name ch-peer
+            "$2" link set ch-peer netns awg-peer
+            "$2" addr add 198.18.0.1/30 dev ch-underlay
+            "$2" link set ch-underlay up
+            "$2" netns exec awg-peer "$2" link set lo up
+            "$2" netns exec awg-peer "$2" addr add 198.18.0.2/30 dev ch-peer
+            "$2" netns exec awg-peer "$2" link set ch-peer up
+            sysctl -qw net.ipv4.ip_forward=0 net.ipv6.conf.all.forwarding=0
+            CONNECT_HUB_AWG_TEST_BINARY="$1" CONNECT_HUB_AWG_IP_BINARY="$2" "$3" --ignored --exact real_awg_tunnel --test-threads=1
+          ' bash "$CONNECT_HUB_AWG_TEST_BINARY" "$ip_bin" "$test_bin"

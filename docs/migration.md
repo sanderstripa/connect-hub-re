@@ -15,7 +15,8 @@ Functional baseline: Connect Hub 1.3.1. This document distinguishes implemented 
 | Sudoku | Initial independent adapter: native master and additional device key generation, exact whitelist, transport settings, controller stats, client profile export and explicit process control | Per-address binding, multiple listeners, reverse proxy, usage persistence, quotas/expiry, full transport and external client interoperability |
 | MTProto | Initial independent Rust Telemt adapter, native FakeTLS profiles and multi-user records, process control, expiry and stats | Public listener policy, actual Telegram traffic and client interoperability, masking and routing parity, ad tags, durable quota and multiple listeners |
 | TUIC | Independent Rust TUIC v5 adapter: strict settings, native credentials and TLS-verified profiles, process control and stats | Public listener policy, durable quotas/expiry, multiple listeners, advanced routing, complete client interoperability and certificate management |
-| AmneziaWG, additional integrations | Pending adapter | Independent engine and protocol-specific acceptance tests |
+| AmneziaWG | Independent Rust awgtun CLI adapter: native X25519 keys, 2.0–3.1 parameters, split-tunnel profiles, private UAPI and isolated Linux TUN | Public deployment, IPv6, Xray routing, Internet forwarding, port forwarding, quotas, expiry, interoperability and multiple interfaces |
+| Additional integrations | Pending adapter | Independent engine and protocol-specific acceptance tests |
 | Subscriptions, QR, API integration | Pending | Exact observable behavior and credential preservation |
 | Nodes, tunnels, routing, DNS, geodata | Pending | Real routing, health, statistics and multi-node behavior |
 | Dashboard | Configuration counts only | Actual CPU/RAM/disk/network/traffic metrics |
