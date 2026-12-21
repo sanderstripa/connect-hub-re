@@ -15,9 +15,9 @@ impl Runtime {
         let phase=if binary.is_some(){RuntimePhase::Stopped}else{RuntimePhase::NotConfigured};
         Self {binary,engine:None,publication:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
     }
-    pub fn enable_publication(&mut self, origin: &str) -> anyhow::Result<()> {
+    pub fn enable_publication(&mut self, origin: &str, trojan: bool) -> anyhow::Result<()> {
         anyhow::ensure!(self.binary.is_some() && self.engine.is_none(), "configure Xray before enabling publication");
-        self.publication = Some(xray::publication::Publication::from_https_origin(origin)?);
+        self.publication = Some(xray::publication::Publication::with_trojan(origin, trojan)?);
         Ok(())
     }
     pub fn publication(&self) -> Option<&xray::publication::Publication> {

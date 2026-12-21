@@ -524,3 +524,41 @@ async fn first_published_connection_is_created_once_with_an_independent_client_k
     let response: Value = body(call(&app, "POST", &profile, Some(&cookie), Some(PUBLIC_ORIGIN), None).await).await;
     assert!(response["uri"].as_str().unwrap().starts_with(&format!("vless://{key}@panel.fixture.invalid:18443")));
 }
+
+#[tokio::test]
+async fn published_trojan_requires_an_explicit_edge_and_its_own_profile_route() {
+    use connect_hub_domain::{PublishedVlessEntry, PublishedVlessState};
+    const PUBLIC_ORIGIN: &str = "https://panel.fixture.invalid:18443";
+    let dir = tempfile::tempdir().unwrap();
+    let db = data::open(&dir.path().join("trojan.sqlite")).await.unwrap();
+    auth::create_admin(&db, "admin", PASSWORD.into()).await.unwrap();
+    let hash = auth::hash("dummy fixture password".into()).await.unwrap();
+    let token = auth::authenticate(&db, "admin", PASSWORD.into(), &hash).await.unwrap();
+    let cookie = format!("{}={token}", auth::COOKIE);
+    let state = http::AppState::with_xray(
+        db.clone(), PUBLIC_ORIGIN.into(), Some("/nonexecuted/fixture/xray".into()),
+    ).await.unwrap();
+    state.enable_xray_publication().await.unwrap();
+    let app = http::router(state.clone(), None);
+    let path = "/api/v1/network/trojan";
+    let status: PublishedVlessState = body(call(&app, "GET", path, Some(&cookie), None, None).await).await;
+    assert!(!status.available);
+    assert_eq!(call(&app, "POST", path, Some(&cookie), Some(PUBLIC_ORIGIN), None).await.status(), StatusCode::CONFLICT);
+    state.configure_xray_publication(true).await.unwrap();
+    let response = call(&app, "POST", path, Some(&cookie), Some(PUBLIC_ORIGIN), None).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let entry: PublishedVlessEntry = body(response).await;
+    assert_eq!(call(&app, "POST", "/api/v1/network/vless", Some(&cookie), Some(PUBLIC_ORIGIN), None).await.status(), StatusCode::CONFLICT);
+    let base = format!("/api/v1/connections/{}/clients/{}", entry.connection_id, entry.client_id);
+    assert_eq!(call(&app, "POST", &format!("{base}/published-vless"), Some(&cookie), Some(PUBLIC_ORIGIN), None).await.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(call(&app, "POST", &format!("{base}/published-trojan"), Some(&cookie), Some(ORIGIN), None).await.status(), StatusCode::FORBIDDEN);
+    let response: Value = body(call(&app, "POST", &format!("{base}/published-trojan"), Some(&cookie), Some(PUBLIC_ORIGIN), None).await).await;
+    let snapshot = data::runtime_snapshot(&db).await.unwrap();
+    let secret = snapshot[0].1[0].config.credentials["password"].as_str().unwrap();
+    assert_eq!(secret.len(), 32);
+    let uri = response["uri"].as_str().unwrap();
+    assert!(uri.starts_with(&format!("trojan://{secret}@panel.fixture.invalid:18443?")));
+    assert!(uri.contains("security=tls"));
+    assert!(uri.contains("path=%2Fconnect-re%2Ftrojan"));
+    assert!(!uri.contains("allowInsecure"));
+}

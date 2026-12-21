@@ -1,6 +1,8 @@
-//! Exactly one authenticated VLESS/WebSocket listener behind an HTTPS edge.
+//! Exactly one authenticated WebSocket listener behind a trusted HTTPS edge.
 //! It never turns a raw listener or a local test fixture into a public proxy.
-use super::{EngineError, Security, Settings, Transport, VlessCredential, render_local};
+use super::{
+    EngineError, PasswordCredential, Security, Settings, Transport, VlessCredential, render_local,
+};
 use connect_hub_domain::{
     Client, Connection, Protocol, PublishedVlessEntry, PublishedVlessProfile,
 };
@@ -10,15 +12,58 @@ use uuid::Uuid;
 
 pub const PUBLISHED_WS_PATH: &str = "/connect-re/vless";
 pub const PUBLISHED_WS_PORT: u16 = 19090;
+pub const TROJAN_WS_PATH: &str = "/connect-re/trojan";
+pub const TROJAN_WS_PORT: u16 = 19091;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Vless,
+    Trojan,
+}
+
+impl Kind {
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::Vless => PUBLISHED_WS_PATH,
+            Self::Trojan => TROJAN_WS_PATH,
+        }
+    }
+
+    pub fn port(self) -> u16 {
+        match self {
+            Self::Vless => PUBLISHED_WS_PORT,
+            Self::Trojan => TROJAN_WS_PORT,
+        }
+    }
+
+    pub fn protocol(self) -> Protocol {
+        match self {
+            Self::Vless => Protocol::Vless,
+            Self::Trojan => Protocol::Trojan,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Vless => "VLESS · HTTPS",
+            Self::Trojan => "Trojan · HTTPS",
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Publication {
     host: String,
     port: u16,
+    trojan: bool,
 }
 
 impl Publication {
     pub fn from_https_origin(origin: &str) -> anyhow::Result<Self> {
+        Self::with_trojan(origin, false)
+    }
+
+    pub fn with_trojan(origin: &str, trojan: bool) -> anyhow::Result<Self> {
         let uri: axum::http::Uri = origin.parse()?;
         let authority = uri
             .authority()
@@ -40,13 +85,14 @@ impl Publication {
                     && label
                         .bytes()
                         .all(|c| c.is_ascii_alphanumeric() || c == b'-')),
-            "published VLESS requires an exact HTTPS hostname or IPv4 origin"
+            "published WebSocket requires an exact HTTPS hostname or IPv4 origin"
         );
         let port = authority.port_u16().unwrap_or(443);
         anyhow::ensure!(port != 0, "external HTTPS port must not be zero");
         Ok(Self {
             host: host.to_ascii_lowercase(),
             port,
+            trojan,
         })
     }
 
@@ -55,7 +101,7 @@ impl Publication {
         records: &[(Connection, Vec<Client>)],
         now: i64,
     ) -> Result<Value, EngineError> {
-        let (record, _clients) = candidate(records)?;
+        let (record, _clients, _) = self.candidate(records)?;
         let mut config = render_local(records, now)?;
         // Keep Xray's server-side reserved/private-address fallback policy.
         // This deployment slice is TCP-only; there are no allow overrides.
@@ -71,13 +117,21 @@ impl Publication {
         Ok(config)
     }
 
+    pub fn supports(&self, kind: Kind) -> bool {
+        kind == Kind::Vless || self.trojan
+    }
+
     pub fn first_client(
         &self,
+        kind: Kind,
         records: &[(Connection, Vec<Client>)],
         now: i64,
     ) -> Option<PublishedVlessEntry> {
         self.render(records, now).ok()?;
-        let (record, clients) = candidate(records).ok()?;
+        let (record, clients, active) = self.candidate(records).ok()?;
+        if active != kind {
+            return None;
+        }
         let client = clients.iter().find(|row| {
             row.config.enabled && row.config.expires_at.is_none_or(|expires| expires > now)
         })?;
@@ -94,9 +148,20 @@ impl Publication {
         client_id: &str,
         now: i64,
     ) -> Result<PublishedVlessProfile, EngineError> {
+        self.profile_for(Kind::Vless, records, connection_id, client_id, now)
+    }
+
+    pub fn profile_for(
+        &self,
+        kind: Kind,
+        records: &[(Connection, Vec<Client>)],
+        connection_id: &str,
+        client_id: &str,
+        now: i64,
+    ) -> Result<PublishedVlessProfile, EngineError> {
         self.render(records, now)?;
-        let (record, clients) = candidate(records)?;
-        if record.id != connection_id {
+        let (record, clients, active) = self.candidate(records)?;
+        if active != kind || record.id != connection_id {
             return Err(EngineError::UnsupportedSettings(connection_id.to_owned()));
         }
         let client = clients
@@ -107,42 +172,75 @@ impl Publication {
                     && client.config.expires_at.is_none_or(|expires| expires > now)
             })
             .ok_or_else(|| EngineError::Credentials(record.id.clone()))?;
-        let credential: VlessCredential = serde_json::from_value(client.config.credentials.clone())
-            .map_err(|_| EngineError::Credentials(record.id.clone()))?;
-        let id = Uuid::parse_str(&credential.id)
-            .map_err(|_| EngineError::Credentials(record.id.clone()))?;
-        // Only validated DNS/IPv4, a normalized UUID and fixed ASCII literals enter this URI.
+        let fail = || EngineError::Credentials(record.id.clone());
+        let (scheme, key, extra) = match kind {
+            Kind::Vless => {
+                let credential: VlessCredential =
+                    serde_json::from_value(client.config.credentials.clone())
+                        .map_err(|_| fail())?;
+                let id = Uuid::parse_str(&credential.id).map_err(|_| fail())?;
+                ("vless", id.to_string(), "encryption=none&")
+            }
+            Kind::Trojan => {
+                let credential: PasswordCredential =
+                    serde_json::from_value(client.config.credentials.clone())
+                        .map_err(|_| fail())?;
+                ("trojan", encode_component(&credential.password), "")
+            }
+        };
         Ok(PublishedVlessProfile {
             uri: format!(
-                "vless://{id}@{}:{}?encryption=none&security=tls&type=ws&host={}&sni={}&path=%2Fconnect-re%2Fvless#Connect-Hub-RE",
-                self.host, self.port, self.host, self.host,
+                "{scheme}://{key}@{}:{}?{extra}security=tls&type=ws&host={}&sni={}&path={}#Connect-Hub-RE",
+                self.host,
+                self.port,
+                self.host,
+                self.host,
+                encode_component(kind.path()),
             ),
         })
     }
+
+    fn candidate<'r>(
+        &self,
+        records: &'r [(Connection, Vec<Client>)],
+    ) -> Result<(&'r Connection, &'r Vec<Client>, Kind), EngineError> {
+        let mut enabled = records.iter().filter(|(record, _)| record.config.enabled);
+        let entry = enabled.next().ok_or(EngineError::Empty)?;
+        let (record, _) = entry;
+        let fail = || EngineError::UnsupportedSettings(record.id.clone());
+        let kind = match record.config.protocol {
+            Protocol::Vless => Kind::Vless,
+            Protocol::Trojan if self.trojan => Kind::Trojan,
+            _ => return Err(fail()),
+        };
+        if enabled.next().is_some()
+            || record.config.listen != Ipv4Addr::LOCALHOST
+            || record.config.port != kind.port()
+        {
+            return Err(fail());
+        }
+        let settings: Settings =
+            serde_json::from_value(record.config.settings.clone()).map_err(|_| fail())?;
+        if !matches!(settings.transport, Transport::Websocket { ref path, ref host }
+        if path == kind.path() && host.is_empty())
+            || !matches!(settings.security, Security::None)
+            || settings.method.is_some()
+        {
+            return Err(fail());
+        }
+        Ok((record, &entry.1, kind))
+    }
 }
 
-fn candidate(
-    records: &[(Connection, Vec<Client>)],
-) -> Result<&(Connection, Vec<Client>), EngineError> {
-    let mut enabled = records.iter().filter(|(record, _)| record.config.enabled);
-    let entry = enabled.next().ok_or(EngineError::Empty)?;
-    let (record, _) = entry;
-    let fail = || EngineError::UnsupportedSettings(record.id.clone());
-    if enabled.next().is_some()
-        || record.config.protocol != Protocol::Vless
-        || record.config.listen != Ipv4Addr::LOCALHOST
-        || record.config.port != PUBLISHED_WS_PORT
-    {
-        return Err(fail());
+fn encode_component(value: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
     }
-    let settings: Settings =
-        serde_json::from_value(record.config.settings.clone()).map_err(|_| fail())?;
-    if !matches!(settings.transport, Transport::Websocket { ref path, ref host }
-        if path == PUBLISHED_WS_PATH && host.is_empty())
-        || !matches!(settings.security, Security::None)
-        || settings.method.is_some()
-    {
-        return Err(fail());
-    }
-    Ok(entry)
+    out
 }

@@ -25,3 +25,9 @@ That test validates HTTP-01, observes delivery of a new leaf certificate
 during renewal, and verifies the trust root and hostname on client requests.
 It does not exercise public DNS, firewall reachability, a production CA, or
 Windows-to-Debian installation.
+
+The Trojan/WebSocket candidate is separately opt-in at the trusted HTTPS
+edge in isolated development. It preserves the same one-active-public-listener
+limit and refuses unexpected binding, path, credentials or runtime policies.
+The independent-client fixture checks that exported profiles use trusted
+TLS; the Debian wizard and browser UI are separate acceptance steps for Trojan.

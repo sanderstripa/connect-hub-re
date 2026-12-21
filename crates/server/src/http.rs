@@ -11,6 +11,7 @@ use connect_hub_domain::{
     LoginRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, RuntimeAction, RuntimeStatus, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKeyRequest, SudokuDeviceKey, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
 };
 use crate::data::Store;
+use crate::xray::publication::Kind as PublishedKind;
 use connect_hub_domain::{LocalNetworkSnapshot, NetworkEngine, NetworkEngineState, NetworkNode, NodeDraft};
 use std::{
     collections::VecDeque,
@@ -46,7 +47,10 @@ impl Engines{
 }
 impl AppState {
     pub async fn enable_xray_publication(&self) -> anyhow::Result<()> {
-        self.runtime.lock().await.xray.enable_publication(&self.origin)
+        self.configure_xray_publication(false).await
+    }
+    pub async fn configure_xray_publication(&self, trojan: bool) -> anyhow::Result<()> {
+        self.runtime.lock().await.xray.enable_publication(&self.origin, trojan)
     }
     pub async fn new(db: Store, origin: String) -> anyhow::Result<Arc<Self>> {
         Self::with_xray(db, origin, None).await
@@ -203,8 +207,14 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/network/nodes/{id}", axum::routing::put(network_node_update).delete(network_node_delete))
         .route("/subscriptions/export",post(subscription_export))
         .route("/runtime/xray", get(runtime_status).post(runtime_action))
-        .route("/network/vless", get(published_vless_state).post(seed_published_vless))
-        .route("/connections/{id}/clients/{client}/published-vless", post(published_vless_profile))
+        .route("/network/vless", get(|state, headers| published_state(state, headers, PublishedKind::Vless))
+            .post(|state, headers| seed_published(state, headers, PublishedKind::Vless)))
+        .route("/network/trojan", get(|state, headers| published_state(state, headers, PublishedKind::Trojan))
+            .post(|state, headers| seed_published(state, headers, PublishedKind::Trojan)))
+        .route("/connections/{id}/clients/{client}/published-vless",
+            post(|state, headers, ids| published_profile(state, headers, ids, PublishedKind::Vless)))
+        .route("/connections/{id}/clients/{client}/published-trojan",
+            post(|state, headers, ids| published_profile(state, headers, ids, PublishedKind::Trojan)))
         .route("/runtime/wg",get(wg_status).post(wg_action))
         .route("/runtime/wg/peers",get(wg_peers))
         .route("/runtime/wg/credentials",post(wg_credentials))
@@ -534,48 +544,50 @@ async fn local_network(
     }))
 }
 
-async fn published_vless_state(
+async fn published_state(
     State(s): State<Arc<AppState>>,
     headers: HeaderMap,
+    kind: PublishedKind,
 ) -> Result<Json<connect_hub_domain::PublishedVlessState>, ApiError> {
     use connect_hub_domain::PublishedVlessState;
     identity(&s, &headers).await?;
     let mut engines = s.runtime.lock().await;
     let phase = engines.xray.status().phase;
-    let Some(publication) = engines.xray.publication() else {
+    let Some(publication) = engines.xray.publication().filter(|p| p.supports(kind)) else {
         return Ok(Json(PublishedVlessState { available: false, phase, entry: None }));
     };
     let records = crate::xray::stored_records(&s.db).await?;
     Ok(Json(PublishedVlessState {
-        available: true, phase, entry: publication.first_client(&records, crate::now()),
+        available: true, phase, entry: publication.first_client(kind, &records, crate::now()),
     }))
 }
 
-async fn seed_published_vless(
+async fn seed_published(
     State(s): State<Arc<AppState>>,
     headers: HeaderMap,
+    kind: PublishedKind,
 ) -> Result<(StatusCode, Json<connect_hub_domain::PublishedVlessEntry>), ApiError> {
-    use crate::xray::publication::{PUBLISHED_WS_PATH, PUBLISHED_WS_PORT};
     authorize_write(&s, &headers).await?;
     let mut engines = s.runtime.lock().await;
-    if engines.xray.publication().is_none() || engines.running() {
-        return Err(ApiError(StatusCode::CONFLICT, "published VLESS is unavailable or an engine is already running".into()));
+    if !engines.xray.publication().is_some_and(|p| p.supports(kind)) || engines.running() {
+        return Err(ApiError(StatusCode::CONFLICT, "published WebSocket is unavailable or an engine is already running".into()));
     }
-    let entry = data::seed_published_vless(&s.db, PUBLISHED_WS_PORT, PUBLISHED_WS_PATH).await?;
+    let entry = data::seed_published_websocket(&s.db, kind).await?;
     Ok((StatusCode::CREATED, Json(entry)))
 }
 
-async fn published_vless_profile(
+async fn published_profile(
     State(s): State<Arc<AppState>>,
     headers: HeaderMap,
     Path((connection, client)): Path<(String, String)>,
+    kind: PublishedKind,
 ) -> Result<Json<connect_hub_domain::PublishedVlessProfile>, ApiError> {
     authorize_write(&s, &headers).await?;
     let engines = s.runtime.lock().await;
-    let publication = engines.xray.publication()
-        .ok_or_else(|| ApiError(StatusCode::CONFLICT, "published VLESS is not enabled".into()))?;
+    let publication = engines.xray.publication().filter(|p| p.supports(kind))
+        .ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
     let records = crate::xray::stored_records(&s.db).await?;
-    let profile = publication.profile(&records, &connection, &client, crate::now())
+    let profile = publication.profile_for(kind, &records, &connection, &client, crate::now())
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
     Ok(Json(profile))
 }

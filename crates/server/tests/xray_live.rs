@@ -455,15 +455,18 @@ fn public_websocket_mode_restricts_the_listener_and_exports_only_the_selected_cl
 #[tokio::test]
 #[ignore = "requires a verified external Xray core"]
 async fn xray_accepts_the_exact_published_websocket_candidate() {
-    use connect_hub_server::xray::publication::{Publication, PUBLISHED_WS_PATH, PUBLISHED_WS_PORT};
+    use connect_hub_server::xray::publication::{Kind, Publication};
     let engine = PathBuf::from(std::env::var_os("CONNECT_HUB_XRAY_TEST_BINARY").expect("verified Xray test binary"));
-    let route = Publication::from_https_origin("https://panel.example:18443").unwrap();
-    let (record, client) = records_with(
-        PUBLISHED_WS_PORT,
-        Protocol::Vless,
-        json!({"id":"577d747e-740a-4f2a-bec6-25971eefafdd"}),
-        json!({"transport":{"network":"websocket","path":PUBLISHED_WS_PATH}}),
-    );
-    let candidate = route.render(&[(record, vec![client])], 0).unwrap();
-    xray::verify(&engine, &candidate).await.unwrap();
+    let route = Publication::with_trojan("https://panel.example:18443", true).unwrap();
+    for (kind, credentials) in [
+        (Kind::Vless, json!({"id":"577d747e-740a-4f2a-bec6-25971eefafdd"})),
+        (Kind::Trojan, json!({"password":"disposable-fixture-password"})),
+    ] {
+        let (record, client) = records_with(
+            kind.port(), kind.protocol(), credentials,
+            json!({"transport":{"network":"websocket","path":kind.path()}}),
+        );
+        let candidate = route.render(&[(record, vec![client])], 0).unwrap();
+        xray::verify(&engine, &candidate).await.unwrap();
+    }
 }

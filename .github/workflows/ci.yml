@@ -89,14 +89,16 @@ jobs:
           export CONNECT_HUB_XRAY_TEST_BINARY="$RUNNER_TEMP/xray/xray"
           cargo test --locked -p connect-hub-server --test xray_live -- --ignored --test-threads=1
           cargo test --locked -p connect-hub-server --test control_plane -- --ignored --test-threads=1
-      - name: Prove a panel-created VLESS profile from a second isolated host
+      - name: Prove panel-created VLESS and Trojan profiles from isolated hosts
         run: |
           sudo apt-get update
           mkdir -p "$RUNNER_TEMP/caddy-fixture"
           (cd "$RUNNER_TEMP/caddy-fixture" && apt-get download caddy && dpkg-deb -x caddy_*.deb unpacked)
           cargo build --locked -p connect-hub-server
-          sudo env CONNECT_HUB_DISPOSABLE_NETWORK_TEST=1 bash packaging/tests/vless-two-hosts.sh \
-            target/debug/connect-hub "$RUNNER_TEMP/xray/xray" "$RUNNER_TEMP/caddy-fixture/unpacked/usr/bin/caddy"
+          for protocol in vless trojan; do
+            sudo env CONNECT_HUB_DISPOSABLE_NETWORK_TEST=1 bash packaging/tests/vless-two-hosts.sh \
+              target/debug/connect-hub "$RUNNER_TEMP/xray/xray" "$RUNNER_TEMP/caddy-fixture/unpacked/usr/bin/caddy" "$protocol"
+          done
   local-sudoku:
     runs-on: ubuntu-latest
     steps:

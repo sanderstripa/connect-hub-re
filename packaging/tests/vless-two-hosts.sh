@@ -2,7 +2,14 @@
 # Real loopback panel + TLS edge + independent client in two isolated network namespaces.
 set -Eeuo pipefail
 umask 077
-[[ ${CONNECT_HUB_DISPOSABLE_NETWORK_TEST:-0} == 1 && $EUID == 0 && $# == 3 ]] || exit 64
+[[ ${CONNECT_HUB_DISPOSABLE_NETWORK_TEST:-0} == 1 && $EUID == 0 && ( $# == 3 || $# == 4 ) ]] || exit 64
+protocol=${4:-vless}
+options=(--xray-published-ws)
+case $protocol in
+    vless) port=19090 ;;
+    trojan) port=19091; options+=(--xray-published-trojan) ;;
+    *) exit 64 ;;
+esac
 panel=$(realpath -- "$1")
 xray=$(realpath -- "$2")
 caddy=$(realpath -- "$3")
@@ -52,8 +59,8 @@ cat >"$work/Caddyfile" <<CADDY
 }
 $origin {
     tls $work/cert.pem $work/key.pem
-    handle /connect-re/vless {
-        reverse_proxy 127.0.0.1:19090
+    handle /connect-re/$protocol {
+        reverse_proxy 127.0.0.1:$port
     }
     handle {
         reverse_proxy 127.0.0.1:18080
@@ -61,7 +68,7 @@ $origin {
 }
 CADDY
 ip netns exec "$srv" "$panel" --database "$work/test.sqlite" serve --api-only \
-    --bind 127.0.0.1:18080 --origin "$origin" --xray-binary "$xray" --xray-published-ws >"$work/panel.log" 2>&1 &
+    --bind 127.0.0.1:18080 --origin "$origin" --xray-binary "$xray" "${options[@]}" >"$work/panel.log" 2>&1 &
 ip netns exec "$srv" env "HOME=$work" "$caddy" run --config "$work/Caddyfile" --adapter caddyfile >"$work/edge.log" 2>&1 &
 mkdir "$work/htdocs"
 printf 'independent-client-proof\n' >"$work/htdocs/proof.txt"
@@ -78,25 +85,37 @@ for _ in {1..25}; do
 done
 call -c "$work/cookie" -d '{"username":"fixture","password":"fixture-operator-password"}' "$origin/api/v1/auth/login" |
     jq -e '.username == "fixture"' >/dev/null
-connection=$(call -d '{"name":"Published fixture","protocol":"vless","listen":"127.0.0.1","port":19090,"enabled":true,"settings":{"transport":{"network":"websocket","path":"/connect-re/vless"}}}' "$origin/api/v1/connections" | jq -er .id)
-device=$(call -d '{"name":"Independent client","enabled":true,"credentials":{"id":"d5e66ee5-f066-434b-848c-d80dbfc2d38e"}}' "$origin/api/v1/connections/$connection/clients" | jq -er .id)
+entries=$(call -X POST "$origin/api/v1/network/$protocol")
+connection=$(jq -er .connection_id <<<"$entries")
+device=$(jq -er .client_id <<<"$entries")
 call -d '"start"' "$origin/api/v1/runtime/xray" | jq -e '.phase == "running"' >/dev/null
-call -X POST "$origin/api/v1/connections/$connection/clients/$device/published-vless" | jq -er .uri >"$work/profile"
-python3 - "$work" <<'PY'
+call -X POST "$origin/api/v1/connections/$connection/clients/$device/published-$protocol" | jq -er .uri >"$work/profile"
+python3 - "$work" "$protocol" <<'PYTEST'
 import json
 from pathlib import Path
 import sys
 import urllib.parse
 root = Path(sys.argv[1])
+protocol = sys.argv[2]
 uri = urllib.parse.urlsplit((root / "profile").read_text().strip())
 args = urllib.parse.parse_qs(uri.query)
-assert uri.scheme == "vless" and args["security"] == ["tls"] and args["type"] == ["ws"]
+assert uri.scheme == protocol and args["security"] == ["tls"] and args["type"] == ["ws"]
+assert args["path"] == [f"/connect-re/{protocol}"]
 assert uri.hostname == "panel.fixture.invalid" and uri.port == 18443
 assert "allowInsecure" not in args
+credential = urllib.parse.unquote(uri.username)
+settings = {"address": "11.77.0.1", "port": uri.port}
+if protocol == "vless":
+    auth = {"id": credential, "encryption": args["encryption"][0]}
+    settings = {"vnext": [{**settings, "users": [auth]}]}
+    auth_field = "id"
+else:
+    settings["password"] = credential
+    auth = settings
+    auth_field = "password"
 config = {
     "inbounds":[{"listen":"127.0.0.1","port":19801,"protocol":"socks","settings":{"auth":"noauth"}}],
-    "outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"11.77.0.1","port":uri.port,
-      "users":[{"id":uri.username,"encryption":args["encryption"][0]}]}]},
+    "outbounds":[{"protocol":protocol,"settings":settings,
       "streamSettings":{"network":"ws","security":"tls",
         "wsSettings":{"path":args["path"][0],"host":args["host"][0]},
         "tlsSettings":{"serverName":args["sni"][0],"allowInsecure":False,
@@ -104,9 +123,9 @@ config = {
 }
 (root / "client.json").write_text(json.dumps(config))
 config["inbounds"][0]["port"] = 19802
-config["outbounds"][0]["settings"]["vnext"][0]["users"][0]["id"] = "cec084ce-f2da-4a2d-b58c-ba94194eb78a"
+auth[auth_field] = "cec084ce-f2da-4a2d-b58c-ba94194eb78a"
 (root / "unauthorized.json").write_text(json.dumps(config))
-PY
+PYTEST
 ip netns exec "$client" "$xray" run -c "$work/client.json" >"$work/client.log" 2>&1 &
 ip netns exec "$client" "$xray" run -c "$work/unauthorized.json" >"$work/unauthorized.log" 2>&1 &
 for _ in {1..15}; do
@@ -124,4 +143,4 @@ if ip netns exec "$client" curl --noproxy '' --proxy socks5://127.0.0.1:19802 -f
     echo "wrong credential accepted" >&2
     exit 1
 fi
-echo "Independent VLESS client: TLS validated, traffic delivered, wrong credential rejected"
+echo "Independent $protocol client: TLS validated, traffic delivered, wrong credential rejected"

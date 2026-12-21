@@ -457,17 +457,20 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
     Ok(CopyReport{administrators:admins.len(),connections:connections.len(),clients:clients.len(),network_nodes:nodes.len(),sessions_not_copied:sessions})
 }
 
-/// Atomically create the first testable published VLESS record and its first
+/// Atomically create the first testable published WebSocket record and its first
 /// independently generated client. Existing enabled records are never replaced.
-pub(crate) async fn seed_published_vless(
+pub(crate) async fn seed_published_websocket(
     db: &Store,
-    port: u16,
-    path: &str,
+    kind: crate::xray::publication::Kind,
 ) -> Result<connect_hub_domain::PublishedVlessEntry, StoreError> {
     let connection_id = Uuid::new_v4().to_string();
     let client_id = Uuid::new_v4().to_string();
-    let settings = serde_json::json!({"transport":{"network":"websocket","path":path}}).to_string();
-    let credentials = serde_json::json!({"id":Uuid::new_v4().to_string()}).to_string();
+    let settings = serde_json::json!({"transport":{"network":"websocket","path":kind.path()}}).to_string();
+    use crate::xray::publication::Kind;
+    let credentials = match kind {
+        Kind::Vless => serde_json::json!({"id":Uuid::new_v4().to_string()}),
+        Kind::Trojan => serde_json::json!({"password":Uuid::new_v4().simple().to_string()}),
+    }.to_string();
     let now = crate::now();
     let inserted = with_pool!(db, |pool| {
         let mut tx = pool.begin().await?;
@@ -477,10 +480,10 @@ pub(crate) async fn seed_published_vless(
         }
         let rows = sqlx::query(
             "INSERT INTO connections(id,name,protocol,listen,port,enabled,settings,created_at,updated_at)
-             SELECT $1,$2,'vless','127.0.0.1',$3,$4,$5,$6,$6
-             WHERE NOT EXISTS (SELECT 1 FROM connections WHERE enabled = $4)",
+             SELECT $1,$2,$3,'127.0.0.1',$4,$5,$6,$7,$7
+             WHERE NOT EXISTS (SELECT 1 FROM connections WHERE enabled = $5)",
         )
-        .bind(&connection_id).bind("VLESS · HTTPS").bind(i64::from(port)).bind(true)
+        .bind(&connection_id).bind(kind.label()).bind(kind.protocol().name()).bind(i64::from(kind.port())).bind(true)
         .bind(&settings).bind(now).execute(&mut *tx).await?.rows_affected();
         if rows != 1 {
             tx.rollback().await?;
