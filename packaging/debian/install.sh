@@ -7,13 +7,15 @@ state=/var/lib/$name
 config=/etc/$name
 port=18080
 admin=admin
-bbr=0 fail2ban=0 swap=0
+bbr=0 fail2ban=0 swap=0 guided=0
+public_host= public_port=18443 password= ready=0
 file= url= artifact= checksum=
 usage() {
     cat <<'HELP'
 Connect Hub RE / Debian 13 amd64
 install.sh --sha256 HASH (--package FILE | --artifact-id ID | --url RELEASE_URL)
            [--port PORT] [--admin NAME] [--bbr] [--swap-gib 1..16] [--fail2ban]
+           [--guided]
 
 The panel stays on 127.0.0.1, with its own fresh database. Use an SSH tunnel
 to access it. It does not import, replace or stop any existing panel.
@@ -37,6 +39,7 @@ while (($#)); do
                 --swap-gib) swap=$2 ;;
             esac
             shift ;;
+        --guided) guided=1 ;;
         --bbr) bbr=1 ;;
         --fail2ban) fail2ban=1 ;;
         *) die "неизвестный параметр: $1" ;;
@@ -59,6 +62,32 @@ for source in "$file" "$url" "$artifact"; do [[ -z $source ]] || ((sources+=1));
 [[ -d /run/systemd/system ]] || die "systemd не запущен"
 for required in curl sha256sum ss flock runuser; do command -v "$required" >/dev/null || die "нет команды $required"; done
 (: </dev/tty) 2>/dev/null || die "нужен интерактивный терминал для создания администратора"
+if ((guided)); then
+    [[ -z $artifact ]] || die "для мастера нужен пакет без токена GitHub Actions"
+    command -v openssl >/dev/null || { apt-get update; apt-get install -y --no-install-recommends openssl; }
+    printf '\nCONNECT HUB · УСТАНОВКА\n\n'
+    read -r -p 'Включить BBR? [д/Н]: ' answer </dev/tty
+    case ${answer,,} in y|yes|д|да) bbr=1;; esac
+    read -r -p 'Подкачка в ГиБ: 0 / 1 / 2 / 4 / 8 [0]: ' answer </dev/tty
+    case ${answer:-0} in 0|1|2|4|8) swap=${answer:-0};; *) die "выбери 0, 1, 2, 4 или 8";; esac
+    read -r -p 'Установить Fail2ban для SSH? [д/Н]: ' answer </dev/tty
+    case ${answer,,} in y|yes|д|да) fail2ban=1;; esac
+    hint=
+    if [[ ${SSH_CONNECTION:-} =~ ^[^[:space:]]+[[:space:]]+[0-9]+[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)[[:space:]]+[0-9]+$ ]]; then
+        hint=${BASH_REMATCH[1]}
+    fi
+    read -r -p "Публичный IPv4 или домен панели${hint:+ [$hint]}: " public_host </dev/tty
+    public_host=${public_host:-$hint}
+    public_host=${public_host,,}
+    [[ ${#public_host} -le 253 && $public_host =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "укажи IPv4 или доменное имя без схемы и порта"
+    read -r -p "Порт HTTPS панели [$public_port]: " answer </dev/tty
+    public_port=${answer:-$public_port}
+    [[ $public_port =~ ^[1-9][0-9]{3,4}$ ]] && ((public_port >= 1024 && public_port <= 65535 && public_port != port)) || die "укажи отдельный порт HTTPS от 1024 до 65535"
+    admin=hub-re-$(openssl rand -hex 4)
+    password=$(openssl rand -hex 24)
+fi
+origin=http://127.0.0.1:$port
+if ((guided)); then origin=https://$public_host:$public_port; fi
 exec 9>/run/lock/connect-hub-re-install.lock
 flock -n 9 || die "другой экземпляр установки уже запущен"
 [[ ! -e $state && ! -L $state && ! -e $config && ! -L $config ]] || die "конфигурация или база RE уже имеется; ничего не перезаписываю"
@@ -70,10 +99,21 @@ existing_unit=$(systemctl show -p LoadState --value "$name.service")
 [[ $existing_unit == not-found ]] || die "служба $name уже существует"
 port_users=$(ss -H -ltn "sport = :$port")
 [[ -z $port_users ]] || die "порт $port уже занят; выбери другой через --port"
+if ((guided)); then
+    port_users=$(ss -H -ltn "sport = :$public_port")
+    [[ -z $port_users ]] || die "порт HTTPS $public_port уже занят"
+fi
 
 work=$(mktemp -d)
 failed() {
     local rc=$?
+    if ((ready && guided)); then
+        printf '\nАдрес панели: %s\nЛогин: %s\nПароль: %s\n' "$origin" "$admin" "$password"
+        if [[ -e $work/self-signed ]]; then
+            printf '\nУ панели собственный TLS-сертификат. Перед вводом пароля проверь отпечаток в браузере:\n'
+            openssl x509 -in "$state/tls/cert.pem" -noout -fingerprint -sha256 || true
+        fi
+    fi
     rm -rf -- "$work"
     if ((rc != 0)); then
         printf 'Установка не завершена. Рабочая панель не изменялась. Проверь журнал новой службы.\n' >&2
@@ -128,9 +168,16 @@ dpkg -i "$pkg"
 useradd --system --user-group --home-dir "$state" --no-create-home --shell /usr/sbin/nologin "$name"
 install -d -m 0700 -o "$name" -g "$name" "$state"
 install -d -m 0755 "$config"
-printf 'CONNECT_HUB_BIND=127.0.0.1:%s\nCONNECT_HUB_ORIGIN=http://127.0.0.1:%s\n' "$port" "$port" >"$config/environment"
-printf '\nСоздай пароль новой панели. Пароль старой панели не нужен.\n'
-runuser -u "$name" -- /usr/lib/connect-hub-re/connect-hub --database "$state/connect-hub.sqlite" create-admin --username "$admin" </dev/tty
+printf 'CONNECT_HUB_BIND=127.0.0.1:%s\nCONNECT_HUB_ORIGIN=%s\n' "$port" "$origin" >"$config/environment"
+if ((guided)); then
+    printf '%s\n' "$password" | runuser -u "$name" -- /usr/lib/connect-hub-re/connect-hub --database "$state/connect-hub.sqlite" create-admin --username "$admin" --password-stdin
+    if ! bash /usr/lib/connect-hub-re/setup-https.sh "$public_host" "$public_port" "$port" "$work" >"$config/https-setup.log" 2>&1; then
+        die "не настроился HTTPS. Подробности: $config/https-setup.log"
+    fi
+else
+    printf '\nСоздай пароль новой панели. Пароль старой панели не нужен.\n'
+    runuser -u "$name" -- /usr/lib/connect-hub-re/connect-hub --database "$state/connect-hub.sqlite" create-admin --username "$admin" </dev/tty
+fi
 systemctl daemon-reload
 systemctl start "$name.service"
 healthy=0
@@ -143,8 +190,28 @@ if ((healthy == 0)); then
     systemctl stop "$name.service" || true
     die "новая панель не прошла проверку запуска (journalctl -u $name)"
 fi
-systemctl enable "$name.service"
-printf 'Панель запущена на 127.0.0.1:%s. Открой её через SSH-туннель.\n' "$port"
+if ((guided)); then
+    proxy=$name-https.service
+    systemctl start "$proxy"
+    ca=()
+    [[ ! -e $work/self-signed ]] || ca=(--cacert "$state/tls/cert.pem")
+    tls_ready=0
+    for ((attempt=0; attempt<15; attempt++)); do
+        if curl --noproxy '*' -fsS --max-time 2 "${ca[@]}" \
+            --connect-to "$public_host:$public_port:127.0.0.1:$public_port" "$origin/api/v1/health" |
+            grep -q '"product":"Connect Hub Rust Edition"'; then tls_ready=1; break; fi
+        sleep 1
+    done
+    if ((tls_ready == 0)); then
+        systemctl stop "$proxy" "$name.service" || true
+        die "HTTPS не прошёл проверку запуска (journalctl -u $proxy)"
+    fi
+    systemctl enable "$name.service" "$proxy"
+else
+    systemctl enable "$name.service"
+    printf 'Панель запущена на 127.0.0.1:%s. Открой её через SSH-туннель.\n' "$port"
+fi
+ready=1
 
 # These are opt-in host-wide settings and are applied only after panel startup.
 if ((bbr)); then

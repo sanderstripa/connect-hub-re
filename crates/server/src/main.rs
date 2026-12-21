@@ -30,6 +30,9 @@ enum Command {
     CreateAdmin {
         #[arg(long)]
         username: String,
+        /// Read one generated password from standard input, not process arguments.
+        #[arg(long)]
+        password_stdin: bool,
     },
     /// Run the local development/control-plane server.
     Serve {
@@ -143,11 +146,21 @@ async fn main() -> anyhow::Result<()> {
         _=>anyhow::bail!("PostgreSQL requires socket, database and user"),
     };
     match cli.command {
-        Command::CreateAdmin { username } => {
-            let pw =
-                rpassword::prompt_password("Choose administrator password (at least 12 bytes): ")?;
-            let confirmation = rpassword::prompt_password("Confirm password: ")?;
-            anyhow::ensure!(pw == confirmation, "passwords do not match");
+        Command::CreateAdmin { username, password_stdin } => {
+            let pw = if password_stdin {
+                use std::io::{BufRead, Read};
+                let mut pw = String::new();
+                std::io::BufReader::new(std::io::stdin().take(1026)).read_line(&mut pw)?;
+                anyhow::ensure!(pw.ends_with('\n'), "password must be terminated by a newline and at most 1024 bytes");
+                pw.pop();
+                if pw.ends_with('\r') { pw.pop(); }
+                pw
+            } else {
+                let pw = rpassword::prompt_password("Choose administrator password (at least 12 bytes): ")?;
+                let confirmation = rpassword::prompt_password("Confirm password: ")?;
+                anyhow::ensure!(pw == confirmation, "passwords do not match");
+                pw
+            };
             let db = storage.open(false).await?;
             auth::create_admin(&db, &username, pw).await?;
             println!("Administrator created. Start the server with connect-hub serve.");

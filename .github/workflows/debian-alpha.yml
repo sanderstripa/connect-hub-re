@@ -5,6 +5,8 @@ on:
     paths:
       - 'packaging/debian/**'
       - '.github/workflows/debian-alpha.yml'
+      - 'packaging/debian/PUBLISH-TEST'
+      - 'install.sh'
   workflow_dispatch:
 permissions:
   contents: read
@@ -40,7 +42,7 @@ jobs:
         run: |
           docker build -t connect-hub-re-test - <<'DOCKER'
           FROM debian:13-slim
-          RUN apt-get update && apt-get install -y --no-install-recommends python3 systemd-sysv libgcc-s1 passwd iproute2 curl util-linux && rm -rf /var/lib/apt/lists/*
+          RUN apt-get update && apt-get install -y --no-install-recommends python3 systemd-sysv libgcc-s1 passwd iproute2 curl util-linux openssl caddy && rm -rf /var/lib/apt/lists/*
           DOCKER
           docker run --rm --network none -v "$PWD/out:/package:ro"             -v "$PWD/packaging/debian/smoke.py:/smoke.py:ro" connect-hub-re-test             bash -euc '
               dpkg -i /package/connect-hub-re_amd64.deb
@@ -92,7 +94,25 @@ jobs:
             docker exec re-update-test journalctl -u connect-hub-re.service --no-pager || true
             exit 1
           fi
-      - name: Upload private test build
+      - name: Verify the guided installation and direct HTTPS login
+        run: |
+          docker run -d --name re-guided-test --privileged --cgroupns=private --network none \
+            --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" \
+            -v "$PWD/packaging/debian:/packaging:ro" connect-hub-re-test /sbin/init
+          trap 'docker logs re-guided-test || true; docker rm -f re-guided-test || true' EXIT
+          for i in {1..20}; do
+            docker exec re-guided-test systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          # The installed Caddy package is a fixture for the same Debian binary;
+          # do not run its system-wide service in this isolated test.
+          docker exec re-guided-test systemctl disable --now caddy.service || true
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 re-guided-test python3 /packaging/guided-smoke.py
+      - name: Add the verified guided launcher to the artifact
+        run: |
+          install -m 0644 packaging/debian/install.sh out/install-guided.sh
+          (cd out && sha256sum connect-hub-re_amd64.deb install-guided.sh > SHA256SUMS)
+      - name: Upload test build
         id: artifact
         uses: actions/upload-artifact@v4
         with:
@@ -100,16 +120,49 @@ jobs:
           path: |
             out/connect-hub-re_amd64.deb
             out/SHA256SUMS
+            out/install-guided.sh
           if-no-files-found: error
           retention-days: 30
       - name: Record exact installer command and checksum
         env:
           ARTIFACT_ID: ${{ steps.artifact.outputs.artifact-id }}
         run: |
-          sha=$(cut -d' ' -f1 out/SHA256SUMS)
+          sha=$(awk '$2=="connect-hub-re_amd64.deb" {print $1}' out/SHA256SUMS)
           installer_sha=$(sha256sum packaging/debian/install.sh | cut -d' ' -f1)
           printf '### Debian 13 amd64 test build\n\n' >> "$GITHUB_STEP_SUMMARY"
           printf '%s\n' '```bash' >> "$GITHUB_STEP_SUMMARY"
           printf 'f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/%s/%s/packaging/debian/install.sh -o "$f" && echo "%s  $f" | sha256sum -c - && bash "$f" --artifact-id %s --sha256 %s --bbr --swap-gib 1 --fail2ban; result=$?; rm -f -- "$f"; (exit "$result")\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$installer_sha" "$ARTIFACT_ID" "$sha" >> "$GITHUB_STEP_SUMMARY"
           printf '%s\n' '```' >> "$GITHUB_STEP_SUMMARY"
           printf '\nArtifact ID: %s\n\nPackage SHA-256: %s\n\nInstaller SHA-256: %s\n' "$ARTIFACT_ID" "$sha" "$installer_sha" | tee out/BUILD_INFO
+  publish-approved-test:
+    needs: build
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Gate publication on the repository owner's explicit decision
+        id: consent
+        run: |
+          if [[ -s LICENSE && -s THIRD_PARTY_NOTICES.md && -f packaging/debian/PUBLISH-TEST ]] &&
+             grep -qx 'owner-approved-public-debian-test' packaging/debian/PUBLISH-TEST; then
+            echo 'approved=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Fetch the exact tested workflow artifact
+        if: steps.consent.outputs.approved == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: connect-hub-re-debian13-amd64
+          path: release
+      - name: Publish the first public test build (never overwrite)
+        if: steps.consent.outputs.approved == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd release && sha256sum --check SHA256SUMS)
+          cp LICENSE release/PROJECT-LICENSE.txt
+          cp THIRD_PARTY_NOTICES.md release/THIRD_PARTY_NOTICES.md
+          gh release create debian-test release/connect-hub-re_amd64.deb release/install-guided.sh release/SHA256SUMS release/PROJECT-LICENSE.txt release/THIRD_PARTY_NOTICES.md \
+            --target "$GITHUB_SHA" --prerelease --title "Connect Hub RE · Debian test" \
+            --notes "Debian 13 amd64 test build. Fresh database; does not replace older Connect Hub."

@@ -75,3 +75,25 @@ are retained in a root-only recovery directory; the old database remains in
 the private service data directory. This is automatic rollback for failures
 observed during the update, not crash-proof rollback after host power loss
 or a manual downgrade of changes made later.
+
+## Guided installation and direct HTTPS
+
+The guided mode is separate from the older CI-artifact path. It presents only
+BBR, swap and Fail2ban for SSH as optional host features, then asks for the
+panel's public IPv4/domain and a free HTTPS port (18443 by default). It makes
+a fresh SQLite database and prints the address and randomly generated
+administrator credentials once, over the operator's SSH session. There is no
+token on the published-package path and no server-side compilation.
+
+The Rust panel remains bound to loopback. A separate managed HTTPS process
+serves the selected port and does not replace existing sites or use ports
+80/443. A matching existing certificate may be copied from the usual
+Let's Encrypt path; otherwise the wizard supplies a temporary self-signed
+certificate and displays its SHA-256 fingerprint. Verify the fingerprint
+before entering a password. It does not open firewall ports automatically
+or configure certificate renewals. The currently verified upgrade procedure
+is only for the loopback test service; do not use it to update the guided
+HTTPS instance until that path has been verified too.
+
+The top-level launcher requires the project owner's published test artifact
+and hash manifest. Until that is available it stops before changing the host.

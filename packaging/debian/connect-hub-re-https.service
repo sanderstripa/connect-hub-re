@@ -1,0 +1,28 @@
+[Unit]
+Description=Connect Hub Rust Edition HTTPS frontend
+After=network.target connect-hub-re.service
+Requires=connect-hub-re.service
+
+[Service]
+Type=exec
+User=connect-hub-re
+Group=connect-hub-re
+Environment=HOME=/var/lib/connect-hub-re
+ExecStart=/usr/lib/connect-hub-re/caddy run --config /etc/connect-hub-re/https.caddy --adapter caddyfile
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/connect-hub-re
+
+[Install]
+WantedBy=multi-user.target
