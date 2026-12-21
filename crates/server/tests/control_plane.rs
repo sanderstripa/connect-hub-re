@@ -425,3 +425,50 @@ async fn local_network_snapshot_requires_session_and_reports_only_local_state() 
         StatusCode::METHOD_NOT_ALLOWED
     );
 }
+
+#[tokio::test]
+async fn node_registry_persists_and_enforces_auth_origin_and_unique_endpoint() {
+    use connect_hub_domain::NetworkNode;
+    let (dir, app, db) = app().await;
+    let path = "/api/v1/network/nodes";
+    let draft = json!({"name":"Example node","host":" EXAMPLE.INVALID. ","port":443});
+    assert_eq!(
+        call(&app, "GET", path, None, None, None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let cookie = login(&app).await;
+    assert_eq!(
+        call(&app, "POST", path, Some(&cookie), Some("http://other.invalid"), Some(draft.clone())).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    for malformed in [
+        json!({"name":"Example","host":"https://user:password@example.invalid","port":443}),
+        json!({"name":"Example","host":"example.invalid","port":0}),
+    ] {
+        assert_eq!(
+            call(&app, "POST", path, Some(&cookie), Some(ORIGIN), Some(malformed)).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let response = call(&app, "POST", path, Some(&cookie), Some(ORIGIN), Some(draft.clone())).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let row: NetworkNode = body(response).await;
+    assert_eq!(row.host, "example.invalid");
+    assert_eq!(
+        call(&app, "POST", path, Some(&cookie), Some(ORIGIN), Some(draft)).await.status(),
+        StatusCode::CONFLICT
+    );
+    let entry = format!("{path}/{}", row.id);
+    let changed: NetworkNode = body(call(&app, "PUT", &entry, Some(&cookie), Some(ORIGIN),
+        Some(json!({"name":"Renamed node","host":"2001:0db8::1","port":8443}))).await).await;
+    assert_eq!(changed.id, row.id);
+    assert_eq!(changed.host, "2001:db8::1");
+
+    db.close().await;
+    let reopened = data::open(&dir.path().join("data.sqlite")).await.unwrap();
+    let app = http::router(http::AppState::new(reopened, ORIGIN.into()).await.unwrap(), None);
+    let rows: Vec<NetworkNode> = body(call(&app, "GET", path, Some(&cookie), None, None).await).await;
+    assert_eq!(rows, vec![changed]);
+    assert_eq!(call(&app, "DELETE", &entry, Some(&cookie), Some(ORIGIN), None).await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(call(&app, "DELETE", &entry, Some(&cookie), Some(ORIGIN), None).await.status(), StatusCode::NOT_FOUND);
+}

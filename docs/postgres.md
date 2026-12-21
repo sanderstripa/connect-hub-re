@@ -1,6 +1,6 @@
 # PostgreSQL storage development
 
-Connect Hub Rust Edition supports SQLite (default) and PostgreSQL through one typed Rust SQLx storage contract. Both drivers use static parameterized queries; administrators, sessions, connections, clients, configuration counts and runtime snapshots share the same interface. PostgreSQL uses BOOLEAN and BIGINT for appropriate columns, text-preserved JSON with validity checks, foreign keys with cascade deletion, and independent versioned schema migrations. A snapshot of runtime configuration uses a PostgreSQL repeatable-read read-only transaction.
+Connect Hub Rust Edition supports SQLite (default) and PostgreSQL through one typed Rust SQLx storage contract. Both drivers use static parameterized queries; administrators, sessions, connections, clients, network nodes, configuration counts and runtime snapshots share the same interface. PostgreSQL uses BOOLEAN and BIGINT for appropriate columns, text-preserved JSON with validity checks, foreign keys with cascade deletion, and independent versioned schema migrations. A snapshot of runtime configuration uses a PostgreSQL repeatable-read read-only transaction.
 
 ## Explicit local configuration
 

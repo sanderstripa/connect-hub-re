@@ -11,7 +11,7 @@ use connect_hub_domain::{
     LoginRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, RuntimeAction, RuntimeStatus, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKeyRequest, SudokuDeviceKey, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
 };
 use crate::data::Store;
-use connect_hub_domain::{LocalNetworkSnapshot, NetworkEngine, NetworkEngineState};
+use connect_hub_domain::{LocalNetworkSnapshot, NetworkEngine, NetworkEngineState, NetworkNode, NodeDraft};
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -196,6 +196,8 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/auth/logout", post(logout))
         .route("/dashboard", get(dashboard))
         .route("/network/local", get(local_network))
+        .route("/network/nodes", get(network_nodes).post(network_node_create))
+        .route("/network/nodes/{id}", axum::routing::put(network_node_update).delete(network_node_delete))
         .route("/subscriptions/export",post(subscription_export))
         .route("/runtime/xray", get(runtime_status).post(runtime_action))
         .route("/runtime/wg",get(wg_status).post(wg_action))
@@ -449,6 +451,43 @@ async fn client_delete(
         return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     data::delete_client(&s.db, &id, &client).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn network_nodes(
+    State(s): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<NetworkNode>>, ApiError> {
+    identity(&s, &headers).await?;
+    Ok(Json(crate::nodes::list(&s.db).await?))
+}
+
+async fn network_node_create(
+    State(s): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(draft): Json<NodeDraft>,
+) -> Result<(StatusCode, Json<NetworkNode>), ApiError> {
+    authorize_write(&s, &headers).await?;
+    Ok((StatusCode::CREATED, Json(crate::nodes::create(&s.db, draft).await?)))
+}
+
+async fn network_node_update(
+    State(s): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(draft): Json<NodeDraft>,
+) -> Result<Json<NetworkNode>, ApiError> {
+    authorize_write(&s, &headers).await?;
+    Ok(Json(crate::nodes::update(&s.db, &id, draft).await?))
+}
+
+async fn network_node_delete(
+    State(s): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    authorize_write(&s, &headers).await?;
+    crate::nodes::delete(&s.db, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -1,6 +1,7 @@
 mod api;
 mod settings;
 mod network;
+mod nodes;
 use network::LocalNetwork;
 use settings::{Settings, Theme};
 use connect_hub_domain::{

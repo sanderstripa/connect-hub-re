@@ -199,6 +199,15 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("xpath", "//li[strong[normalize-space(.)='Xray Core'] and contains(.,'Не настроено')]").await;
         browser.click("xpath", "//button[normalize-space(.)='Обновить']").await;
         browser.element("xpath", "//h2[normalize-space(.)='Локальные сетевые компоненты']").await;
+        browser.type_text("fieldset:not([disabled]) input[name=node-name]", "Browser fixture").await;
+        browser.type_text("input[name=node-host]", "browser-fixture.invalid").await;
+        browser.type_text("input[name=node-port]", "9443").await;
+        browser.click("xpath", "//button[normalize-space(.)='Сохранить узел']").await;
+        browser.element("xpath", "//li[strong[normalize-space(.)='Browser fixture'] and contains(.,'browser-fixture.invalid:9443')]").await;
+        browser.request("POST", "/refresh", Some(json!({}))).await.unwrap();
+        browser.click("xpath", "//button[normalize-space(.)='Сеть']").await;
+        browser.element("xpath", "//li[strong[normalize-space(.)='Browser fixture'] and contains(.,'browser-fixture.invalid:9443')]").await;
+
         browser.click("xpath", "//button[normalize-space(.)='Настройки']").await;
         browser.element("xpath", "//h1[normalize-space(.)='Настройки']").await;
         browser.element("xpath", "//section[@aria-labelledby='account-heading']//strong[normalize-space(.)='admin']").await;

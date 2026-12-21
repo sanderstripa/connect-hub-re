@@ -78,6 +78,12 @@ async fn postgres_copy_api_runtime_and_reopen(){
         let client=data::create_client(&sqlite,&c.id,ClientDraft{name:format!("device-{i}"),enabled:i%2==0,quota_bytes:Some(9_000_000_000),expires_at:Some(4_000_000_000),credentials:json!({"key":format!("synthetic-only-{i}"),"other":[true,null]})}).await.unwrap();
         fixtures.push((c,client));
     }
+    let source_app = http::router(http::AppState::new(sqlite.clone(), ORIGIN.into()).await.unwrap(), None);
+    let source_cookie = format!("{}={session}", auth::COOKIE);
+    let created_node = call(&source_app, "POST", "/api/v1/network/nodes", Some(&source_cookie), Some(ORIGIN),
+        Some(json!({"name":"fixture node","host":"registry-fixture.invalid","port":443}))).await;
+    assert_eq!(created_node.status(), StatusCode::CREATED);
+    let expected_node: connect_hub_domain::NetworkNode = body(created_node).await;
     let before=data::runtime_snapshot(&sqlite).await.unwrap();
     let checkpoint:(i64,i64,i64)=sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)").fetch_one(sqlite.sqlite().unwrap()).await.unwrap();
     assert_eq!(checkpoint.0,0,"fixture WAL checkpoint was busy");
@@ -97,6 +103,14 @@ async fn postgres_copy_api_runtime_and_reopen(){
     sqlx::query("ALTER TABLE clients DROP CONSTRAINT fixture_copy_failure").execute(pool).await.unwrap();
 
     let report=data::copy_sqlite_to_postgres(&source,&pg).await.unwrap();
+    assert_eq!(report.network_nodes, 1);
+    let target_app = http::router(http::AppState::new(pg.clone(), ORIGIN.into()).await.unwrap(), None);
+    let target_cookie = login(&target_app).await;
+    let copied: Vec<connect_hub_domain::NetworkNode> = body(call(
+        &target_app, "GET", "/api/v1/network/nodes", Some(&target_cookie), None, None
+    ).await).await;
+    assert_eq!(copied, vec![expected_node]);
+
     assert_eq!((report.administrators,report.connections,report.clients,report.sessions_not_copied),(1,13,13,1));
     assert_eq!(original,std::fs::read(&source).unwrap(),"source was modified");
     assert_eq!(before,data::runtime_snapshot(&pg).await.unwrap(),"configuration or credential parity failed");

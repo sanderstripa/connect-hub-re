@@ -118,6 +118,10 @@ pub enum ValidationError {
     Name,
     #[error("port must be between 1 and 65535")]
     Port,
+    #[error("node name must contain 1–80 characters without control characters")]
+    NodeName,
+    #[error("node host must be a DNS name or IP address without a port, path or credentials")]
+    NodeHost,
     #[error("unsupported protocol identifier")]
     Protocol,
     #[error("configuration must be a JSON object no larger than 65536 bytes")]
@@ -439,4 +443,20 @@ pub struct LocalNetworkSnapshot {
     pub ipv6_defaults: Option<Vec<NetworkRoute>>,
     pub configured_resolvers: Option<Vec<String>>,
     pub engines: Vec<NetworkEngineState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeDraft {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkNode {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
 }
