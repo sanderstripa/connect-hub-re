@@ -88,6 +88,7 @@ jobs:
         run: |
           export CONNECT_HUB_XRAY_TEST_BINARY="$RUNNER_TEMP/xray/xray"
           cargo test --locked -p connect-hub-server --test xray_live -- --ignored --test-threads=1
+          cargo test --locked -p connect-hub-server --lib runtime::tests::expiry_closes_live_authenticated_stream_and_listener -- --ignored --exact
           cargo test --locked -p connect-hub-server --test control_plane -- --ignored --test-threads=1
       - name: Prove panel-created VLESS, Trojan and VMess profiles from isolated hosts
         run: |

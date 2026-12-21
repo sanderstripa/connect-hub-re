@@ -583,7 +583,7 @@ async fn seed_published(
     if records.iter().any(|(record, _)| record.config.enabled) {
         let publication = engines.xray.publication()
             .ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
-        publication.render(&records, crate::now())
+        publication.plan(&records, crate::now())
             .map_err(|err| ApiError(StatusCode::CONFLICT, err.to_string()))?;
     }
     let entry = data::seed_published_websocket(&s.db, kind).await?;

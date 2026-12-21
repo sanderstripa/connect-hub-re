@@ -1,7 +1,7 @@
 //! At most one authenticated listener per protocol behind a trusted HTTPS edge.
 //! It never turns a raw listener or a local test fixture into a public proxy.
 use super::{
-    EngineError, PasswordCredential, Security, Settings, Transport, VlessCredential, render_local,
+    EngineError, PasswordCredential, Security, Settings, Transport, VlessCredential, render_local_with_expiry,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use connect_hub_domain::{
@@ -115,8 +115,33 @@ impl Publication {
         records: &[(Connection, Vec<Client>)],
         now: i64,
     ) -> Result<Value, EngineError> {
+        self.candidate(records, now, false)
+    }
+
+    pub(crate) fn plan(
+        &self,
+        records: &[(Connection, Vec<Client>)],
+        now: i64,
+    ) -> Result<(Value, Option<i64>), EngineError> {
+        let config = self.candidate(records, now, true)?;
+        let cutoff = records.iter()
+            .filter(|(record, _)| record.config.enabled)
+            .flat_map(|(_, clients)| clients)
+            .filter(|client| client.config.enabled)
+            .filter_map(|client| client.config.expires_at)
+            .filter(|expires| *expires > now)
+            .min();
+        Ok((config, cutoff))
+    }
+
+    fn candidate(
+        &self,
+        records: &[(Connection, Vec<Client>)],
+        now: i64,
+        governed: bool,
+    ) -> Result<Value, EngineError> {
         let expected = self.validate_routes(records)?;
-        let mut config = render_local(records, now)?;
+        let mut config = render_local_with_expiry(records, now, governed)?;
         // Keep Xray's server-side reserved/private-address fallback policy.
         // This deployment slice is TCP-only; there are no allow overrides.
         config["outbounds"][0]["settings"] = json!({
@@ -147,7 +172,7 @@ impl Publication {
         records: &[(Connection, Vec<Client>)],
         now: i64,
     ) -> Option<PublishedVlessEntry> {
-        self.render(records, now).ok()?;
+        self.plan(records, now).ok()?;
         let (record, clients) = Self::record_for(records, kind)?;
         let client = clients.iter().find(|row| {
             row.config.enabled && row.config.expires_at.is_none_or(|expires| expires > now)
@@ -176,7 +201,7 @@ impl Publication {
         client_id: &str,
         now: i64,
     ) -> Result<PublishedVlessProfile, EngineError> {
-        self.render(records, now)?;
+        self.plan(records, now)?;
         let (record, clients) = Self::record_for(records, kind)
             .ok_or_else(|| EngineError::UnsupportedSettings(connection_id.to_owned()))?;
         if record.id != connection_id {

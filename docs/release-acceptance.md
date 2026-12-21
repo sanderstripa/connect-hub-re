@@ -35,3 +35,10 @@ real traffic and wrong-secret rejection for each from separate clients.
 
 The VMess link uses the [v2rayN v2 profile format](https://github.com/2dust/v2rayN/wiki/Description-of-VMess-share-link),
 with AEAD (zero alter ID) and normal TLS verification.
+
+Published Xray clients with a future expiry use a fail-closed process
+deadline. The first due deadline disconnects existing streams and shuts all
+published routes, even without panel activity. An operator must restart
+the engine after reconciling expired clients; a route with no eligible
+clients is never opened. This is not a seamless per-client revocation, and
+traffic quotas are still refused rather than silently ignored.

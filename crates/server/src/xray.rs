@@ -46,6 +46,8 @@ pub enum EngineError {
     Rejected,
     #[error("engine process exited during startup")]
     Startup,
+    #[error("a client expiry deadline passed before startup")]
+    Deadline,
     #[error("engine operation exceeded its timeout")]
     Timeout,
     #[error(transparent)]
@@ -75,6 +77,10 @@ struct PasswordCredential { password: String }
 /// faithfully execute. Disabled records and expired/disabled clients are omitted.
 /// Public listeners, traffic quotas, future expiry and advanced routing remain blocked.
 pub fn render_local(records: &[(Connection, Vec<Client>)], now: i64) -> Result<Value, EngineError> {
+    render_local_with_expiry(records, now, false)
+}
+
+fn render_local_with_expiry(records: &[(Connection, Vec<Client>)], now: i64, governed: bool) -> Result<Value, EngineError> {
     let mut bindings = HashSet::new();
     let mut inbounds = Vec::new();
     for (connection, clients) in records.iter().filter(|(record, _)| record.config.enabled && !matches!(record.config.protocol, Protocol::Sudoku | Protocol::Mtproto | Protocol::Tuic | Protocol::Amneziawg | Protocol::Hysteria2 | Protocol::Wireguard | Protocol::DokodemoDoor)) {
@@ -116,7 +122,7 @@ pub fn render_local(records: &[(Connection, Vec<Client>)], now: i64) -> Result<V
         {
             return Err(EngineError::Credentials(key));
         }
-        if eligible.iter().any(|client|client.config.expires_at.is_some()) {
+        if !governed && eligible.iter().any(|client|client.config.expires_at.is_some()) {
             return Err(EngineError::Expiry(key));
         }
         let has_stream = matches!(config.protocol, Protocol::Vless|Protocol::Vmess|Protocol::Trojan);
@@ -348,18 +354,26 @@ pub struct RunningEngine {
 impl RunningEngine {
     /// Check the exact file first, then launch it. Report process liveness only.
     pub async fn start(binary_path: &Path, config: &Value) -> Result<Self, EngineError> {
+        let mut engine = Self::launch(binary_path, config, || true).await?;
+        sleep(Duration::from_millis(300)).await;
+        if engine.exited()? {
+            return Err(EngineError::Startup);
+        }
+        Ok(engine)
+    }
+    pub(crate) async fn launch(
+        binary_path: &Path,
+        config: &Value,
+        may_start: impl FnOnce() -> bool,
+    ) -> Result<Self, EngineError> {
         let binary = binary(binary_path)?;
         let file = private_config(config)?;
         check_file(&binary, file.path()).await?;
-        let mut child = command(&binary, file.path(), false).spawn()?;
-        sleep(Duration::from_millis(300)).await;
-        if child.try_wait()?.is_some() {
-            return Err(EngineError::Startup);
+        if !may_start() {
+            return Err(EngineError::Deadline);
         }
-        Ok(Self {
-            child,
-            _config: file,
-        })
+        let child = command(&binary, file.path(), false).spawn()?;
+        Ok(Self { child, _config: file })
     }
     pub fn exited(&mut self) -> Result<bool, EngineError> { Ok(self.child.try_wait()?.is_some()) }
     pub async fn wait(&mut self) -> Result<ExitStatus, EngineError> {
@@ -405,6 +419,31 @@ mod tests {
             updated_at: 0,
         };
         (connection, vec![client])
+    }
+    #[test]
+    fn published_expiry_plan_requires_supervision_and_omits_expired_keys() {
+        let (mut connection, mut clients) = record();
+        connection.config.protocol = Protocol::Vless;
+        connection.config.port = publication::PUBLISHED_WS_PORT;
+        connection.config.settings = json!({"transport":{"network":"websocket","path":publication::PUBLISHED_WS_PATH}});
+        clients[0].config.credentials = json!({"id":"93640058-3f65-43d9-820f-668c361d3055"});
+        clients[0].config.expires_at = Some(25);
+        let mut later = clients[0].clone();
+        later.id = "k2".into();
+        later.config.credentials = json!({"id":"93640058-3f65-43d9-820f-668c361d3056"});
+        later.config.expires_at = Some(35);
+        clients.push(later);
+        let route = publication::Publication::from_https_origin("https://panel.example:18443").unwrap();
+        let records = [(connection, clients)];
+        assert!(matches!(route.render(&records, 20), Err(EngineError::Expiry(_))));
+        let (before, earliest) = route.plan(&records, 20).unwrap();
+        assert_eq!(earliest, Some(25));
+        assert_eq!(before["inbounds"][0]["settings"]["users"].as_array().unwrap().len(), 2);
+        let (after, earliest) = route.plan(&records, 25).unwrap();
+        assert_eq!(earliest, Some(35));
+        assert!(!after.to_string().contains("93640058-3f65-43d9-820f-668c361d3055"));
+        assert!(route.profile(&records, "c1", "k1", 25).is_err());
+        assert!(matches!(route.plan(&records, 35), Err(EngineError::NoClients(_))));
     }
     #[test]
     fn renders_authenticated_listener_and_excludes_expired_devices() {
