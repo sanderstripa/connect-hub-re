@@ -1,6 +1,6 @@
 mod api;
 use connect_hub_domain::{
-    Client, ClientDraft, Connection, ConnectionDraft, Dashboard, Identity, LoginRequest, Protocol, RuntimeAction, RuntimeStatus, RuntimePhase,
+    Client, ClientDraft, Connection, ConnectionDraft, Dashboard, Identity, LoginRequest, Protocol, RuntimeAction, RuntimeStatus, RuntimePhase, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats,
 };
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
@@ -84,18 +84,19 @@ fn Overview() -> impl IntoView {
     });
     view! {<h1>"Главная"</h1><p class="error" role="alert">{move||error.get()}</p>
         {move||data.get().map(|d|view!{<div class="metrics"><div class="card"><span>"Подключения"</span><strong>{d.connections}</strong></div><div class="card"><span>"Клиенты"</span><strong>{d.clients}</strong></div><div class="card"><span>"Запрошено включение"</span><strong>{d.enabled_connections}</strong></div></div><p class="muted">"Версия "{d.version}</p>})}
-        <XrayControl/>
+        <EngineControl name="Xray Core" endpoint="/runtime/xray" sudoku=false/>
+        <EngineControl name="Sudoku Core" endpoint="/runtime/sudoku" sudoku=true/>
     }
 }
 #[component]
-fn XrayControl() -> impl IntoView {
+fn EngineControl(name: &'static str, endpoint: &'static str, sudoku:bool) -> impl IntoView {
     let status=RwSignal::new(None::<RuntimeStatus>);
     let busy=RwSignal::new(false);
     let error=RwSignal::new(String::new());
     let refresh=move || {
         busy.set(true);
         spawn_local(async move{
-            match api::get("/runtime/xray").await {
+            match api::get(endpoint).await {
                 Ok(value)=>{status.set(Some(value));error.set(String::new());},
                 Err(e)=>{status.set(None);error.set(e);}
             }
@@ -108,11 +109,11 @@ fn XrayControl() -> impl IntoView {
         busy.set(true);
         error.set(String::new());
         spawn_local(async move{
-            match api::post("/runtime/xray",&action).await {
+            match api::post(endpoint,&action).await {
                 Ok(value)=>status.set(Some(value)),
                 Err(e)=>{
                     error.set(e);
-                    status.set(api::get("/runtime/xray").await.ok());
+                    status.set(api::get(endpoint).await.ok());
                 }
             }
             busy.set(false);
@@ -120,7 +121,7 @@ fn XrayControl() -> impl IntoView {
     };
     let configured=move||status.get().is_some_and(|s|s.phase!=RuntimePhase::NotConfigured);
     let running=move||status.get().is_some_and(|s|s.phase==RuntimePhase::Running);
-    view!{<div class="card status"><div class="section-heading"><h2>"Xray Core"</h2><button disabled=move||busy.get() on:click=move|_|refresh()>"Обновить статус"</button></div>
+    view!{<div class="card status"><div class="section-heading"><h2>{name}</h2><button disabled=move||busy.get() on:click=move|_|refresh()>"Обновить статус"</button></div>
         <strong>{move||match status.get().map(|s|s.phase){
             Some(RuntimePhase::NotConfigured)=>"Исполняемый файл не задан",
             Some(RuntimePhase::Stopped)=>"Остановлен",
@@ -129,15 +130,41 @@ fn XrayControl() -> impl IntoView {
             None=>"Статус неизвестен",
         }}</strong>
         <p class="muted">{move||status.get().map(|s|format!("Подключений в активной конфигурации: {}",s.active_connections)).unwrap_or_default()}</p>
-        <p class="muted">"Локальный режим. Перед изменением подключений или клиентов остановите ядро. Запущенный процесс не гарантирует доступность каждого протокола."</p>
+        <p class="muted">{if sudoku{"Sudoku слушает все интерфейсы. Запуск разрешён только при явном разрешении оператора. Перед изменением записей остановите ядра."}else{"Локальный режим. Перед изменением подключений или клиентов остановите ядра. Запущенный процесс не гарантирует доступность каждого протокола."}}</p>
         <p role="status">{move||status.get().and_then(|s|s.message).unwrap_or_default()}</p>
         <p class="error" role="alert">{move||error.get()}</p>
         <div class="actions">
             <button disabled=move||busy.get()||!configured() on:click=move|_|action(RuntimeAction::Validate)>"Проверить конфигурацию"</button>
-            <button class="primary" disabled=move||busy.get()||!configured()||running() on:click=move|_|action(RuntimeAction::Start)>"Запустить"</button>
-            <button disabled=move||busy.get()||!running() on:click=move|_|{if confirm("Остановить Xray? Все активные подключения будут разорваны."){action(RuntimeAction::Stop);}}>"Остановить"</button>
-            <button disabled=move||busy.get()||!running() on:click=move|_|{if confirm("Перезапустить Xray? Активные подключения будут разорваны."){action(RuntimeAction::Restart);}}>"Перезапустить"</button>
+            <button class="primary" disabled=move||busy.get()||!configured()||running() on:click=move|_|{if !sudoku||confirm("Sudoku откроет порт на всех интерфейсах. Запустить в изолированной среде?"){action(RuntimeAction::Start);}}>"Запустить"</button>
+            <button disabled=move||busy.get()||!running() on:click=move|_|{if confirm("Остановить ядро? Все активные подключения будут разорваны."){action(RuntimeAction::Stop);}}>"Остановить"</button>
+            <button disabled=move||busy.get()||!running() on:click=move|_|{if confirm("Перезапустить ядро? Активные подключения будут разорваны."){action(RuntimeAction::Restart);}}>"Перезапустить"</button>
         </div>
+        {move||if sudoku&&running(){Some(view!{<SudokuTraffic/>})}else{None}}
+    </div>}
+}
+#[component]
+fn SudokuTraffic()->impl IntoView{
+    let stats=RwSignal::new(None::<SudokuStats>);
+    let busy=RwSignal::new(false);
+    let error=RwSignal::new(String::new());
+    let refresh=move||{
+        if busy.get_untracked(){return;}
+        busy.set(true);
+        spawn_local(async move{
+            match api::get("/runtime/sudoku/users").await{
+                Ok(v)=>{stats.set(Some(v));error.set(String::new());},
+                Err(e)=>{stats.set(None);error.set(e);}
+            }
+            busy.set(false);
+        });
+    };
+    refresh();
+    view!{<div class="status">
+        <div class="section-heading"><h3>"Статистика Sudoku"</h3><button disabled=move||busy.get() on:click=move|_|refresh()>"Обновить статистику"</button></div>
+        <p class="error">{move||error.get()}</p>
+        {move||stats.get().map(|s|view!{<p>{format!("Активно: {} из {} · ↑ {} Б/с · ↓ {} Б/с",s.active,s.count,s.up,s.down)}</p>
+            {s.users.into_iter().map(|u|view!{<div class="client-row"><div><strong>{u.display_name.unwrap_or(u.name)}</strong><p class="muted">{format!("Соединения: {} · ↑ {} Б · ↓ {} Б",u.conns,u.up_total,u.down_total)}</p></div></div>}).collect_view()}
+        })}
     </div>}
 }
 #[derive(Clone)]
@@ -178,6 +205,7 @@ fn Connections() -> impl IntoView {
     let error = RwSignal::new(String::new());
     let editor = RwSignal::new(None::<ConnectionEdit>);
     let client_editor = RwSignal::new(None::<ClientEdit>);
+    let profile_editor=RwSignal::new(None::<Client>);
     Effect::new(move |_| {
         let _ = reload.get();
         spawn_local(async move {
@@ -200,11 +228,12 @@ fn Connections() -> impl IntoView {
         {move||if list.get().is_empty(){Some(view!{<p class="muted">"Нет конфигураций подключений."</p>})}else{None}}
         {move||list.get().into_iter().map(|c|{let id=c.id.clone();let highlight=id.clone();let edit=c.clone();view!{<div class="connection-row" class:selected=move||selected.get().as_deref()==Some(highlight.as_str())><button class="connection-select" on:click=move|_|{clients.set(vec![]);selected.set(Some(id.clone()));refresh_clients(selected,clients,error);}><strong>{c.config.name}</strong><span>{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</span></button><button aria-label="Изменить подключение" on:click=move|_|editor.set(Some(ConnectionEdit::Existing(edit.clone())))>"Изменить"</button></div>}}).collect_view()}
       </div><div class="card detail">
-      {move||{let id=selected.get();let row=list.get().into_iter().find(|c|Some(&c.id)==id.as_ref());row.map(|c|{let add=c.id.clone();let remove=c.id.clone();view!{<div class="section-heading"><div><h2>{c.config.name}</h2><p class="muted">{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</p></div><button class="danger" on:click=move|_|{if confirm("Удалить подключение и все его записи клиентов?"){let path=format!("/connections/{remove}");spawn_local(async move{match api::delete(&path).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div><p class="muted">"Запрошенное состояние: "{if c.config.enabled{"включено"}else{"выключено"}}" · Фактический статус Xray — на главной"</p><div class="section-heading"><h2>"Клиенты"</h2><button class="primary" on:click=move|_|client_editor.set(Some(ClientEdit::New(add.clone())))>"Создать клиента"</button></div>}})}}
-      {move||clients.get().into_iter().map(|c|{let edit=c.clone();let path=format!("/connections/{}/clients/{}",c.connection_id,c.id);view!{<div class="client-row"><div><strong>{c.config.name}</strong><p class="muted">{if c.config.enabled{"Включён"}else{"Выключен"}}</p></div><button on:click=move|_|client_editor.set(Some(ClientEdit::Existing(edit.clone())))>"Изменить"</button><button class="danger" on:click=move|_|{if confirm("Удалить запись клиента?"){let p=path.clone();spawn_local(async move{match api::delete(&p).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div>}}).collect_view()}
+      {move||{let id=selected.get();let row=list.get().into_iter().find(|c|Some(&c.id)==id.as_ref());row.map(|c|{let add=c.id.clone();let remove=c.id.clone();view!{<div class="section-heading"><div><h2>{c.config.name}</h2><p class="muted">{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</p></div><button class="danger" on:click=move|_|{if confirm("Удалить подключение и все его записи клиентов?"){let path=format!("/connections/{remove}");spawn_local(async move{match api::delete(&path).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div><p class="muted">"Запрошенное состояние: "{if c.config.enabled{"включено"}else{"выключено"}}" · Фактический статус ядра — на главной"</p><div class="section-heading"><h2>"Клиенты"</h2><button class="primary" on:click=move|_|client_editor.set(Some(ClientEdit::New(add.clone())))>"Создать клиента"</button></div>}})}}
+      {move||clients.get().into_iter().map(|c|{let edit=c.clone();let profile=c.clone();let is_sudoku=list.get_untracked().iter().any(|r|r.id==c.connection_id&&r.config.protocol==Protocol::Sudoku);let path=format!("/connections/{}/clients/{}",c.connection_id,c.id);view!{<div class="client-row"><div><strong>{c.config.name}</strong><p class="muted">{if c.config.enabled{"Включён"}else{"Выключен"}}</p></div><button on:click=move|_|client_editor.set(Some(ClientEdit::Existing(edit.clone())))>"Изменить"</button>{if is_sudoku{Some(view!{<button on:click=move|_|profile_editor.set(Some(profile.clone()))>"Профиль"</button>})}else{None}}<button class="danger" on:click=move|_|{if confirm("Удалить запись клиента?"){let p=path.clone();spawn_local(async move{match api::delete(&p).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div>}}).collect_view()}
       </div></div>
       {move||editor.get().map(|value|view!{<ConnectionEditor value editor reload/>})}
       {move||client_editor.get().map(|value|view!{<ClientEditor value editor=client_editor reload/>})}
+      {move||profile_editor.get().map(|client|view!{<ProfileEditor client editor=profile_editor/>})}
     }
 }
 #[component]
@@ -236,13 +265,36 @@ fn ConnectionEditor(
         RwSignal::new(serde_json::to_string_pretty(&initial.settings).unwrap_or_default());
     let error = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
+    let keys=RwSignal::new(None::<SudokuKeys>);
     view! {<div class="overlay"><form class="card modal" on:submit=move|event|{event.prevent_default();if busy.get_untracked(){return;}let draft=(||->Result<ConnectionDraft,String>{let draft=ConnectionDraft{name:name.get_untracked(),protocol:protocol.get_untracked().parse().map_err(|e:connect_hub_domain::ValidationError|e.to_string())?,listen:listen.get_untracked().parse().map_err(|_|"Некорректный IP-адрес".to_owned())?,port:port.get_untracked().parse().map_err(|_|"Некорректный порт".to_owned())?,enabled:enabled.get_untracked(),settings:serde_json::from_str(&settings.get_untracked()).map_err(|e|e.to_string())?};draft.validate().map_err(|e|e.to_string())?;Ok(draft)})();match draft{Err(e)=>error.set(e),Ok(draft)=>{let id=id.clone();busy.set(true);spawn_local(async move{let result:Result<Connection,String>=if let Some(id)=id{api::put(&format!("/connections/{id}"),&draft).await}else{api::post("/connections",&draft).await};match result{Ok(_)=>{editor.set(None);reload.update(|n|*n+=1);},Err(e)=>error.set(e)}busy.set(false);});}}}>
       <h2>"Конфигурация подключения"</h2><label>"Название"<input required prop:value=move||name.get() on:input=move|e|name.set(event_target_value(&e))/></label>
       <label>"Протокол"<select prop:value=move||protocol.get() on:change=move|e|protocol.set(event_target_value(&e))>{Protocol::ALL.into_iter().map(|p|view!{<option value=p.name()>{p.name()}</option>}).collect_view()}</select></label>
       <div class="fields"><label>"Адрес"<input required prop:value=move||listen.get() on:input=move|e|listen.set(event_target_value(&e))/></label><label>"Порт"<input type="number" min="1" max="65535" required prop:value=move||port.get() on:input=move|e|port.set(event_target_value(&e))/></label></div>
       <label class="check"><input type="checkbox" prop:checked=move||enabled.get() on:change=move|e|enabled.set(event_target_checked(&e))/>"Запросить включение"</label>
       <label>"Дополнительная конфигурация (JSON)"<textarea rows="5" prop:value=move||settings.get() on:input=move|e|settings.set(event_target_value(&e))></textarea></label>
-      <p class="muted">"Сохранение не открывает порт. Для проверки и запуска перейдите на главную. В режиме разработки разрешены только локальные адреса."</p><p class="error" role="alert">{move||error.get()}</p>
+      {move||if protocol.get()=="sudoku"{Some(view!{
+        <p class="muted">"Sudoku требует адрес :: (все интерфейсы); активация возможна только с явным разрешением оператора."</p>
+        <button type="button" disabled=move||busy.get() on:click=move|_|{
+            if busy.get_untracked(){return;}
+            let Ok(mut config)=serde_json::from_str::<serde_json::Value>(&settings.get_untracked()) else{error.set("Исправьте JSON конфигурации".into());return;};
+            if !config.is_object(){error.set("Настройки должны быть JSON-объектом".into());return;}
+            if config.get("master_public_key").is_some()&&!confirm("Заменить публичный ключ? Существующие клиенты могут перестать работать."){return;}
+            busy.set(true);keys.set(None);
+            spawn_local(async move{
+                match api::post::<SudokuKeys,_>("/runtime/sudoku/keys",&()).await{
+                    Ok(value)=>{config["master_public_key"]=serde_json::json!(value.master_public_key.clone());settings.set(serde_json::to_string_pretty(&config).unwrap_or_default());keys.set(Some(value));error.set(String::new());},
+                    Err(e)=>error.set(e)
+                }
+                busy.set(false);
+            });
+        }>"Создать набор ключей Sudoku"</button>
+        {move||keys.get().map(|bundle|view!{<p class="muted">"Сохраните приватные ключи отдельно в защищённом месте. Первый ключ клиента можно использовать при добавлении устройства: поле key в учетных данных. Мастер-ключ не сохраняется автоматически."</p>
+            <label>"Приватный мастер-ключ"<textarea readonly rows="2" prop:value=bundle.master_private_key></textarea></label>
+            <label>"Приватный ключ устройства"<textarea readonly rows="3" prop:value=bundle.client_private_key></textarea></label>
+            <button type="button" on:click=move|_|keys.set(None)>"Скрыть ключи"</button>
+        })}
+      })}else{None}}
+      <p class="muted">"Сохранение не открывает порт. Проверка и запуск — на главной."</p><p class="error" role="alert">{move||error.get()}</p>
       <div class="actions"><button type="button" disabled=move||busy.get() on:click=move|_|editor.set(None)>"Отмена"</button><button class="primary" disabled=move||busy.get()>"Сохранить"</button></div>
     </form></div>}
 }
@@ -289,5 +341,38 @@ fn ClientEditor(
       <label>"Лимит, байт (необязательно)"<input type="number" min="0" prop:value=move||quota.get() on:input=move|e|quota.set(event_target_value(&e))/></label><label>"Истечение, Unix-время (необязательно)"<input type="number" min="0" prop:value=move||expires.get() on:input=move|e|expires.set(event_target_value(&e))/></label>
       <label>"Учетные данные (JSON)"<textarea rows="5" prop:value=move||credentials.get() on:input=move|e|credentials.set(event_target_value(&e))></textarea></label><p class="error" role="alert">{move||error.get()}</p>
       <div class="actions"><button type="button" disabled=move||busy.get() on:click=move|_|editor.set(None)>"Отмена"</button><button class="primary" disabled=move||busy.get()>"Сохранить"</button></div>
+    </form></div>}
+}
+
+#[component]
+fn ProfileEditor(client:Client,editor:RwSignal<Option<Client>>)->impl IntoView{
+    let path=format!("/connections/{}/clients/{}/sudoku-profile",client.connection_id,client.id);
+    let server=RwSignal::new(String::new());
+    let port=RwSignal::new("1080".to_owned());
+    let output=RwSignal::new(None::<SudokuProfile>);
+    let error=RwSignal::new(String::new());
+    let busy=RwSignal::new(false);
+    view!{<div class="overlay"><form class="card modal" on:submit=move|event|{
+        event.prevent_default();if busy.get_untracked(){return;}
+        let Ok(local_port)=port.get_untracked().parse::<u16>()else{error.set("Некорректный локальный порт".into());return;};
+        let request=SudokuProfileRequest{server_address:server.get_untracked(),local_port};
+        let path=path.clone();busy.set(true);output.set(None);
+        spawn_local(async move{
+            match api::post::<SudokuProfile,_>(&path,&request).await{
+                Ok(profile)=>{output.set(Some(profile));error.set(String::new());},
+                Err(e)=>error.set(e)
+            }
+            busy.set(false);
+        });
+    }><h2>"Профиль Sudoku — "{client.config.name}</h2>
+      <label>"Адрес сервера и порт"<input required placeholder="example.com:443" prop:value=move||server.get() on:input=move|e|server.set(event_target_value(&e))/></label>
+      <label>"Локальный порт клиента"<input required type="number" min="1" max="65535" prop:value=move||port.get() on:input=move|e|port.set(event_target_value(&e))/></label>
+      <p class="error" role="alert">{move||error.get()}</p>
+      {move||output.get().map(|profile|view!{
+          <p class="muted">"Профиль содержит приватный ключ. Передавайте только владельцу устройства."</p>
+          <label>"Ссылка Sudoku"<textarea readonly rows="4" prop:value=profile.link></textarea></label>
+          <label>"Конфигурация клиента"<textarea readonly rows="8" prop:value=serde_json::to_string_pretty(&profile.config).unwrap_or_default()></textarea></label>
+      })}
+      <div class="actions"><button type="button" disabled=move||busy.get() on:click=move|_|editor.set(None)>"Закрыть"</button><button class="primary" disabled=move||busy.get()>"Сформировать профиль"</button></div>
     </form></div>}
 }

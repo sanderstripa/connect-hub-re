@@ -248,3 +248,48 @@ pub struct RuntimeStatus {
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeAction { Validate, Start, Stop, Restart }
+
+/// Only returned to the authenticated administrator; never logged.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SudokuKeys {
+    pub master_public_key: String,
+    pub master_private_key: String,
+    pub client_private_key: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SudokuProfileRequest {
+    pub server_address: String,
+    pub local_port: u16,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SudokuProfile {
+    pub config: Value,
+    pub link: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SudokuStats {
+    pub count: u64,
+    pub active: u64,
+    pub up: u64,
+    pub down: u64,
+    pub users: Vec<SudokuUserStats>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SudokuUserStats {
+    /// Stable Connect Hub client ID, not a private key.
+    pub name: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    pub blocked: bool,
+    pub exceeded: bool,
+    pub conns: u64,
+    pub up: u64,
+    pub down: u64,
+    #[serde(rename="upTotal")]
+    pub up_total: u64,
+    #[serde(rename="downTotal")]
+    pub down_total: u64,
+    pub used: u64,
+    pub limit: u64,
+}

@@ -83,3 +83,27 @@ jobs:
           export CONNECT_HUB_XRAY_TEST_BINARY="$RUNNER_TEMP/xray/xray"
           cargo test --locked -p connect-hub-server --test xray_live -- --ignored --test-threads=1
           cargo test --locked -p connect-hub-server --test control_plane -- --ignored --test-threads=1
+  local-sudoku:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+          components: rustfmt
+      - name: Download and verify official Sudoku core
+        run: |
+          mkdir -p "$RUNNER_TEMP/sudoku"
+          curl --fail --location --silent --show-error https://github.com/SUDOKU-ASCII/sudoku/releases/download/v0.5.2-2/sudoku-linux-amd64.tar.gz -o "$RUNNER_TEMP/sudoku.tar.gz"
+          echo "60d7332cce3e7487d05b053a59e34d757e0aec9641739a16b97a550d13dfb876  $RUNNER_TEMP/sudoku.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/sudoku.tar.gz" -C "$RUNNER_TEMP/sudoku"
+          core=$(find "$RUNNER_TEMP/sudoku" -type f -name sudoku -print -quit)
+          test -n "$core"
+          chmod 700 "$core"
+          echo "CONNECT_HUB_SUDOKU_TEST_BINARY=$core" >> "$GITHUB_ENV"
+      - name: Test real Sudoku in a loopback-only network namespace
+        run: |
+          cargo test --locked -p connect-hub-server --test sudoku_live --no-run --message-format=json > "$RUNNER_TEMP/sudoku-tests.json"
+          test_bin=$(jq -r 'select(.reason=="compiler-artifact" and .target.name=="sudoku_live" and .executable!=null)|.executable' "$RUNNER_TEMP/sudoku-tests.json")
+          test -x "$test_bin"
+          sudo unshare --net -- sh -c 'ip link set lo up; exec runuser -u "$SUDO_USER" -- env CONNECT_HUB_SUDOKU_TEST_BINARY="$1" "$2" --ignored --test-threads=1' sh "$CONNECT_HUB_SUDOKU_TEST_BINARY" "$test_bin"

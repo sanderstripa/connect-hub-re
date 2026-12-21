@@ -43,6 +43,10 @@ cargo run --locked -p connect-hub-server -- serve --xray-binary /path/to/xray
 
 These are alternative development modes; do not run the standalone child and the panel supervisor simultaneously against the same database/ports. The first command checks a candidate without activating it. The standalone command runs the candidate until interrupted. The panel supervisor performs explicit authenticated operations. Restart checks the candidate before stopping the process, but is not a zero-downtime/rollback deployment mechanism. No automatic start, public binding or external server changes are performed.
 
+## Sudoku development
+
+See [Sudoku integration](docs/sudoku.md) for the independent configuration schema, whitelist, key/profile operations and explicit activation boundary. The official upstream core listens on all interfaces; use an isolated network and explicit operator permission. No Sudoku binary is bundled.
+
 ## Migration inventory
 
 Before importing any previous data, inspect an explicitly supplied **disposable SQLite backup**:

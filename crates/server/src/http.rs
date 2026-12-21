@@ -1,4 +1,4 @@
-use crate::{auth, data};
+use crate::{auth, data, sudoku};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State},
@@ -8,7 +8,7 @@ use axum::{
 };
 use connect_hub_domain::{
     Client, ClientDraft, Connection, ConnectionDraft, Dashboard, ErrorBody, Health, Identity,
-    LoginRequest, RuntimeAction, RuntimeStatus,
+    LoginRequest, RuntimeAction, RuntimeStatus, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats,
 };
 use sqlx::SqlitePool;
 use std::{
@@ -27,13 +27,23 @@ pub struct AppState {
     dummy_hash: String,
     login_attempts: Mutex<VecDeque<Instant>>,
     login_slots: Semaphore,
-    runtime: Mutex<crate::runtime::Runtime>,
+    runtime: Mutex<Engines>,
+}
+struct Engines {
+    xray: crate::runtime::Runtime,
+    sudoku: sudoku::SudokuRuntime,
+}
+impl Engines{
+    fn running(&mut self)->bool{self.xray.running()||self.sudoku.running()}
 }
 impl AppState {
     pub async fn new(db: SqlitePool, origin: String) -> anyhow::Result<Arc<Self>> {
         Self::with_xray(db, origin, None).await
     }
     pub async fn with_xray(db: SqlitePool, origin: String, binary: Option<PathBuf>) -> anyhow::Result<Arc<Self>> {
+        Self::with_engines(db, origin, binary, None, false).await
+    }
+    pub async fn with_engines(db:SqlitePool, origin:String, xray:Option<PathBuf>, sudoku:Option<PathBuf>, allow_sudoku_wildcard:bool)->anyhow::Result<Arc<Self>>{
         let uri: axum::http::Uri = origin.parse()?;
         let scheme = uri.scheme_str().unwrap_or("");
         anyhow::ensure!(
@@ -58,7 +68,7 @@ impl AppState {
             dummy_hash,
             login_attempts: Mutex::new(VecDeque::new()),
             login_slots: Semaphore::new(2),
-            runtime: Mutex::new(crate::runtime::Runtime::new(binary)),
+            runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard)}),
         }))
     }
 }
@@ -162,6 +172,10 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/auth/logout", post(logout))
         .route("/dashboard", get(dashboard))
         .route("/runtime/xray", get(runtime_status).post(runtime_action))
+        .route("/runtime/sudoku", get(sudoku_status).post(sudoku_action))
+        .route("/runtime/sudoku/users", get(sudoku_stats))
+        .route("/runtime/sudoku/keys", post(sudoku_keys))
+        .route("/connections/{id}/clients/{client}/sudoku-profile", post(sudoku_profile))
         .route("/connections", get(connections).post(connection_create))
         .route(
             "/connections/{id}",
@@ -271,7 +285,7 @@ async fn dashboard(
 ) -> Result<Json<Dashboard>, ApiError> {
     identity(&s, &headers).await?;
     let mut dashboard=data::dashboard(&s.db).await?;
-    dashboard.runtime=serde_json::to_value(s.runtime.lock().await.status().phase)
+    dashboard.runtime=serde_json::to_value(s.runtime.lock().await.xray.status().phase)
         .ok().and_then(|v|v.as_str().map(str::to_owned)).unwrap_or_else(||"unknown".into());
     Ok(Json(dashboard))
 }
@@ -298,7 +312,7 @@ async fn connection_create(
     authorize_write(&s, &headers).await?;
     let mut runtime=s.runtime.lock().await;
     if runtime.running() {
-        return Err(ApiError(StatusCode::CONFLICT,"stop Xray before modifying connections or clients".into()));
+        return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     Ok((
         StatusCode::CREATED,
@@ -314,7 +328,7 @@ async fn connection_update(
     authorize_write(&s, &headers).await?;
     let mut runtime=s.runtime.lock().await;
     if runtime.running() {
-        return Err(ApiError(StatusCode::CONFLICT,"stop Xray before modifying connections or clients".into()));
+        return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     Ok(Json(data::update_connection(&s.db, &id, input).await?))
 }
@@ -326,7 +340,7 @@ async fn connection_delete(
     authorize_write(&s, &headers).await?;
     let mut runtime=s.runtime.lock().await;
     if runtime.running() {
-        return Err(ApiError(StatusCode::CONFLICT,"stop Xray before modifying connections or clients".into()));
+        return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     data::delete_connection(&s.db, &id).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -356,7 +370,7 @@ async fn client_create(
     authorize_write(&s, &headers).await?;
     let mut runtime=s.runtime.lock().await;
     if runtime.running() {
-        return Err(ApiError(StatusCode::CONFLICT,"stop Xray before modifying connections or clients".into()));
+        return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     Ok((
         StatusCode::CREATED,
@@ -372,7 +386,7 @@ async fn client_update(
     authorize_write(&s, &headers).await?;
     let mut runtime=s.runtime.lock().await;
     if runtime.running() {
-        return Err(ApiError(StatusCode::CONFLICT,"stop Xray before modifying connections or clients".into()));
+        return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     Ok(Json(data::update_client(&s.db, &id, &client, input).await?))
 }
@@ -384,7 +398,7 @@ async fn client_delete(
     authorize_write(&s, &headers).await?;
     let mut runtime=s.runtime.lock().await;
     if runtime.running() {
-        return Err(ApiError(StatusCode::CONFLICT,"stop Xray before modifying connections or clients".into()));
+        return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     data::delete_client(&s.db, &id, &client).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -392,15 +406,49 @@ async fn client_delete(
 
 async fn runtime_status(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Json<RuntimeStatus>, ApiError> {
     identity(&s,&headers).await?;
-    Ok(Json(s.runtime.lock().await.status()))
+    Ok(Json(s.runtime.lock().await.xray.status()))
 }
 async fn runtime_action(State(s): State<Arc<AppState>>, headers: HeaderMap, Json(action): Json<RuntimeAction>) -> Result<Json<RuntimeStatus>, ApiError> {
     authorize_write(&s,&headers).await?;
     // Own the action in a task: a browser disconnect must not interrupt a stop/start.
     let task=tokio::spawn(async move {
-        s.runtime.lock().await.action(&s.db,action).await
+        s.runtime.lock().await.xray.action(&s.db,action).await
     });
     let status=task.await.map_err(|_|ApiError::internal())?
         .map_err(|error|ApiError(StatusCode::CONFLICT,error))?;
     Ok(Json(status))
+}
+
+async fn sudoku_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<RuntimeStatus>,ApiError>{
+    identity(&s,&headers).await?;
+    Ok(Json(s.runtime.lock().await.sudoku.status()))
+}
+async fn sudoku_action(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(action):Json<RuntimeAction>)->Result<Json<RuntimeStatus>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    let task=tokio::spawn(async move{s.runtime.lock().await.sudoku.action(&s.db,action).await});
+    Ok(Json(task.await.map_err(|_|ApiError::internal())?.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
+}
+async fn sudoku_stats(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<SudokuStats>,ApiError>{
+    identity(&s,&headers).await?;
+    let mut stats=s.runtime.lock().await.sudoku.stats().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?;
+    let records=data::runtime_snapshot(&s.db).await?;
+    for user in &mut stats.users{
+        user.display_name=records.iter().flat_map(|(_,clients)|clients).find(|client|client.id==user.name).map(|client|client.config.name.clone());
+    }
+    Ok(Json(stats))
+}
+async fn sudoku_keys(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<SudokuKeys>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    let runtime=s.runtime.lock().await;
+    let bin=runtime.sudoku.binary().map_err(|e|ApiError(StatusCode::CONFLICT,e))?;
+    Ok(Json(sudoku::generate_keys(&bin).await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
+}
+async fn sudoku_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,client)):Path<(String,String)>,Json(request):Json<SudokuProfileRequest>)->Result<Json<SudokuProfile>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    let runtime=s.runtime.lock().await;
+    let bin=runtime.sudoku.binary().map_err(|e|ApiError(StatusCode::CONFLICT,e))?;
+    let record=data::get_connection(&s.db,&id).await?;
+    let client=data::get_client(&s.db,&id,&client).await?;
+    let config=sudoku::render_client(&record,&client,&request,crate::now()).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?;
+    Ok(Json(sudoku::export_profile(&bin,config).await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
 }

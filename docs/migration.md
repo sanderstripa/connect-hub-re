@@ -12,7 +12,7 @@ Functional baseline: Connect Hub 1.3.1. This document distinguishes implemented 
 | Xray — SOCKS, VLESS, HTTP | Local adapter and authenticated process-control API; typed transport settings | Public listener policy, full TLS/REALITY interoperability, atomic apply/rollback, stats and quota/expiry enforcement |
 | VMess, Trojan, Shadowsocks | Initial local adapter (single-account AEAD for Shadowsocks) | Full credentials, SS2022, traffic, stats and quota/expiry interoperability |
 | WireGuard and other Xray protocols | Pending adapter | Configuration validation, real traffic, reload and rollback |
-| Sudoku | Pending adapter | Key compatibility, device whitelist, native transport and profile export |
+| Sudoku | Initial independent adapter: new key sets, exact whitelist, transport settings, controller stats, client profile export and explicit process control | Additional client key generation, per-address binding, multiple listeners, reverse proxy, usage persistence, quotas/expiry, full transport and external client interoperability |
 | MTProto, TUIC, AmneziaWG, additional integrations | Pending adapter | Independent engine and protocol-specific acceptance tests |
 | Subscriptions, QR, API integration | Pending | Exact observable behavior and credential preservation |
 | Nodes, tunnels, routing, DNS, geodata | Pending | Real routing, health, statistics and multi-node behavior |

@@ -39,6 +39,12 @@ enum Command {
         /// Trusted local Xray executable; omit to disable process control.
         #[arg(long, env = "CONNECT_HUB_XRAY_BINARY")]
         xray_binary: Option<PathBuf>,
+        /// Trusted Sudoku core path; no data listener starts automatically.
+        #[arg(long, env="CONNECT_HUB_SUDOKU_BINARY")]
+        sudoku_binary: Option<PathBuf>,
+        /// Acknowledge the upstream wildcard listener; use an isolated network.
+        #[arg(long, requires="sudoku_binary")]
+        allow_sudoku_wildcard: bool,
     },
     /// Validate enabled loopback SOCKS/VLESS records using an explicitly provided Xray core.
     CheckXray {
@@ -113,6 +119,8 @@ async fn main() -> anyhow::Result<()> {
             ui_dir,
             api_only,
             xray_binary,
+            sudoku_binary,
+            allow_sudoku_wildcard,
         } => {
             anyhow::ensure!(
                 bind.ip().is_loopback(),
@@ -130,7 +138,7 @@ async fn main() -> anyhow::Result<()> {
                 admin_count > 0,
                 "create an administrator before starting: connect-hub create-admin --username admin"
             );
-            let state = http::AppState::with_xray(db, origin, xray_binary).await?;
+            let state = http::AppState::with_engines(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard).await?;
             let app = http::router(state, if api_only { None } else { Some(ui_dir) });
             let listener = tokio::net::TcpListener::bind(bind).await?;
             tracing::info!(address=%listener.local_addr()?,"Connect Hub Rust Edition listening");

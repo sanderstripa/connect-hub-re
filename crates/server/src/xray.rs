@@ -76,7 +76,10 @@ struct PasswordCredential { password: String }
 pub fn render_local(records: &[(Connection, Vec<Client>)], now: i64) -> Result<Value, EngineError> {
     let mut bindings = HashSet::new();
     let mut inbounds = Vec::new();
-    for (connection, clients) in records.iter().filter(|(record, _)| record.config.enabled) {
+    for (connection, clients) in records.iter().filter(|(record, _)| record.config.enabled && record.config.protocol != Protocol::Sudoku) {
+        if records.iter().any(|(record,_)|record.config.enabled && record.config.protocol==Protocol::Sudoku && record.config.port==connection.config.port){
+            return Err(EngineError::DuplicateBind(connection.id.clone()));
+        }
         let key = connection.id.clone();
         let config = &connection.config;
         if !config.listen.is_loopback() {
