@@ -50,12 +50,17 @@ chmod 0711 "$stage"
 printf '\nCONNECT HUB RE\nПодготавливаю панель. После сборки откроется меню установки.\n'
 
 deps=()
+[[ -s /etc/ssl/certs/ca-certificates.crt ]] || deps+=(ca-certificates)
 if ! command -v cc >/dev/null || [[ ! -r /usr/include/stdlib.h ]]; then deps+=(gcc libc6-dev); fi
 command -v openssl >/dev/null || deps+=(openssl)
 command -v ss >/dev/null || deps+=(iproute2)
 command -v git >/dev/null || deps+=(git)
 if ((${#deps[@]})); then
     (apt-get -q update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${deps[@]}") >>"$stage/build.log" 2>&1
+fi
+if [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
+    update-ca-certificates >>"$stage/build.log" 2>&1
+    [[ -s /etc/ssl/certs/ca-certificates.crt ]] || die 'не удалось подготовить системные сертификаты Debian'
 fi
 fetch() {
     printf "Проверяю %s\n" "${1##*/}" >>"$stage/build.log"
