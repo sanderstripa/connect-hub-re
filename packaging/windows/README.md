@@ -7,7 +7,10 @@ bootstrap against a pinned revision and digest, requires SSH host key
 verification and does not prompt for, capture or save the SSH password.
 The account must be able to run the installer as root directly or with sudo.
 
-This is not a distributable release. The Windows workflow compiles and tests the
-launcher; it does not yet verify a clean remote Debian installation from an
-interactive Windows host. Do not mark the Windows release gate passed based on
-this workflow alone.
+This is not a distributable release. The verification workflow compiles the
+native launcher and also attempts a full installation into a fresh Debian 13
+WSL2 guest. The latter job requires working nested virtualization on the Windows
+runner. It uses a fresh SSH identity, trusts only a host key read directly from
+the guest and verifies the resulting HTTPS login with the guest's fixture
+certificate. It does not publish an executable or test a production network or
+public certificate. A compiler-only pass is not the Windows release gate.

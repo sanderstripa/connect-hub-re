@@ -1,0 +1,189 @@
+"""Install from the native Windows launcher into an ephemeral Debian WSL2 guest."""
+import http.cookiejar
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+from winpty import PtyProcess
+from winpty.enums import Backend
+
+SSH_PORT = 2222
+ORIGIN = "https://127.0.0.1:18443"
+VT = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def wsl(distro, *cmd, input=None, timeout=30):
+    proc = subprocess.run(
+        ["wsl.exe", "--distribution", distro, "--user", "root", "--exec", *cmd],
+        input=input, capture_output=True, timeout=timeout,
+    )
+    if proc.returncode:
+        # Never echo the native command output, which can include fixture data.
+        raise RuntimeError(f"Debian guest command {cmd[0]} failed: {proc.returncode}")
+    return proc.stdout
+
+
+def prepare_ssh(distro, ssh_dir):
+    ssh_dir.mkdir(exist_ok=True)
+    identity = ssh_dir / "id_ed25519"
+    known_hosts = ssh_dir / "known_hosts"
+    if any(p.exists() for p in (identity, identity.with_suffix(".pub"), known_hosts)):
+        raise RuntimeError("The disposable Windows runner already has SSH state.")
+    keygen = Path(os.environ["SystemRoot"]) / "System32/OpenSSH/ssh-keygen.exe"
+    subprocess.run(
+        [str(keygen), "-q", "-t", "ed25519", "-N", "", "-f", str(identity)],
+        check=True, timeout=20,
+    )
+    if wsl(distro, "cat", "/proc/1/comm").strip() != b"systemd":
+        raise RuntimeError("WSL2 Debian did not boot with systemd as PID 1.")
+    wsl(distro, "install", "-d", "-m", "0700", "/root/.ssh")
+    wsl(
+        distro, "sh", "-ec", "umask 077; cat > /root/.ssh/authorized_keys",
+        input=identity.with_suffix(".pub").read_bytes(),
+    )
+    wsl(distro, "install", "-d", "-m", "0755", "/run/sshd")
+    wsl(distro, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/run/sshd/chre-host")
+    host_pub = wsl(distro, "cat", "/run/sshd/chre-host.pub").split()
+    if len(host_pub) < 2 or host_pub[0] != b"ssh-ed25519":
+        raise RuntimeError("Could not read the known guest host key from WSL.")
+    known_hosts.write_bytes(b"[127.0.0.1]:2222 " + b" ".join(host_pub[:2]) + b"\n")
+    wsl(
+        distro, "systemd-run", "--unit=chre-ci-ssh", "/usr/sbin/sshd", "-D",
+        "-e", "-f", "/dev/null", "-p", str(SSH_PORT), "-h", "/run/sshd/chre-host",
+        "-o", "ListenAddress=127.0.0.1", "-o", "UsePAM=yes",
+        "-o", "PermitRootLogin=prohibit-password", "-o", "PasswordAuthentication=no",
+        "-o", "KbdInteractiveAuthentication=no", "-o", "AllowTcpForwarding=no",
+    )
+    # Prove reachability and acceptance of the separately acquired host key.
+    ssh = keygen.with_name("ssh.exe")
+    for _ in range(15):
+        try:
+            result = subprocess.run(
+                [str(ssh), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                 "-o", "ConnectTimeout=2", "-p", str(SSH_PORT), "root@127.0.0.1", "true"],
+                capture_output=True, timeout=4,
+            )
+            if result.returncode == 0:
+                return
+        except subprocess.TimeoutExpired:
+            pass
+        time.sleep(1)
+    raise RuntimeError("Native OpenSSH could not verify and reach the WSL2 guest.")
+
+
+def through_launcher(installer):
+    chunks = queue.Queue()
+    proc = PtyProcess.spawn([str(installer)], dimensions=(64, 250), backend=Backend.ConPTY)
+
+    def reader():
+        try:
+            while proc.isalive():
+                text = proc.read(8192)
+                if text:
+                    chunks.put(text)
+        except (EOFError, OSError):
+            pass
+        finally:
+            chunks.put(None)
+
+    threading.Thread(target=reader, daemon=True).start()
+    buf = ""
+
+    def expect(prompt, seconds):
+        nonlocal buf
+        deadline = time.monotonic() + seconds
+        while prompt not in VT.sub("", buf):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError(f"Timed out while waiting for {prompt!r}.")
+            try:
+                chunk = chunks.get(timeout=remaining)
+            except queue.Empty:
+                raise RuntimeError(f"Timed out while waiting for {prompt!r}.") from None
+            if chunk is None:
+                raise RuntimeError(f"The launcher closed before {prompt!r}.")
+            buf += chunk
+            if len(buf) > 1024 * 1024:
+                raise RuntimeError("Unexpectedly large interactive transcript.")
+
+    try:
+        for prompt, answer, seconds in [
+            ("IP-адрес или домен сервера", "127.0.0.1", 15),
+            ("Порт SSH", str(SSH_PORT), 15),
+            ("Пользователь SSH", "root", 15),
+            ("Начать установку?", "д", 15),
+            ("Включить BBR", "n", 1200),
+            ("Подкачка в ГиБ", "0", 25),
+            ("Установить Fail2ban", "n", 25),
+            ("Публичный IPv4 или домен", "127.0.0.1", 25),
+            ("Порт HTTPS панели", "18443", 25),
+        ]:
+            expect(prompt, seconds)
+            proc.write(answer + "\r")
+        expect("Нажми Enter, чтобы закрыть окно.", 180)
+        transcript = VT.sub("", buf)
+        username = re.search(r"Логин:\s*(hub-re-[0-9a-f]{8})", transcript)
+        password = re.search(r"Пароль:\s*([0-9a-f]{48})", transcript)
+        if ORIGIN not in transcript or username is None or password is None:
+            raise RuntimeError("The native launcher did not return the expected access details.")
+        proc.write("\r")
+        deadline = time.monotonic() + 10
+        while proc.isalive() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if proc.isalive() or proc.exitstatus != 0:
+            raise RuntimeError("The native launcher did not exit successfully.")
+        return username[1], password[1]
+    finally:
+        if proc.isalive():
+            proc.terminate(force=True)
+
+
+def verify_https(distro, username, password):
+    pem = wsl(distro, "cat", "/var/lib/connect-hub-re/tls/cert.pem").decode("ascii")
+    trust = ssl.create_default_context(cadata=pem)
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=trust),
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+    )
+    with opener.open(ORIGIN + "/api/v1/health", timeout=10) as res:
+        if json.load(res)["product"] != "Connect Hub Rust Edition":
+            raise RuntimeError("Did not reach the installed panel.")
+    login = urllib.request.Request(
+        ORIGIN + "/api/v1/auth/login",
+        json.dumps({"username": username, "password": password}).encode(),
+        {"Content-Type": "application/json", "Origin": ORIGIN},
+    )
+    with opener.open(login, timeout=10) as res:
+        if json.load(res)["username"] != username or "Secure" not in res.headers.get("Set-Cookie", ""):
+            raise RuntimeError("The panel did not authenticate with a secure session.")
+    with opener.open(ORIGIN + "/api/v1/auth/session", timeout=10) as res:
+        if json.load(res)["username"] != username:
+            raise RuntimeError("The authenticated panel session did not persist.")
+
+
+if __name__ == "__main__":
+    if os.getenv("GITHUB_ACTIONS") != "true" or sys.platform != "win32" or len(sys.argv) != 3:
+        raise SystemExit("This fixture must run on a disposable Windows Actions runner.")
+    distro, installer = sys.argv[1:]
+    if not re.fullmatch(r"ConnectHubDebianCI-[0-9]+-[0-9]+", distro):
+        raise SystemExit("Only a dedicated CI guest is allowed.")
+    ssh_dir = Path(os.environ["USERPROFILE"]) / ".ssh"
+    fixture_files = [ssh_dir / n for n in ("id_ed25519", "id_ed25519.pub", "known_hosts")]
+    if any(p.exists() for p in fixture_files):
+        raise SystemExit("The disposable Windows runner already has SSH state.")
+    try:
+        prepare_ssh(distro, ssh_dir)
+        print("Native OpenSSH verified the isolated Debian host key.")
+        verify_https(distro, *through_launcher(Path(installer).resolve(strict=True)))
+        print("Native Windows launcher installed Connect Hub RE; HTTPS and login verified.")
+    finally:
+        for f in fixture_files:
+            f.unlink(missing_ok=True)

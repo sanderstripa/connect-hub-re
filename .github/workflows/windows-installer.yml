@@ -44,3 +44,78 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $installer --version
           exit $LASTEXITCODE
+  debian-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Prepare disposable Debian 13 systemd guest
+        shell: bash
+        run: |
+          docker build --pull -t chre-wsl-fixture - <<'DOCKER'
+          FROM debian:13-slim
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              ca-certificates curl iproute2 openssl openssh-server systemd-sysv \
+              && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* /var/lib/dbus/machine-id \
+              && truncate -s 0 /etc/machine-id \
+              && printf '%s\n' '[boot]' 'systemd=true' '[interop]' 'enabled=false' 'appendWindowsPath=false' \
+                          '[automount]' 'enabled=false' > /etc/wsl.conf
+          DOCKER
+          container=$(docker create chre-wsl-fixture)
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker export "$container" | gzip -1 > "$RUNNER_TEMP/debian-fixture.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chre-disposable-debian-rootfs
+          path: ${{ runner.temp }}/debian-fixture.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  windows-to-debian:
+    needs: [verify, debian-fixture]
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      CHRE_GUEST: ConnectHubDebianCI-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: chre-disposable-debian-rootfs
+          path: ${{ runner.temp }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Import and boot the Debian WSL2 fixture
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP $env:CHRE_GUEST
+          $tar = Join-Path $env:RUNNER_TEMP 'debian-fixture.tar.gz'
+          wsl.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'WSL2 is unavailable on the Windows runner.' }
+          wsl.exe --import $env:CHRE_GUEST $dest $tar --version 2
+          if ($LASTEXITCODE -ne 0) { throw 'Could not import the disposable Debian WSL2 guest.' }
+          wsl.exe --distribution $env:CHRE_GUEST --user root --exec cat /proc/1/comm
+          if ($LASTEXITCODE -ne 0) { throw 'Could not start the disposable Debian WSL2 guest.' }
+      - name: Exercise the native installer over an authenticated SSH connection
+        shell: pwsh
+        run: |
+          $env:RUSTUP_TOOLCHAIN = '1.100.1'
+          $installer = Join-Path $env:RUNNER_TEMP 'Connect-Hub-RE-Installer.exe'
+          rustc --edition=2024 -D warnings -O packaging/windows/installer.rs -o $installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --only-binary=:all: --require-hashes -r packaging/windows/test-requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/windows/wsl-smoke.py $env:CHRE_GUEST $installer
+          exit $LASTEXITCODE
+      - name: Remove the disposable guest
+        if: always()
+        shell: pwsh
+        run: |
+          wsl.exe --unregister $env:CHRE_GUEST
+          if ($LASTEXITCODE -ne 0) { Write-Host 'No registered fixture could be removed; the hosted runner is disposable.' }
+          exit 0
