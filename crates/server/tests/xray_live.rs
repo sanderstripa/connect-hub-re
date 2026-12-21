@@ -20,6 +20,10 @@ fn configuration(port: u16, protocol: Protocol, credentials: Value) -> Value {
     configuration_with(port, protocol, credentials, json!({}))
 }
 fn configuration_with(port:u16,protocol:Protocol,credentials:Value,settings:Value)->Value {
+    let (c,k)=records_with(port,protocol,credentials,settings);
+    xray::render_local(&[(c,vec![k])],0).unwrap()
+}
+fn records_with(port:u16,protocol:Protocol,credentials:Value,settings:Value)->(Connection,Client){
     let c = Connection {
         id: "local".into(),
         config: ConnectionDraft {
@@ -46,7 +50,7 @@ fn configuration_with(port:u16,protocol:Protocol,credentials:Value,settings:Valu
         created_at: 0,
         updated_at: 0,
     };
-    xray::render_local(&[(c, vec![k])], 0).unwrap()
+    (c,k)
 }
 async fn connect(port: u16) -> TcpStream {
     for _ in 0..60 {
@@ -250,10 +254,12 @@ async fn real_xhttp_and_websocket_traffic() {
         ] {
             let server_port=free_port();let mut client_port=free_port();while client_port==server_port{client_port=free_port();}
             let (target,task)=target().await;
-            let mut config=configuration_with(server_port,Protocol::Vless,json!({"id":id}),json!({"transport":options}));
+            let (record,account)=records_with(server_port,Protocol::Vless,json!({"id":id}),json!({"transport":options}));
+            let mut config=xray::render_local(&[(record.clone(),vec![account.clone()])],0).unwrap();
             config["outbounds"][0]["settings"]=json!({"finalRules":[{"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":target.port()}]});
             let mut server=start_fixture(&bin,&config).await;
-            let client_config=json!({"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":client_port,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[{"protocol":"vless","settings":{"address":"127.0.0.1","port":server_port,"id":id,"encryption":"none"},"streamSettings":client_stream}]});
+            let client_config=xray::client_profile(&record,&[account.clone()],&account,"127.0.0.1",client_port,None,0).unwrap();
+            assert_eq!(client_config["outbounds"][0]["streamSettings"]["network"],client_stream["network"]);
             let mut client=start_fixture(&bin,&client_config).await;
             relay(client_port,target,false).await;
             task.await.unwrap();
@@ -279,12 +285,14 @@ async fn real_tls_and_reality_traffic_with_local_certificate() {
     let private=std::fs::read_to_string(&key).unwrap();
     let id=json!({"id":"93640058-3f65-43d9-820f-668c361d3055"});
     let port=free_port();
-    let mut tls=configuration_with(port,Protocol::Vless,id.clone(),json!({"security":{"type":"tls","certificate":cert.lines().collect::<Vec<_>>(),"key":private.lines().collect::<Vec<_>>(),"alpn":["h2"]}}));
+    let (record,account)=records_with(port,Protocol::Vless,id.clone(),json!({"security":{"type":"tls","certificate":cert.lines().collect::<Vec<_>>(),"key":private.lines().collect::<Vec<_>>(),"alpn":["h2"]}}));
+    let mut tls=xray::render_local(&[(record.clone(),vec![account.clone()])],0).unwrap();
     let (echo,task)=target().await;
     tls["outbounds"][0]["settings"]=json!({"finalRules":[{"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":echo.port()}]});
     let mut process=start_fixture(&binary,&tls).await;
     let client_port=free_port();
-    let client_config=json!({"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":client_port,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[{"protocol":"vless","settings":{"address":"127.0.0.1","port":port,"id":"93640058-3f65-43d9-820f-668c361d3055","encryption":"none"},"streamSettings":{"network":"raw","security":"tls","tlsSettings":{"serverName":"localhost","alpn":["h2"],"certificates":[{"usage":"verify","certificate":cert.lines().collect::<Vec<_>>()}]}}}]});
+    let client_config=xray::client_profile(&record,&[account.clone()],&account,"127.0.0.1",client_port,Some("localhost"),0).unwrap();
+    assert!(!client_config.to_string().contains("PRIVATE KEY"),"client profile includes server secret");
     let mut client=start_fixture(&binary,&client_config).await;
     timeout(Duration::from_secs(12),relay(client_port,echo,false)).await.unwrap();
     task.await.unwrap();
@@ -301,12 +309,15 @@ async fn real_tls_and_reality_traffic_with_local_certificate() {
         .kill_on_drop(true).spawn().unwrap();
     drop(connect(target_port).await);
     let server_port=free_port();
-    let mut reality=configuration_with(server_port,Protocol::Vless,id,json!({"security":{"type":"reality","target":format!("127.0.0.1:{target_port}"),"server_names":["localhost"],"private_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA","short_ids":["0123456789abcdef"]}}));
+    let (record,account)=records_with(server_port,Protocol::Vless,id,json!({"security":{"type":"reality","target":format!("127.0.0.1:{target_port}"),"server_names":["localhost"],"private_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA","short_ids":["0123456789abcdef"]}}));
+    let mut reality=xray::render_local(&[(record.clone(),vec![account.clone()])],0).unwrap();
     let (echo,task)=target().await;
     reality["outbounds"][0]["settings"]=json!({"finalRules":[{"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":echo.port()}]});
     let mut process=start_fixture(&binary,&reality).await;
     let client_port=free_port();
-    let client_config=json!({"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":client_port,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[{"protocol":"vless","settings":{"address":"127.0.0.1","port":server_port,"id":"93640058-3f65-43d9-820f-668c361d3055","encryption":"none"},"streamSettings":{"network":"raw","security":"reality","realitySettings":{"serverName":"localhost","fingerprint":"chrome","password":"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw","shortId":"0123456789abcdef"}}}]});
+    let client_config=xray::client_profile(&record,&[account.clone()],&account,"127.0.0.1",client_port,None,0).unwrap();
+    assert_eq!(client_config["outbounds"][0]["streamSettings"]["realitySettings"]["password"],"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw");
+    assert!(!client_config.to_string().contains("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"));
     let mut client=start_fixture(&binary,&client_config).await;
     timeout(Duration::from_secs(12),relay(client_port,echo,false)).await.unwrap();
     task.await.unwrap();
@@ -375,6 +386,34 @@ async fn real_vmess_trojan_shadowsocks_traffic() {
             let mut client=start_fixture(&bin,&client_config).await;
             relay(client_port,target,false).await;
             task.await.unwrap();
+            client.stop().await.unwrap();server.stop().await.unwrap();
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore="requires a verified external Xray core"]
+async fn real_native_xray_client_profiles(){
+    timeout(Duration::from_secs(60),async{
+        let bin=binary();
+        for (protocol,credential) in [
+            (Protocol::Vless,json!({"id":"93640058-3f65-43d9-820f-668c361d3055"})),
+            (Protocol::Vmess,json!({"id":"93640058-3f65-43d9-820f-668c361d3055"})),
+            (Protocol::Trojan,json!({"password":"synthetic-long-password"})),
+            (Protocol::Shadowsocks,json!({"password":"synthetic-long-password"})),
+            (Protocol::Socks,json!({"username":"alice","password":"secret"})),
+            (Protocol::Http,json!({"username":"alice","password":"secret"})),
+        ]{
+            let server_port=free_port();let mut client_port=free_port();while client_port==server_port{client_port=free_port();}
+            let (r,c)=records_with(server_port,protocol,credential,json!({}));
+            assert!(xray::client_profile(&r,&[c.clone()],&c,"example.test",client_port,None,0).is_err(),"unencrypted non-loopback profile accepted");
+            let mut config=xray::render_local(&[(r.clone(),vec![c.clone()])],0).unwrap();
+            let client_config=xray::client_profile(&r,&[c.clone()],&c,"127.0.0.1",client_port,None,0).unwrap();
+            let (echo,task)=target().await;
+            config["outbounds"][0]["settings"]=json!({"finalRules":[{"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":echo.port()}]});
+            let mut server=start_fixture(&bin,&config).await;
+            let mut client=start_fixture(&bin,&client_config).await;
+            relay(client_port,echo,false).await;task.await.unwrap();
             client.stop().await.unwrap();server.stop().await.unwrap();
         }
     }).await.unwrap();

@@ -384,6 +384,15 @@ async fn private_subscription_export_is_exact_ordered_and_fail_closed(){
         let r=call(&app,"POST",path,Some(&cookie),Some(ORIGIN),Some(bad)).await;
         assert_eq!(r.status(),StatusCode::BAD_REQUEST);
     }
+    let xr=data::create_connection(&db,create(Protocol::Vless,"VLESS",20006,json!({}))).await.unwrap();
+    let x=data::create_client(&db,&xr.id,client(json!({"id":"93640058-3f65-43d9-820f-668c361d3055"}))).await.unwrap();
+    let other=data::create_client(&db,&xr.id,client(json!({"id":"cb16f515-8245-45eb-857f-122c5f06b4bd"}))).await.unwrap();
+    let xentry=json!({"connection_id":xr.id,"client_id":x.id,"server_host":"127.0.0.1","local_port":1080});
+    let native:Value=body(call(&app,"POST",path,Some(&cookie),Some(ORIGIN),Some(json!({"format":"profiles","entries":[xentry]}))).await).await;
+    assert_eq!(native["profiles"][0]["config"]["outbounds"][0]["settings"]["id"],x.config.credentials["id"]);
+    assert!(!native.to_string().contains(other.config.credentials["id"].as_str().unwrap()),"unselected client credential leaked");
+    assert_eq!(call(&app,"POST",path,Some(&cookie),Some(ORIGIN),Some(json!({"format":"links","entries":[xentry]}))).await.status(),StatusCode::BAD_REQUEST);
+    assert_eq!(call(&app,"POST",path,Some(&cookie),Some(ORIGIN),Some(json!({"format":"profiles","entries":[entry(&xr,&x)]}))).await.status(),StatusCode::BAD_REQUEST);
     let missing=json!({"format":"links","entries":[entry(&hy,&h),entry(&mt,&h)]});
     let response=call(&app,"POST",path,Some(&cookie),Some(ORIGIN),Some(missing)).await;
     assert_eq!(response.status(),StatusCode::NOT_FOUND);

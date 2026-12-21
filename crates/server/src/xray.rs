@@ -201,6 +201,88 @@ pub fn render_local(records: &[(Connection, Vec<Client>)], now: i64) -> Result<V
     )
 }
 
+/// Native client profile for the pinned local Xray runtime. Reuse the
+/// complete candidate validation, then construct the outbound from the one
+/// explicitly selected account. Never export server private keys or fall back
+/// from TLS/REALITY to an insecure transport.
+pub fn client_profile(record:&Connection,clients:&[Client],client:&Client,server_host:&str,local_port:u16,tls_server_name:Option<&str>,now:i64)->Result<Value,EngineError>{
+    use base64::{Engine as _,engine::general_purpose::URL_SAFE_NO_PAD};
+    use curve25519_dalek::montgomery::MontgomeryPoint;
+    use zeroize::Zeroizing;
+    let bad=||EngineError::UnsupportedSettings(record.id.clone());
+    let credential_error=||EngineError::Credentials(record.id.clone());
+    let domain=|s:&str|!s.is_empty()&&s.len()<=253&&s.split('.').all(|l|!l.is_empty()&&l.len()<=63&&!l.starts_with('-')&&!l.ends_with('-')&&l.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'));
+    let ip=server_host.parse::<std::net::IpAddr>().ok();
+    if local_port==0||ip.is_some_and(|p|p.is_unspecified()||p.is_multicast())||(ip.is_none()&&!domain(server_host)){
+        return Err(bad());
+    }
+    if !client.config.enabled||client.config.expires_at.is_some_and(|t|t<=now)||client.connection_id!=record.id||!clients.iter().any(|c|c==client){return Err(credential_error());}
+    render_local(&[(record.clone(),clients.to_vec())],now)?;
+    let options:Settings=serde_json::from_value(record.config.settings.clone()).map_err(|_|bad())?;
+    if matches!(&options.security,Security::None)&&!ip.is_some_and(|p|p.is_loopback()){return Err(bad());}
+    let mut outbound_settings=json!({"address":server_host,"port":record.config.port});
+    match record.config.protocol{
+        Protocol::Vless|Protocol::Vmess=>{
+            let p:VlessCredential=serde_json::from_value(client.config.credentials.clone()).map_err(|_|credential_error())?;
+            outbound_settings["id"]=json!(Uuid::parse_str(&p.id).map_err(|_|credential_error())?.to_string());
+            if record.config.protocol==Protocol::Vless{
+                outbound_settings["encryption"]=json!("none");
+                if !p.flow.is_empty(){outbound_settings["flow"]=json!(p.flow);}
+            }else{outbound_settings["security"]=json!("auto");}
+        }
+        Protocol::Trojan|Protocol::Shadowsocks=>{
+            let p:PasswordCredential=serde_json::from_value(client.config.credentials.clone()).map_err(|_|credential_error())?;
+            outbound_settings["password"]=json!(p.password);
+            if record.config.protocol==Protocol::Shadowsocks{outbound_settings["method"]=json!(options.method.as_deref().unwrap_or("aes-256-gcm"));}
+        }
+        Protocol::Socks|Protocol::Http=>{
+            let p:SocksCredential=serde_json::from_value(client.config.credentials.clone()).map_err(|_|credential_error())?;
+            outbound_settings["user"]=json!(p.username);outbound_settings["pass"]=json!(p.password);
+        }
+        _=>return Err(bad()),
+    }
+    let mut outbound=json!({"protocol":record.config.protocol.name(),"settings":outbound_settings});
+    if matches!(record.config.protocol,Protocol::Vless|Protocol::Vmess|Protocol::Trojan){
+        let mut stream=options.render_stream().ok_or_else(||bad())?;
+        match options.security{
+            Security::None=>{if tls_server_name.is_some(){return Err(bad());}}
+            Security::Tls{certificate,alpn,..}=>{
+                let name=tls_server_name.unwrap_or(server_host);
+                if !domain(name)&&name.parse::<std::net::IpAddr>().is_err(){return Err(bad());}
+                // Only complete certificate PEM blocks are permitted in a
+                // client trust record; never copy the server key or arbitrary
+                // mixed PEM content from the persisted server configuration.
+                let mut inside=false;let mut data=String::new();let mut count=0usize;
+                for line in &certificate{
+                    match line.as_str(){
+                        "-----BEGIN CERTIFICATE-----" if !inside=>{inside=true;data.clear();},
+                        "-----END CERTIFICATE-----" if inside=>{
+                            if base64::engine::general_purpose::STANDARD.decode(&data).map_or(true,|v|v.is_empty()){return Err(bad());}
+                            inside=false;count+=1;
+                        },
+                        text if inside&&!text.is_empty()&&text.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'+'|b'/'|b'='))=>data.push_str(text),
+                        _=>return Err(bad()),
+                    }
+                }
+                if inside||count==0{return Err(bad());}
+                stream["tlsSettings"]=json!({"serverName":name,"certificates":[{"usage":"verify","certificate":certificate}]});
+                if !alpn.is_empty(){stream["tlsSettings"]["alpn"]=json!(alpn);}
+            }
+            Security::Reality{server_names,private_key,short_ids,..}=>{
+                let name=tls_server_name.unwrap_or(&server_names[0]);
+                if !domain(name)||!server_names.iter().any(|s|s==name){return Err(bad());}
+                let raw=Zeroizing::new(URL_SAFE_NO_PAD.decode(private_key.as_bytes()).map_err(|_|bad())?);
+                let key=Zeroizing::new(<[u8;32]>::try_from(raw.as_slice()).map_err(|_|bad())?);
+                if *key==[0;32]{return Err(bad());}
+                let public=URL_SAFE_NO_PAD.encode(MontgomeryPoint::mul_base_clamped(*key).to_bytes());
+                stream["realitySettings"]=json!({"serverName":name,"fingerprint":"chrome","password":public,"shortId":short_ids[0]});
+            }
+        }
+        outbound["streamSettings"]=stream;
+    }else if tls_server_name.is_some(){return Err(bad());}
+    Ok(json!({"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":local_port,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[outbound]}))
+}
+
 pub async fn stored_records(
     db: &crate::data::Store,
 ) -> Result<Vec<(Connection, Vec<Client>)>, crate::data::StoreError> {

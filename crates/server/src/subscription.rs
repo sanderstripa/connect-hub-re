@@ -1,6 +1,6 @@
 //! Private, transactional-snapshot profile export. This does not publish an
 //! anonymous subscription URL or grant access to accounts not selected explicitly.
-use crate::{awg,hy2,mtproto,sudoku,tuic};
+use crate::{awg,hy2,mtproto,sudoku,tuic,xray};
 use base64::{Engine as _,engine::general_purpose::STANDARD};
 use connect_hub_domain::{Client,Connection,Protocol,AwgProfileRequest,Hy2ProfileRequest,MtprotoProfileRequest,SudokuProfileRequest,TuicProfileRequest};
 use serde::{Deserialize,Serialize};
@@ -21,6 +21,7 @@ pub struct Entry{
     pub server_host:String,
     /// Required for adapters that emit a local SOCKS endpoint.
     pub local_port:Option<u16>,
+    pub tls_server_name:Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,7 +98,14 @@ async fn one(record:&Connection,clients:&[Client],c:&Client,e:&Entry,now:i64,sud
     let server_host=e.server_host.clone();
     let local_port=||e.local_port.ok_or(Error::Invalid);
     let invalid=|_:String|Error::Invalid;
+    let is_xray=matches!(record.config.protocol,Protocol::Vless|Protocol::Vmess|Protocol::Trojan|Protocol::Shadowsocks|Protocol::Socks|Protocol::Http);
+    if !is_xray&&e.tls_server_name.is_some(){return Err(Error::Invalid);}
     let (link,config)=match record.config.protocol{
+        Protocol::Vless|Protocol::Vmess|Protocol::Trojan|Protocol::Shadowsocks|Protocol::Socks|Protocol::Http=>{
+            if format!=Format::Profiles{return Err(Error::Unsupported);}
+            let config=xray::client_profile(record,clients,c,&server_host,local_port()?,e.tls_server_name.as_deref(),now).map_err(|_|Error::Invalid)?;
+            (None,Some(config))
+        }
         Protocol::Mtproto=>{
             let p=mtproto::profile(record,c,&MtprotoProfileRequest{server_host},now).map_err(invalid)?;
             (Some(p.link),None)
