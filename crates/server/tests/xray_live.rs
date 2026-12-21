@@ -289,3 +289,68 @@ async fn real_core_accepts_tls_and_reality_candidates() {
     let mut process=start_fixture(&binary,&reality).await;
     process.stop().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires a verified external Xray core"]
+async fn real_http_authentication_and_connect_traffic() {
+    timeout(Duration::from_secs(15),async{
+        let bin=binary();
+        let port=free_port();
+        let mut config=configuration(port,Protocol::Http,json!({"username":"alice","password":"secret"}));
+        let (target,task)=target().await;
+        config["outbounds"][0]["settings"]=json!({"finalRules":[{"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":target.port()}]});
+        let mut engine=start_fixture(&bin,&config).await;
+        async fn response(stream:&mut TcpStream)->String {
+            let mut data=Vec::new();
+            while data.len()<8192 && !data.ends_with(b"\r\n\r\n") {
+                data.push(stream.read_u8().await.unwrap());
+            }
+            String::from_utf8_lossy(&data).into_owned()
+        }
+        let mut wrong=connect(port).await;
+        wrong.write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").as_bytes()).await.unwrap();
+        assert!(response(&mut wrong).await.contains(" 407 "));
+        drop(wrong);
+        let mut good=connect(port).await;
+        good.write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nProxy-Authorization: Basic YWxpY2U6c2VjcmV0\r\n\r\n").as_bytes()).await.unwrap();
+        assert!(response(&mut good).await.contains(" 200 "));
+        good.write_all(b"connect-hub-proof").await.unwrap();
+        let mut echo=[0;17];
+        good.read_exact(&mut echo).await.unwrap();
+        assert_eq!(&echo,b"connect-hub-proof");
+        task.await.unwrap();
+        engine.stop().await.unwrap();
+    }).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a verified external Xray core"]
+async fn real_vmess_trojan_shadowsocks_traffic() {
+    timeout(Duration::from_secs(40),async{
+        let bin=binary();
+        let id="93640058-3f65-43d9-820f-668c361d3055";
+        let password="synthetic-long-password";
+        for (protocol,credential,mut outbound) in [
+            (Protocol::Vmess,json!({"id":id}),json!({"id":id,"security":"auto"})),
+            (Protocol::Trojan,json!({"password":password}),json!({"password":password})),
+            (Protocol::Shadowsocks,json!({"password":password}),json!({"password":password,"method":"aes-256-gcm"})),
+        ] {
+            eprintln!("checking traffic {}",protocol.name());
+            let server_port=free_port();
+            let mut client_port=free_port();while client_port==server_port{client_port=free_port();}
+            let (target,task)=target().await;
+            let mut config=configuration(server_port,protocol,credential);
+            config["outbounds"][0]["settings"]=json!({"finalRules":[{"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":target.port()}]});
+            let mut server=start_fixture(&bin,&config).await;
+            outbound["address"]=json!("127.0.0.1");
+            outbound["port"]=json!(server_port);
+            let mut outbound_config=json!({"protocol":protocol.name(),"settings":outbound});
+            if protocol!=Protocol::Shadowsocks {outbound_config["streamSettings"]=json!({"network":"raw","security":"none"});}
+            let client_config=json!({"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":client_port,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[outbound_config]});
+            let mut client=start_fixture(&bin,&client_config).await;
+            relay(client_port,target,false).await;
+            task.await.unwrap();
+            client.stop().await.unwrap();server.stop().await.unwrap();
+        }
+    }).await.unwrap();
+}
