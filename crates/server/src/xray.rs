@@ -17,6 +17,7 @@ use tokio::{
 };
 use uuid::Uuid;
 mod transport;
+pub mod publication;
 use transport::{Settings, Security, Transport};
 
 #[derive(Debug, thiserror::Error)]

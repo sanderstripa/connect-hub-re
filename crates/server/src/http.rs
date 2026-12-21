@@ -45,6 +45,9 @@ impl Engines{
     fn running(&mut self)->bool{self.xray.running()||self.sudoku.running()||self.mtproto.running()||self.tuic.running()||self.awg.running()||self.hy2.running()||self.wg.running()||self.forward.running()}
 }
 impl AppState {
+    pub async fn enable_xray_publication(&self) -> anyhow::Result<()> {
+        self.runtime.lock().await.xray.enable_publication(&self.origin)
+    }
     pub async fn new(db: Store, origin: String) -> anyhow::Result<Arc<Self>> {
         Self::with_xray(db, origin, None).await
     }
@@ -200,6 +203,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/network/nodes/{id}", axum::routing::put(network_node_update).delete(network_node_delete))
         .route("/subscriptions/export",post(subscription_export))
         .route("/runtime/xray", get(runtime_status).post(runtime_action))
+        .route("/connections/{id}/clients/{client}/published-vless", post(published_vless_profile))
         .route("/runtime/wg",get(wg_status).post(wg_action))
         .route("/runtime/wg/peers",get(wg_peers))
         .route("/runtime/wg/credentials",post(wg_credentials))
@@ -527,6 +531,21 @@ async fn local_network(
         configured_resolvers,
         engines,
     }))
+}
+
+async fn published_vless_profile(
+    State(s): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((connection, client)): Path<(String, String)>,
+) -> Result<Json<crate::xray::publication::PublishedProfile>, ApiError> {
+    authorize_write(&s, &headers).await?;
+    let engines = s.runtime.lock().await;
+    let publication = engines.xray.publication()
+        .ok_or_else(|| ApiError(StatusCode::CONFLICT, "published VLESS is not enabled".into()))?;
+    let records = crate::xray::stored_records(&s.db).await?;
+    let profile = publication.profile(&records, &connection, &client, crate::now())
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(profile))
 }
 
 async fn runtime_status(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Json<RuntimeStatus>, ApiError> {

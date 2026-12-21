@@ -418,3 +418,52 @@ async fn real_native_xray_client_profiles(){
         }
     }).await.unwrap();
 }
+
+#[test]
+fn public_websocket_mode_restricts_the_listener_and_exports_only_the_selected_client() {
+    use connect_hub_server::xray::publication::{Publication, PUBLISHED_WS_PATH, PUBLISHED_WS_PORT};
+    let route = Publication::from_https_origin("https://panel.example:18443").unwrap();
+    let credential = "577d747e-740a-4f2a-bec6-25971eefafdd";
+    let (record, client) = records_with(PUBLISHED_WS_PORT, Protocol::Vless, json!({"id":credential}),
+        json!({"transport":{"network":"websocket","path":PUBLISHED_WS_PATH}}));
+    let mut second = client.clone();
+    second.id = "unselected".into();
+    second.config.credentials = json!({"id":"6df9f303-899e-4e59-9ec8-0e93946eaa19"});
+    let records = vec![(record.clone(), vec![client.clone(), second.clone()])];
+    let actual = route.render(&records, 0).unwrap();
+    assert_eq!(actual["inbounds"][0]["listen"], "127.0.0.1");
+    assert_eq!(actual["inbounds"][0]["port"], PUBLISHED_WS_PORT);
+    assert_eq!(actual["inbounds"][0]["streamSettings"]["wsSettings"]["path"], PUBLISHED_WS_PATH);
+    assert_eq!(actual["outbounds"][0]["settings"]["firewall"][0]["action"], "block");
+    let profile = route.profile(&records, &record.id, &client.id, 0).unwrap();
+    assert!(profile.uri.starts_with(&format!("vless://{credential}@panel.example:18443?")));
+    assert!(profile.uri.contains("security=tls"));
+    assert!(!profile.uri.contains("allowInsecure"));
+    assert!(!profile.uri.contains("6df9f303"));
+    assert!(route.profile(&records, "wrong", &client.id, 0).is_err());
+    let mut different = record.clone();
+    different.config.listen = "0.0.0.0".parse().unwrap();
+    assert!(route.render(&[(different, vec![client.clone()])], 0).is_err());
+    let mut different = record.clone();
+    different.config.settings = json!({"transport":{"network":"websocket","path":"/unexpected"}});
+    assert!(route.render(&[(different, vec![client.clone()])], 0).is_err());
+    assert!(route.render(&[(record.clone(), vec![client.clone()]), (record, vec![client])], 0).is_err());
+    assert!(Publication::from_https_origin("http://panel.example").is_err());
+    assert!(Publication::from_https_origin("https://user@panel.example").is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires a verified external Xray core"]
+async fn xray_accepts_the_exact_published_websocket_candidate() {
+    use connect_hub_server::xray::publication::{Publication, PUBLISHED_WS_PATH, PUBLISHED_WS_PORT};
+    let engine = PathBuf::from(std::env::var_os("CONNECT_HUB_XRAY_TEST_BINARY").expect("verified Xray test binary"));
+    let route = Publication::from_https_origin("https://panel.example:18443").unwrap();
+    let (record, client) = records_with(
+        PUBLISHED_WS_PORT,
+        Protocol::Vless,
+        json!({"id":"577d747e-740a-4f2a-bec6-25971eefafdd"}),
+        json!({"transport":{"network":"websocket","path":PUBLISHED_WS_PATH}}),
+    );
+    let candidate = route.render(&[(record, vec![client])], 0).unwrap();
+    xray::verify(&engine, &candidate).await.unwrap();
+}

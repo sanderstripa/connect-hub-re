@@ -51,6 +51,9 @@ enum Command {
         /// Trusted local Xray executable; omit to disable process control.
         #[arg(long, env = "CONNECT_HUB_XRAY_BINARY")]
         xray_binary: Option<PathBuf>,
+        /// One VLESS/WS listener behind an operator-managed trusted HTTPS edge.
+        #[arg(long, env = "CONNECT_HUB_XRAY_PUBLISHED_WS", requires = "xray_binary")]
+        xray_published_ws: bool,
         /// Trusted Sudoku core path; no data listener starts automatically.
         #[arg(long, env="CONNECT_HUB_SUDOKU_BINARY")]
         sudoku_binary: Option<PathBuf>,
@@ -216,6 +219,7 @@ async fn main() -> anyhow::Result<()> {
             ui_dir,
             api_only,
             xray_binary,
+            xray_published_ws,
             sudoku_binary,
             allow_sudoku_wildcard,
             telemt_binary,
@@ -260,6 +264,9 @@ async fn main() -> anyhow::Result<()> {
             };
             let forward=(!forward_local_target.is_empty()).then_some(connect_hub_server::forward::ForwardOptions{local_targets:forward_local_target});
             let state = http::AppState::with_networks(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard, telemt_binary,tuic,awg,hy2,wg,forward).await?;
+            if xray_published_ws {
+                state.enable_xray_publication().await?;
+            }
             let app = http::router(state, if api_only { None } else { Some(ui_dir) });
             let listener = tokio::net::TcpListener::bind(bind).await?;
             tracing::info!(address=%listener.local_addr()?,"Connect Hub Rust Edition listening");

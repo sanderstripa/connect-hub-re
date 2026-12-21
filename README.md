@@ -95,6 +95,10 @@ cargo run -p connect-hub-server -- inspect-data --source /path/to/backup.sqlite
 
 The inventory opens the source read-only and prints only table names, row counts and column metadata. It does not import, update, reformat or expose the stored key values. A transactional importer, field mapping and round-trip validation must be completed before moving any live data.
 
+## Release acceptance
+
+See [release acceptance](docs/release-acceptance.md) for what must be tested before calling this a replacement for the older panel.
+
 ## Status
 
 See [migration plan](docs/migration.md). CI checks the Rust domain and control plane, and builds the browser UI; a passing build is not network-protocol parity. No production release is created by CI.

@@ -472,3 +472,22 @@ async fn node_registry_persists_and_enforces_auth_origin_and_unique_endpoint() {
     assert_eq!(call(&app, "DELETE", &entry, Some(&cookie), Some(ORIGIN), None).await.status(), StatusCode::NO_CONTENT);
     assert_eq!(call(&app, "DELETE", &entry, Some(&cookie), Some(ORIGIN), None).await.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn published_profile_requires_an_authenticated_same_origin_session_and_opt_in() {
+    let (_directory, app, _db) = app().await;
+    let path = "/api/v1/connections/fixture/clients/example/published-vless";
+    assert_eq!(
+        call(&app, "POST", path, None, Some(ORIGIN), None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let cookie = login(&app).await;
+    assert_eq!(
+        call(&app, "POST", path, Some(&cookie), Some("http://other.invalid"), None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&app, "POST", path, Some(&cookie), Some(ORIGIN), None).await.status(),
+        StatusCode::CONFLICT
+    );
+}

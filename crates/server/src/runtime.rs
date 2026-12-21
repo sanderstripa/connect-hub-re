@@ -7,12 +7,21 @@ use crate::data::Store;
 pub struct Runtime {
     binary: Option<PathBuf>,
     engine: Option<RunningEngine>,
+    publication: Option<xray::publication::Publication>,
     status: RuntimeStatus,
 }
 impl Runtime {
     pub fn new(binary: Option<PathBuf>) -> Self {
         let phase=if binary.is_some(){RuntimePhase::Stopped}else{RuntimePhase::NotConfigured};
-        Self {binary,engine:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
+        Self {binary,engine:None,publication:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
+    }
+    pub fn enable_publication(&mut self, origin: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(self.binary.is_some() && self.engine.is_none(), "configure Xray before enabling publication");
+        self.publication = Some(xray::publication::Publication::from_https_origin(origin)?);
+        Ok(())
+    }
+    pub fn publication(&self) -> Option<&xray::publication::Publication> {
+        self.publication.as_ref()
     }
     fn clear(&mut self, phase: RuntimePhase, message: Option<String>) {
         self.status=RuntimeStatus{phase,active_connections:0,started_at:None,message};
@@ -38,7 +47,10 @@ impl Runtime {
         }
         if matches!(action,RuntimeAction::Start) && self.running() {return Err("engine is already running".into());}
         let records=xray::stored_records(db).await.map_err(|_|"could not read configuration")?;
-        let config=xray::render_local(&records,crate::now()).map_err(|err|err.to_string())?;
+        let config = match &self.publication {
+            Some(deployment) => deployment.render(&records, crate::now()),
+            None => xray::render_local(&records, crate::now()),
+        }.map_err(|err|err.to_string())?;
         // Never interrupt the old process merely because a candidate is invalid.
         xray::verify(&binary,&config).await.map_err(|err|err.to_string())?;
         if matches!(action,RuntimeAction::Validate) {
