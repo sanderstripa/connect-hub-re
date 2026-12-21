@@ -1,0 +1,300 @@
+//! Independent control-plane integration with the separately supplied Rust Telemt
+//! executable (3.5.17 contract). This local milestone does not expose a public proxy.
+use connect_hub_domain::{Client, Connection, MtprotoProfile, MtprotoProfileRequest, MtprotoUserStats, Protocol, RuntimeAction, RuntimePhase, RuntimeStatus};
+use rand_core::{OsRng, RngCore};
+use serde::Deserialize;
+use serde_json::Value;
+use sqlx::SqlitePool;
+use std::{collections::HashSet, fmt::Write as _, io::Write as _, net::{IpAddr, SocketAddr}, path::{Path, PathBuf}, process::Stdio, time::Duration};
+use tempfile::TempDir;
+use tokio::{net::{TcpListener, TcpStream}, process::{Child, Command}, time::{sleep, timeout}};
+use zeroize::Zeroizing;
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    fake_tls_domain: String,
+    #[serde(default)]
+    mask_target: Option<SocketAddr>,
+    #[serde(default)]
+    mask_proxy_protocol: u8,
+    #[serde(default)]
+    prefer_ipv6: bool,
+}
+impl Settings {
+    fn parse(record: &Connection) -> Result<Self> {
+        if record.config.protocol != Protocol::Mtproto { return Err("not an MTProto connection".into()); }
+        let s: Self=serde_json::from_value(record.config.settings.clone()).map_err(|_|"invalid or unsupported MTProto settings")?;
+        if !domain(&s.fake_tls_domain)
+            || s.mask_proxy_protocol>2
+            || s.mask_proxy_protocol!=0 && s.mask_target.is_none()
+            || s.mask_target.is_some_and(|a|!a.ip().is_loopback()||a.port()==0||a.port()==record.config.port)
+        {return Err("invalid or unsafe MTProto settings".into());}
+        Ok(s)
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Credentials {
+    secret: String,
+    #[serde(default)]
+    max_unique_ips: Option<u32>,
+    #[serde(default)]
+    max_tcp_conns: Option<u32>,
+}
+fn domain(s: &str)->bool {
+    s.len()<=253 && s.contains('.') && s.parse::<IpAddr>().is_err()
+        && s.split('.').all(|l| !l.is_empty() && l.len()<=63 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric()||b==b'-'))
+}
+fn key(secret:&str,domain:&str)->Result<String>{
+    // Imported FakeTLS links have ee + 16 secret bytes + the exact domain bytes.
+    // Reject a changed SNI rather than silently changing the existing client's key.
+    let bytes=Zeroizing::new(hex::decode(secret).map_err(|_|"invalid MTProto secret")?);
+    if bytes.len()==16 { return Ok(hex::encode(&*bytes)); }
+    if bytes.len()>17 && bytes[0]==0xee && bytes[17..]==*domain.as_bytes() {return Ok(hex::encode(&bytes[1..17]));}
+    Err("MTProto secret must be 16 bytes or a matching FakeTLS secret".into())
+}
+impl Credentials {
+    fn parse(c:&Client,s:&Settings)->Result<Self>{
+        let mut v:Self=serde_json::from_value(c.config.credentials.clone()).map_err(|_|"invalid or unsupported MTProto client credentials")?;
+        v.secret=key(&v.secret,&s.fake_tls_domain)?;
+        if v.max_unique_ips.is_some_and(|n|n>100_000)||v.max_tcp_conns.is_some_and(|n|n>100_000){return Err("MTProto client limit exceeds supported range".into());}
+        Ok(v)
+    }
+}
+pub fn generate_secret()->Result<String>{
+    let mut secret=Zeroizing::new([0u8;16]);
+    OsRng.try_fill_bytes(&mut *secret).map_err(|_|"OS randomness unavailable")?;
+    Ok(hex::encode(*secret))
+}
+fn eligible(client:&Client,now:i64)->bool {
+    client.config.enabled && client.config.expires_at.is_none_or(|v|v>now)
+}
+/// No silent acceptance of policies not yet enforced across process restarts.
+fn check_policy(c:&Client)->Result<()> {
+    if c.config.quota_bytes.is_some_and(|n|n>0) || c.config.expires_at.is_some() {
+        return Err("MTProto quota and scheduled expiry enforcement are not implemented yet".into());
+    }
+    Ok(())
+}
+pub fn profile(record:&Connection,client:&Client,request:&MtprotoProfileRequest,now:i64)->Result<MtprotoProfile>{
+    if !record.config.enabled || !eligible(client,now) || client.connection_id!=record.id{return Err("inactive MTProto client or connection".into());}
+    check_policy(client)?;
+    let s=Settings::parse(record)?;
+    let c=Credentials::parse(client,&s)?;
+    let host=&request.server_host;
+    // Domains are ASCII. For IPv6, percent encode colon in the URI query value.
+    let host=if let Ok(ip)=host.parse::<IpAddr>(){
+        if ip.is_unspecified()||ip.is_multicast(){return Err("invalid MTProto server host".into());}
+        ip.to_string().replace(':',"%3A")
+    }else if domain(host){host.clone()}else{return Err("invalid MTProto server host".into());};
+    Ok(MtprotoProfile{link:format!("tg://proxy?server={host}&port={}&secret=ee{}{}",record.config.port,c.secret,hex::encode(s.fake_tls_domain.as_bytes()))})
+}
+
+/// Render strict TOML using only validated ASCII strings and numeric values; do
+/// not accept arbitrary TOML snippets from clients or forward external URLs.
+fn render(record:&Connection,clients:&[Client],now:i64,api_port:u16,token:&str)->Result<Zeroizing<String>>{
+    if !record.config.listen.is_loopback() || record.config.port==0 || record.config.port==api_port {
+        return Err("MTProto requires an isolated loopback listener and distinct controller port".into());
+    }
+    let s=Settings::parse(record)?;
+    if clients.len()>4096{return Err("MTProto user limit exceeded".into());}
+    let mut users=Vec::new();
+    let mut seen=HashSet::new();
+    for client in clients.iter().filter(|c|eligible(c,now)) {
+        check_policy(client)?;
+        let c=Credentials::parse(client,&s)?;
+        if client.connection_id!=record.id || uuid::Uuid::parse_str(&client.id).is_err(){return Err("invalid MTProto client identity".into());}
+        if !seen.insert(c.secret.clone()){return Err("duplicate MTProto client secret".into());}
+        users.push((format!("u_{}",client.id.replace('-',"")),c));
+    }
+    if users.is_empty(){return Err("no enabled MTProto clients".into());}
+    let mut result=Zeroizing::new(format!(
+        "[general]\nconfig_strict = true\nuse_middle_proxy = false\nlog_level = \"silent\"\n[general.modes]\nclassic = false\nsecure = false\ntls = true\n[general.links]\nshow = []\n[network]\nipv4 = true\nipv6 = {}\nprefer = {}\nstun_use = false\nhttp_ip_detect_urls = []\n[server]\nport = {}\nlisten_tcp = true\n[[server.listeners]]\nip = \"{}\"\nport = {}\n[server.api]\nenabled = true\nlisten = \"127.0.0.1:{api_port}\"\nwhitelist = [\"127.0.0.1/32\"]\nread_only = true\nauth_header = \"Bearer {token}\"\nminimal_runtime_enabled = false\n[censorship]\ntls_domain = \"{}\"\ntls_emulation = false\nmask = {}\nunknown_sni_action = \"{}\"\n",
+        s.prefer_ipv6 || record.config.listen.is_ipv6(), if s.prefer_ipv6 {6}else{4},record.config.port,record.config.listen,record.config.port,s.fake_tls_domain,s.mask_target.is_some(),if s.mask_target.is_some(){"mask"}else{"drop"}));
+    if let Some(target)=s.mask_target {
+        write!(result,"mask_host = \"{}\"\nmask_port = {}\nmask_proxy_protocol = {}\n",target.ip(),target.port(),s.mask_proxy_protocol).map_err(|_|"could not write MTProto configuration")?;
+    }
+    result.push_str("[access.users]\n");
+    for (id,c) in &users {writeln!(result,"{id} = \"{}\"",c.secret).map_err(|_|"could not write MTProto user")?;}
+    result.push_str("[access.user_max_unique_ips]\n");
+    for (id,c) in &users {if let Some(n)=c.max_unique_ips{writeln!(result,"{id} = {n}").map_err(|_|"could not write MTProto limit")?;}}
+    result.push_str("[access.user_max_tcp_conns]\n");
+    for (id,c) in &users {if let Some(n)=c.max_tcp_conns{writeln!(result,"{id} = {n}").map_err(|_|"could not write MTProto limit")?;}}
+    Ok(result)
+}
+fn binary(path:&Path)->Result<PathBuf>{
+    let path=path.canonicalize().map_err(|_|"MTProto executable does not exist")?;
+    if !path.is_file(){return Err("MTProto executable is not a regular file".into());}
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; if path.metadata().map_err(|_|"cannot inspect MTProto executable")?.permissions().mode()&0o111==0{return Err("MTProto executable is not executable".into());}}
+    Ok(path)
+}
+async fn api(port:u16,token:&str,path:&str)->Result<Value>{
+    if !matches!(path,"/v1/health"|"/v1/users"){return Err("unsupported MTProto controller request".into());}
+    let response=crate::sudoku::read_local_controller(port,token,path).await.map_err(|_|"MTProto controller unavailable or invalid response")?;
+    if response["ok"]!=true{return Err("MTProto controller rejected the request".into());}
+    response.get("data").cloned().ok_or("missing MTProto controller data".into())
+}
+#[derive(Deserialize)]
+struct UserRow {
+    username:String,
+    current_connections:u64,
+    active_unique_ips:u64,
+    total_octets:u64,
+}
+fn parse_stats(data:Value)->Result<Vec<MtprotoUserStats>>{
+    let rows:Vec<UserRow>=serde_json::from_value(data).map_err(|_|"invalid MTProto user statistics")?;
+    rows.into_iter().map(|r|{
+        let id=r.username.strip_prefix("u_").and_then(|s|uuid::Uuid::parse_str(s).ok()).ok_or("unexpected MTProto username")?;
+        Ok(MtprotoUserStats{client_id:id.to_string(),display_name:None,current_connections:r.current_connections,active_unique_ips:r.active_unique_ips,total_octets:r.total_octets})
+    }).collect()
+}
+struct Running {
+    child:Child,
+    _dir:TempDir,
+    port:u16,
+    token:Zeroizing<String>,
+}
+impl Running {
+    async fn start(bin:&Path,record:&Connection,clients:&[Client])->Result<Self>{
+        let bind=SocketAddr::new(record.config.listen,record.config.port);
+        // Probe the desired bind, then release immediately before launching.
+        let data_listener=TcpListener::bind(bind).await.map_err(|_|"MTProto listen address unavailable")?;
+        let listener=TcpListener::bind("127.0.0.1:0").await.map_err(|_|"could not reserve MTProto controller")?;
+        let port=listener.local_addr().map_err(|_|"could not read MTProto controller address")?.port();
+        let token=Zeroizing::new(format!("{}{}",generate_secret()?,generate_secret()?));
+        let config=render(record,clients,crate::now(),port,&token)?;
+        let dir=tempfile::tempdir().map_err(|_|"could not allocate MTProto private directory")?;
+        let path=dir.path().join("telemt.toml");
+        let mut opts=std::fs::OpenOptions::new();opts.write(true).create_new(true);
+        #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;opts.mode(0o600);}
+        let mut file=opts.open(&path).map_err(|_|"could not create MTProto private configuration")?;
+        file.write_all(config.as_bytes()).map_err(|_|"could not write MTProto configuration")?;
+        file.sync_all().map_err(|_|"could not finish MTProto configuration")?;drop(file);drop(config);
+        drop(data_listener);drop(listener);
+        let child=Command::new(bin).arg("run").arg(&path).current_dir(dir.path())
+            .env_remove("RUST_LOG").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn()
+            .map_err(|_|"could not launch Telemt")?;
+        let mut active=Self{child,_dir:dir,port,token};
+        let startup=timeout(Duration::from_secs(60),async{
+            loop {
+                if active.child.try_wait().map_err(|_|"could not observe Telemt")?.is_some(){return Err("Telemt exited during startup".to_owned());}
+                if api(port,&active.token,"/v1/health").await.is_ok_and(|v|v["status"]=="ok"&&v["read_only"]==true)
+                    && timeout(Duration::from_secs(1),TcpStream::connect(bind)).await.is_ok_and(|v|v.is_ok()) {return Ok(());}
+                sleep(Duration::from_millis(200)).await;
+            }
+        }).await;
+        match startup {Ok(Ok(()))=>Ok(active),Ok(Err(e))=>Err(e),Err(_)=>Err("Telemt controller/listener readiness timed out".into())}
+    }
+    async fn stop(&mut self)->Result<()>{
+        if self.child.try_wait().map_err(|_|"could not observe Telemt")?.is_none(){self.child.kill().await.map_err(|_|"could not stop Telemt")?;}
+        Ok(())
+    }
+}
+pub struct MtprotoRuntime {
+    binary:Option<PathBuf>,
+    active:Option<Running>,
+    status:RuntimeStatus,
+}
+impl MtprotoRuntime {
+    pub fn new(binary:Option<PathBuf>)->Self{
+        let phase=if binary.is_some(){RuntimePhase::Stopped}else{RuntimePhase::NotConfigured};
+        Self{binary,active:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
+    }
+    fn clear(&mut self,phase:RuntimePhase,message:Option<String>){
+        self.status=RuntimeStatus{phase,active_connections:0,started_at:None,message};
+    }
+    pub fn status(&mut self)->RuntimeStatus{
+        if self.active.as_mut().is_some_and(|a|a.child.try_wait().map_or(true,|v|v.is_some())){
+            self.active=None;self.clear(RuntimePhase::Failed,Some("Telemt process exited".into()));
+        }
+        self.status.clone()
+    }
+    pub fn running(&mut self)->bool{self.status().phase==RuntimePhase::Running}
+    pub async fn stats(&mut self)->Result<Vec<MtprotoUserStats>>{
+        self.status();
+        let a=self.active.as_ref().ok_or("MTProto is not running")?;
+        parse_stats(api(a.port,&a.token,"/v1/users").await?)
+    }
+    pub async fn action(&mut self,db:&SqlitePool,action:RuntimeAction)->Result<RuntimeStatus>{
+        self.status();
+        let bin=self.binary.clone().ok_or("Telemt executable not configured")?;
+        if matches!(action,RuntimeAction::Stop){
+            if let Some(a)=self.active.as_mut(){a.stop().await?;}
+            self.active=None;self.clear(RuntimePhase::Stopped,None);return Ok(self.status());
+        }
+        let bin=binary(&bin)?;
+        if matches!(action,RuntimeAction::Start)&&self.running(){return Err("MTProto already running".into());}
+        let rows=crate::data::runtime_snapshot(db).await.map_err(|_|"could not read MTProto configuration")?;
+        let mut selected=rows.iter().filter(|(c,_)|c.config.enabled&&c.config.protocol==Protocol::Mtproto);
+        let (record,clients)=selected.next().ok_or("no enabled MTProto connection")?;
+        if selected.next().is_some(){return Err("this milestone supports one enabled MTProto connection".into());}
+        if rows.iter().any(|(c,_)|c.id!=record.id&&c.config.enabled&&c.config.port==record.config.port){return Err("MTProto port conflicts with another enabled connection".into());}
+        // Validation here checks the Rust adapter and executable path only.
+        // Telemt has no standalone dry-run config command in this integration.
+        let candidate_port=if record.config.port==1{2}else{1};
+        render(record,clients,crate::now(),candidate_port,"validation-only")?;
+        if matches!(action,RuntimeAction::Validate){
+            let mut observed=self.status();observed.message=Some("Rust settings validated; Telemt acceptance requires actual startup".into());return Ok(observed);
+        }
+        if let Some(a)=self.active.as_mut(){a.stop().await?;}
+        self.active=None;self.clear(RuntimePhase::Stopped,None);
+        match Running::start(&bin,record,clients).await{
+            Ok(a)=>{self.active=Some(a);self.status=RuntimeStatus{phase:RuntimePhase::Running,active_connections:1,started_at:Some(crate::now()),message:Some("Local listener and controller verified; Telegram reachability not verified".into())};Ok(self.status())}
+            Err(e)=>{self.clear(RuntimePhase::Failed,Some(e.clone()));Err(e)}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use connect_hub_domain::{ClientDraft,ConnectionDraft};
+    use serde_json::json;
+    fn fixture()->(Connection,Client){
+        let c=Connection{id:"connection".into(),created_at:0,updated_at:0,config:ConnectionDraft{name:"Telegram".into(),protocol:Protocol::Mtproto,listen:"127.0.0.1".parse().unwrap(),port:12345,enabled:true,settings:json!({"fake_tls_domain":"example.test"})}};
+        let u=Client{id:uuid::Uuid::new_v4().to_string(),connection_id:c.id.clone(),created_at:0,updated_at:0,config:ClientDraft{name:"device".into(),enabled:true,quota_bytes:None,expires_at:None,credentials:json!({"secret":"0123456789abcdef0123456789abcdef","max_tcp_conns":4})}};
+        (c,u)
+    }
+    #[test]fn native_secret_and_legacy_link(){
+        let (r,mut c)=fixture();
+        assert_ne!(generate_secret().unwrap(),generate_secret().unwrap());
+        assert_eq!(generate_secret().unwrap().len(),32);
+        let request=MtprotoProfileRequest{server_host:"example.test".into()};
+        let link=profile(&r,&c,&request,0).unwrap().link;
+        let secret=link.split("secret=").nth(1).unwrap();
+        c.config.credentials["secret"]=json!(secret);
+        assert_eq!(profile(&r,&c,&request,0).unwrap().link,link);
+        assert!(key(secret,"other.test").is_err());
+        assert!(profile(&r,&c,&MtprotoProfileRequest{server_host:"bad.test&port=1".into()},0).is_err());
+    }
+    #[test]fn strict_and_distinct_accounts(){
+        let (mut r,c)=fixture();
+        let mut d=c.clone();d.id=uuid::Uuid::new_v4().to_string();
+        assert!(render(&r,&[c.clone(),d.clone()],0,12346,"safe").is_err());
+        d.config.credentials["secret"]=json!(generate_secret().unwrap());
+        let config=render(&r,&[c.clone(),d.clone()],0,12346,"safe").unwrap();
+        assert!(config.contains("read_only = true")&&config.contains(&format!("u_{}",d.id.replace('-',""))));
+        let mut disabled=d.clone();disabled.config.enabled=false;
+        assert!(!render(&r,&[c.clone(),disabled],0,12346,"safe").unwrap().contains(&format!("u_{}",d.id.replace('-',""))));
+        r.config.settings["unknown"]=json!(true);
+        assert!(render(&r,&[c],0,12346,"safe").is_err());
+    }
+    #[test]fn fail_closed_for_unsupported_policy_and_public_bind(){
+        let (mut r,mut c)=fixture();
+        c.config.quota_bytes=Some(500);
+        assert!(render(&r,&[c.clone()],0,12346,"safe").is_err());
+        c.config.quota_bytes=None;c.config.expires_at=Some(900);
+        assert!(render(&r,&[c.clone()],0,12346,"safe").is_err());
+        c.config.expires_at=None;r.config.listen="0.0.0.0".parse().unwrap();
+        assert!(render(&r,&[c],0,12346,"safe").is_err());
+    }
+    #[test]fn statistics_projection_excludes_engine_secrets(){
+        let id=uuid::Uuid::new_v4();
+        let data=json!([{"username":format!("u_{}",id.simple()),"current_connections":2,"active_unique_ips":1,"total_octets":19,"links":{"tls":["secret"]}}]);
+        let out=parse_stats(data).unwrap();
+        assert_eq!(out[0].client_id,id.to_string());assert_eq!(out[0].total_octets,19);
+        assert!(!serde_json::to_string(&out).unwrap().contains("secret"));
+    }
+}

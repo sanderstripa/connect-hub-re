@@ -222,6 +222,10 @@ async fn verify(bin:&Path,config:&Value)->Result<()>{
 /// accepts a caller-supplied URL, follows redirects, or exposes its token.
 async fn controller_json(port:u16,token:&str,path:&str)->Result<Value>{
     if !matches!(path,"/users"|"/version"){return Err("unsupported Sudoku controller route".into());}
+    read_local_controller(port,token,path).await
+}
+/// Internal bounded loopback HTTP JSON reader; callers restrict the route.
+pub(crate) async fn read_local_controller(port:u16,token:&str,path:&str)->Result<Value>{
     timeout(Duration::from_secs(3),async{
         let mut stream=TcpStream::connect(("127.0.0.1",port)).await.map_err(|_|"Sudoku controller unavailable")?;
         let request=format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n");

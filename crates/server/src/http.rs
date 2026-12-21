@@ -1,4 +1,4 @@
-use crate::{auth, data, sudoku};
+use crate::{auth, data, mtproto, sudoku};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State},
@@ -8,7 +8,7 @@ use axum::{
 };
 use connect_hub_domain::{
     Client, ClientDraft, Connection, ConnectionDraft, Dashboard, ErrorBody, Health, Identity,
-    LoginRequest, RuntimeAction, RuntimeStatus, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKeyRequest, SudokuDeviceKey,
+    LoginRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, RuntimeAction, RuntimeStatus, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKeyRequest, SudokuDeviceKey,
 };
 use sqlx::SqlitePool;
 use std::{
@@ -32,9 +32,10 @@ pub struct AppState {
 struct Engines {
     xray: crate::runtime::Runtime,
     sudoku: sudoku::SudokuRuntime,
+    mtproto: mtproto::MtprotoRuntime,
 }
 impl Engines{
-    fn running(&mut self)->bool{self.xray.running()||self.sudoku.running()}
+    fn running(&mut self)->bool{self.xray.running()||self.sudoku.running()||self.mtproto.running()}
 }
 impl AppState {
     pub async fn new(db: SqlitePool, origin: String) -> anyhow::Result<Arc<Self>> {
@@ -44,6 +45,9 @@ impl AppState {
         Self::with_engines(db, origin, binary, None, false).await
     }
     pub async fn with_engines(db:SqlitePool, origin:String, xray:Option<PathBuf>, sudoku:Option<PathBuf>, allow_sudoku_wildcard:bool)->anyhow::Result<Arc<Self>>{
+        Self::with_all_engines(db,origin,xray,sudoku,allow_sudoku_wildcard,None).await
+    }
+    pub async fn with_all_engines(db:SqlitePool, origin:String, xray:Option<PathBuf>, sudoku:Option<PathBuf>, allow_sudoku_wildcard:bool, mtproto:Option<PathBuf>)->anyhow::Result<Arc<Self>>{
         let uri: axum::http::Uri = origin.parse()?;
         let scheme = uri.scheme_str().unwrap_or("");
         anyhow::ensure!(
@@ -68,7 +72,7 @@ impl AppState {
             dummy_hash,
             login_attempts: Mutex::new(VecDeque::new()),
             login_slots: Semaphore::new(2),
-            runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard)}),
+            runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard),mtproto:mtproto::MtprotoRuntime::new(mtproto)}),
         }))
     }
 }
@@ -172,6 +176,10 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/auth/logout", post(logout))
         .route("/dashboard", get(dashboard))
         .route("/runtime/xray", get(runtime_status).post(runtime_action))
+        .route("/runtime/mtproto", get(mtproto_status).post(mtproto_action))
+        .route("/runtime/mtproto/users", get(mtproto_users))
+        .route("/runtime/mtproto/secret", post(mtproto_secret))
+        .route("/connections/{id}/clients/{client}/mtproto-profile",post(mtproto_profile))
         .route("/runtime/sudoku", get(sudoku_status).post(sudoku_action))
         .route("/runtime/sudoku/users", get(sudoku_stats))
         .route("/runtime/sudoku/keys", post(sudoku_keys))
@@ -458,4 +466,35 @@ async fn sudoku_device_key(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(
     let record=data::get_connection(&s.db,&id).await?;
     let client_private_key=sudoku::generate_device_key(&record,request.master_private_key).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?;
     Ok(Json(SudokuDeviceKey{client_private_key}))
+}
+
+async fn mtproto_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<RuntimeStatus>,ApiError>{
+    identity(&s,&headers).await?;
+    Ok(Json(s.runtime.lock().await.mtproto.status()))
+}
+async fn mtproto_action(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(action):Json<RuntimeAction>)->Result<Json<RuntimeStatus>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    let task=tokio::spawn(async move{s.runtime.lock().await.mtproto.action(&s.db,action).await});
+    Ok(Json(task.await.map_err(|_|ApiError::internal())?.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
+}
+async fn mtproto_users(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Vec<MtprotoUserStats>>,ApiError>{
+    identity(&s,&headers).await?;
+    let mut runtime=s.runtime.lock().await;
+    let mut rows=runtime.mtproto.stats().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?;
+    let stored=data::runtime_snapshot(&s.db).await?;
+    for row in &mut rows{
+        row.display_name=stored.iter().filter(|(r,_)|r.config.protocol==connect_hub_domain::Protocol::Mtproto).flat_map(|(_,users)|users).find(|u|u.id==row.client_id).map(|u|u.config.name.clone());
+    }
+    Ok(Json(rows))
+}
+async fn mtproto_secret(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<MtprotoSecret>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    Ok(Json(MtprotoSecret{secret:mtproto::generate_secret().map_err(|e|ApiError(StatusCode::CONFLICT,e))?}))
+}
+async fn mtproto_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,client)):Path<(String,String)>,Json(request):Json<MtprotoProfileRequest>)->Result<Json<MtprotoProfile>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    let _runtime=s.runtime.lock().await;
+    let record=data::get_connection(&s.db,&id).await?;
+    let client=data::get_client(&s.db,&id,&client).await?;
+    Ok(Json(mtproto::profile(&record,&client,&request,crate::now()).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?))
 }

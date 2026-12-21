@@ -407,6 +407,7 @@ dependencies = [
  "connect-hub-domain",
  "curve25519-dalek",
  "hex",
+ "hmac",
  "rand_core",
  "rpassword",
  "serde",

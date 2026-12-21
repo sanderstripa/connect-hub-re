@@ -107,3 +107,26 @@ jobs:
           test_bin=$(jq -r 'select(.reason=="compiler-artifact" and .target.name=="sudoku_live" and .executable!=null)|.executable' "$RUNNER_TEMP/sudoku-tests.json")
           test -x "$test_bin"
           sudo unshare --net -- sh -c 'ip link set lo up; exec runuser -u "$SUDO_USER" -- env CONNECT_HUB_SUDOKU_TEST_BINARY="$1" "$2" --ignored --test-threads=1' sh "$CONNECT_HUB_SUDOKU_TEST_BINARY" "$test_bin"
+  local-mtproto:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      - name: Download and verify official Rust Telemt
+        run: |
+          mkdir -p "$RUNNER_TEMP/telemt"
+          curl --fail --location --silent --show-error https://github.com/telemt/telemt/releases/download/3.5.17/telemt-x86_64-linux-musl.tar.gz -o "$RUNNER_TEMP/telemt.tar.gz"
+          echo "f1591635849e0aad31f147692b21726da2f49499aae3ece79f8760c92925133a  $RUNNER_TEMP/telemt.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/telemt.tar.gz" -C "$RUNNER_TEMP/telemt"
+          core=$(find "$RUNNER_TEMP/telemt" -type f -name telemt -print -quit)
+          test -n "$core"
+          chmod 700 "$core"
+          echo "CONNECT_HUB_TELEMT_TEST_BINARY=$core" >> "$GITHUB_ENV"
+      - name: Test real Telemt FakeTLS authentication and process control in isolated namespace
+        run: |
+          cargo test --locked -p connect-hub-server --test mtproto_live --no-run --message-format=json > "$RUNNER_TEMP/telemt-tests.json"
+          test_bin=$(jq -r 'select(.reason=="compiler-artifact" and .target.name=="mtproto_live" and .executable!=null)|.executable' "$RUNNER_TEMP/telemt-tests.json")
+          test -x "$test_bin"
+          sudo unshare --net -- sh -c 'ip link set lo up; exec runuser -u "$SUDO_USER" -- env CONNECT_HUB_TELEMT_TEST_BINARY="$1" "$2" --ignored --test-threads=1' sh "$CONNECT_HUB_TELEMT_TEST_BINARY" "$test_bin"

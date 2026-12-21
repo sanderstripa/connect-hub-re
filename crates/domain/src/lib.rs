@@ -303,3 +303,20 @@ pub struct SudokuDeviceKeyRequest {
 pub struct SudokuDeviceKey {
     pub client_private_key: String,
 }
+
+/// MTProto secret is a random 128-bit value, without the FakeTLS prefix/domain.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct MtprotoSecret { pub secret: String }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MtprotoProfileRequest { pub server_host: String }
+#[derive(Clone, Serialize, Deserialize)]
+pub struct MtprotoProfile { pub link: String }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MtprotoUserStats {
+    pub client_id: String,
+    pub display_name: Option<String>,
+    pub current_connections: u64,
+    pub active_unique_ips: u64,
+    pub total_octets: u64,
+}

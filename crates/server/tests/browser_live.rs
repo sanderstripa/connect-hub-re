@@ -195,6 +195,7 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
             .await;
         browser.element("xpath","//strong[normalize-space(.)='Исполняемый файл не задан']").await;
         browser.element("xpath","//h2[normalize-space(.)='Sudoku Core']").await;
+        browser.element("xpath","//h2[normalize-space(.)='MTProto · Telemt']").await;
         browser.element("xpath","//button[normalize-space(.)='Запустить' and @disabled]").await;
         browser
             .click("xpath", "//button[normalize-space(.)='Подключения']")

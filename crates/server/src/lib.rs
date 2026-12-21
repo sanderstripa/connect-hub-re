@@ -2,6 +2,7 @@ pub mod auth;
 pub mod data;
 pub mod http;
 pub mod inspect;
+pub mod mtproto;
 pub mod runtime;
 pub mod sudoku;
 pub mod xray;

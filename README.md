@@ -47,6 +47,10 @@ These are alternative development modes; do not run the standalone child and the
 
 See [Sudoku integration](docs/sudoku.md) for the independent configuration schema, whitelist, key/profile operations and explicit activation boundary. The official upstream core listens on all interfaces; use an isolated network and explicit operator permission. No Sudoku binary is bundled.
 
+## MTProto development
+
+See [MTProto integration](docs/mtproto.md) for the independent Rust Telemt engine interface, client secrets, Telegram links, user counters and local activation limits. Supply a trusted executable with `serve --telemt-binary /path/to/telemt`. No engine is bundled or starts automatically.
+
 ## Migration inventory
 
 Before importing any previous data, inspect an explicitly supplied **disposable SQLite backup**:

@@ -13,7 +13,8 @@ Functional baseline: Connect Hub 1.3.1. This document distinguishes implemented 
 | VMess, Trojan, Shadowsocks | Initial local adapter (single-account AEAD for Shadowsocks) | Full credentials, SS2022, traffic, stats and quota/expiry interoperability |
 | WireGuard and other Xray protocols | Pending adapter | Configuration validation, real traffic, reload and rollback |
 | Sudoku | Initial independent adapter: native master and additional device key generation, exact whitelist, transport settings, controller stats, client profile export and explicit process control | Per-address binding, multiple listeners, reverse proxy, usage persistence, quotas/expiry, full transport and external client interoperability |
-| MTProto, TUIC, AmneziaWG, additional integrations | Pending adapter | Independent engine and protocol-specific acceptance tests |
+| MTProto | Initial independent Rust Telemt adapter, native FakeTLS profiles and multi-user records, process control and stats | Public listener policy, actual Telegram traffic and client interoperability, masking and routing parity, ad tags, durable quota/expiry and multiple listeners |
+| TUIC, AmneziaWG, additional integrations | Pending adapter | Independent engine and protocol-specific acceptance tests |
 | Subscriptions, QR, API integration | Pending | Exact observable behavior and credential preservation |
 | Nodes, tunnels, routing, DNS, geodata | Pending | Real routing, health, statistics and multi-node behavior |
 | Dashboard | Configuration counts only | Actual CPU/RAM/disk/network/traffic metrics |
@@ -33,4 +34,4 @@ Before a real cutover: make and verify a restorable backup, run a dry-run invent
 
 ## Delivery approach
 
-Commit independently working slices with tests. No production release or migration instruction for a live server until the entire matrix has observable acceptance evidence. The current stage provides configuration APIs, a browser workspace and a local-only Xray process supervisor, not a working full VPN control plane.
+Commit independently working slices with tests. No production release or migration instruction for a live server until the entire matrix has observable acceptance evidence. The current stage provides configuration APIs, a browser workspace and local-only network process supervisors, not a working full VPN control plane.

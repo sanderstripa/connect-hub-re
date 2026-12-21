@@ -32,4 +32,5 @@ curve25519-dalek = "=5.1.0"
 zeroize = "1"
 
 [dev-dependencies]
+hmac = "0.12"
 tower = { version = "0.5", features = ["util"] }

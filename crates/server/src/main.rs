@@ -45,6 +45,9 @@ enum Command {
         /// Acknowledge the upstream wildcard listener; use an isolated network.
         #[arg(long, requires="sudoku_binary")]
         allow_sudoku_wildcard: bool,
+        /// Trusted local Rust Telemt executable; omitted disables process control.
+        #[arg(long,env="CONNECT_HUB_TELEMT_BINARY")]
+        telemt_binary: Option<PathBuf>,
     },
     /// Validate enabled loopback SOCKS/VLESS records using an explicitly provided Xray core.
     CheckXray {
@@ -121,6 +124,7 @@ async fn main() -> anyhow::Result<()> {
             xray_binary,
             sudoku_binary,
             allow_sudoku_wildcard,
+            telemt_binary,
         } => {
             anyhow::ensure!(
                 bind.ip().is_loopback(),
@@ -138,7 +142,7 @@ async fn main() -> anyhow::Result<()> {
                 admin_count > 0,
                 "create an administrator before starting: connect-hub create-admin --username admin"
             );
-            let state = http::AppState::with_engines(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard).await?;
+            let state = http::AppState::with_all_engines(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard, telemt_binary).await?;
             let app = http::router(state, if api_only { None } else { Some(ui_dir) });
             let listener = tokio::net::TcpListener::bind(bind).await?;
             tracing::info!(address=%listener.local_addr()?,"Connect Hub Rust Edition listening");
