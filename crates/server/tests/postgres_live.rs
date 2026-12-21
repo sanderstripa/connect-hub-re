@@ -79,19 +79,22 @@ async fn postgres_copy_api_runtime_and_reopen(){
         fixtures.push((c,client));
     }
     let before=data::runtime_snapshot(&sqlite).await.unwrap();
+    let checkpoint:(i64,i64,i64)=sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)").fetch_one(sqlite.sqlite().unwrap()).await.unwrap();
+    assert_eq!(checkpoint.0,0,"fixture WAL checkpoint was busy");
     sqlite.close().await;
     let original=std::fs::read(&source).unwrap();
 
-    // A corrupted offline copy with a PostgreSQL-incompatible text ID fails
-    // after prior inserts; PostgreSQL must roll the entire import back.
-    let bad=dir.path().join("bad.sqlite");
-    std::fs::copy(&source,&bad).unwrap();
-    let corrupt=data::open(&bad).await.unwrap();
-    sqlx::query("UPDATE clients SET id=$1 WHERE id=$2").bind("invalid\0id").bind(&fixtures[0].1.id).execute(corrupt.sqlite().unwrap()).await.unwrap();
-    corrupt.close().await;
-    assert!(data::copy_sqlite_to_postgres(&bad,&pg).await.is_err());
+    // Force a destination insert failure after administrators and connection rows
+    // have been inserted, with a fixture-only constraint, rather than altering
+    // SQLite internals or making an unsafe file copy of a WAL-mode database.
+    let pool=pg.postgres().unwrap();
+    sqlx::query("ALTER TABLE clients ADD CONSTRAINT fixture_copy_failure CHECK (name <> 'device-12')").execute(pool).await.unwrap();
+    let error=data::copy_sqlite_to_postgres(&source,&pg).await.unwrap_err();
+    assert!(error.to_string().contains("client copy failed"));
     assert_eq!(data::admin_count(&pg).await.unwrap(),0);
     assert!(data::runtime_snapshot(&pg).await.unwrap().is_empty());
+    assert_eq!(original,std::fs::read(&source).unwrap(),"source was modified during failed copy");
+    sqlx::query("ALTER TABLE clients DROP CONSTRAINT fixture_copy_failure").execute(pool).await.unwrap();
 
     let report=data::copy_sqlite_to_postgres(&source,&pg).await.unwrap();
     assert_eq!((report.administrators,report.connections,report.clients,report.sessions_not_copied),(1,13,13,1));

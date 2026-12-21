@@ -111,7 +111,7 @@ pub async fn open_postgres(socket:&Path,port:u16,database:&str,user:&str)->anyho
             Ok(())
         })).connect_with(options).await.map_err(|_|anyhow::anyhow!("could not connect to the configured local PostgreSQL database"))?;
     let (local,actual_db,role,restricted):(bool,String,String,bool)=sqlx::query_as(
-        "SELECT inet_server_addr() IS NULL, current_database()::text, current_user::text, NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls) FROM pg_catalog.pg_roles WHERE rolname=current_user")
+        "SELECT pg_catalog.inet_server_addr() IS NULL, pg_catalog.current_database()::text, current_user::text, NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls) FROM pg_catalog.pg_roles WHERE rolname=current_user")
         .fetch_one(&pool).await?;
     anyhow::ensure!(local&&actual_db==database&&role==user&&restricted,"PostgreSQL requires a local socket, the selected database and an unprivileged owner role");
     sqlx::query("CREATE SCHEMA IF NOT EXISTS connect_hub_re").execute(&pool).await?;
