@@ -1,0 +1,32 @@
+[Unit]
+Description=Connect Hub Rust Edition (isolated test instance)
+After=network.target
+
+[Service]
+Type=exec
+User=connect-hub-re
+Group=connect-hub-re
+StateDirectory=connect-hub-re
+StateDirectoryMode=0700
+EnvironmentFile=/etc/connect-hub-re/environment
+ExecStart=/usr/lib/connect-hub-re/connect-hub --database /var/lib/connect-hub-re/connect-hub.sqlite serve --ui-dir /usr/share/connect-hub-re/web
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

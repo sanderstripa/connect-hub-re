@@ -12,6 +12,10 @@ A standalone Rust control plane for server networking, developed by Sander Strip
 
 The implementation is independent. See [architecture](docs/architecture.md) and [migration plan](docs/migration.md) for precise implementation boundaries and acceptance tests. The project license is to be selected by the repository owner before publication of a distributable release.
 
+## Debian test build
+
+See [Debian test installation](docs/debian-test-install.md) for a prebuilt, loopback-only panel with a fresh database and no server-side compilation.
+
 ## Local development
 
 Install Rust through rustup (the checked-in toolchain and dependency lock pin the build), and install Trunk:

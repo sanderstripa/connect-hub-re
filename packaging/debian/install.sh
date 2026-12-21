@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# First-time installation of the prebuilt, isolated Debian 13 alpha.
+set -Eeuo pipefail
+umask 077
+name=connect-hub-re
+state=/var/lib/$name
+config=/etc/$name
+port=18080
+admin=admin
+bbr=0 fail2ban=0 swap=0
+file= url= artifact= checksum=
+usage() {
+    cat <<'HELP'
+Connect Hub RE / Debian 13 amd64
+install.sh --sha256 HASH (--package FILE | --artifact-id ID | --url RELEASE_URL)
+           [--port PORT] [--admin NAME] [--bbr] [--swap-gib 1..16] [--fail2ban]
+
+The panel stays on 127.0.0.1, with its own fresh database. Use an SSH tunnel
+to access it. It does not import, replace or stop any existing panel.
+--bbr and --swap-gib change host settings. --fail2ban sets up SSH protection.
+Private CI artifact downloads use a GitHub token with Actions read access.
+HELP
+}
+die() { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
+while (($#)); do
+    case $1 in
+        --help|-h) usage; exit ;;
+        --package|--url|--artifact-id|--sha256|--port|--admin|--swap-gib)
+            (($# >= 2)) || die "не указано значение для $1"
+            case $1 in
+                --package) file=$2 ;;
+                --url) url=$2 ;;
+                --artifact-id) artifact=$2 ;;
+                --sha256) checksum=$2 ;;
+                --port) port=$2 ;;
+                --admin) admin=$2 ;;
+                --swap-gib) swap=$2 ;;
+            esac
+            shift ;;
+        --bbr) bbr=1 ;;
+        --fail2ban) fail2ban=1 ;;
+        *) die "неизвестный параметр: $1" ;;
+    esac
+    shift
+done
+sources=0
+for source in "$file" "$url" "$artifact"; do [[ -z $source ]] || ((sources+=1)); done
+((sources == 1)) || die "укажи один источник пакета"
+[[ $checksum =~ ^[0-9a-fA-F]{64}$ ]] || die "нужна контрольная сумма SHA-256 пакета"
+[[ $port =~ ^[1-9][0-9]{3,4}$ ]] && ((port >= 1024 && port <= 65535)) || die "порт должен быть в диапазоне 1024–65535"
+[[ $admin =~ ^[A-Za-z0-9._-]{3,64}$ ]] || die "укажи допустимое имя администратора"
+[[ $swap =~ ^(0|[1-9]|1[0-6])$ ]] || die "swap: размер от 1 до 16 ГиБ"
+[[ -z $artifact || $artifact =~ ^[1-9][0-9]{0,19}$ ]] || die "некорректный ID артефакта"
+[[ -z $url || $url =~ ^https://github\.com/sanderstripa/connect-hub-re/releases/download/[A-Za-z0-9_.-]+/connect-hub-re_amd64\.deb$ ]] || die "неверный адрес пакета GitHub Releases"
+((EUID == 0)) || die "установку нужно запустить от root"
+# shellcheck disable=SC1091
+. /etc/os-release
+[[ $ID == debian && $VERSION_ID == 13 && $(dpkg --print-architecture) == amd64 ]] || die "пакет предназначен для Debian 13 amd64"
+[[ -d /run/systemd/system ]] || die "systemd не запущен"
+for required in curl sha256sum ss flock runuser; do command -v "$required" >/dev/null || die "нет команды $required"; done
+(: </dev/tty) 2>/dev/null || die "нужен интерактивный терминал для создания администратора"
+exec 9>/run/lock/connect-hub-re-install.lock
+flock -n 9 || die "другой экземпляр установки уже запущен"
+[[ ! -e $state && ! -L $state && ! -e $config && ! -L $config ]] || die "конфигурация или база RE уже имеется; ничего не перезаписываю"
+if [[ $(dpkg-query -W -f='${db:Status-Status}' "$name" 2>/dev/null || true) == installed ]] ||
+    getent passwd "$name" >/dev/null || getent group "$name" >/dev/null; then
+    die "RE или его системная учётная запись уже имеется; установка поверх не поддерживается"
+fi
+existing_unit=$(systemctl show -p LoadState --value "$name.service")
+[[ $existing_unit == not-found ]] || die "служба $name уже существует"
+port_users=$(ss -H -ltn "sport = :$port")
+[[ -z $port_users ]] || die "порт $port уже занят; выбери другой через --port"
+
+work=$(mktemp -d)
+failed() {
+    local rc=$?
+    rm -rf -- "$work"
+    if ((rc != 0)); then
+        printf 'Установка не завершена. Рабочая панель не изменялась. Проверь журнал новой службы.\n' >&2
+    fi
+}
+trap failed EXIT
+pkg=$work/connect-hub-re_amd64.deb
+curl_options=(--proto '=https' --proto-redir '=https' --fail --silent --show-error --connect-timeout 15 --max-time 180 --max-filesize 104857600)
+if [[ -n $file ]]; then
+    install -m 0600 -- "$file" "$pkg"
+elif [[ -n $url ]]; then
+    curl "${curl_options[@]}" --location "$url" -o "$pkg"
+else
+    command -v unzip >/dev/null || die "для артефакта GitHub Actions нужен unzip"
+    # Never store a token in the configuration, log, process arguments or archive.
+    token=${GH_TOKEN:-}
+    if [[ -z $token ]] && command -v gh >/dev/null; then token=$(gh auth token 2>/dev/null || true); fi
+    if [[ -z $token ]]; then
+        read -r -s -p 'GitHub token (Actions: read): ' token </dev/tty
+        printf '\n' >&2
+    fi
+    [[ $token =~ ^[A-Za-z0-9_]+$ ]] || die "некорректный токен GitHub"
+    archive=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
+        curl "${curl_options[@]}" --config - --output /dev/null --write-out '%{redirect_url}' \
+            "https://api.github.com/repos/sanderstripa/connect-hub-re/actions/artifacts/$artifact/zip")
+    unset token GH_TOKEN
+    [[ $archive == https://* ]] || die "GitHub не предоставил ссылку на артефакт"
+    curl "${curl_options[@]}" --location "$archive" -o "$work/artifact.zip"
+    unzip -p "$work/artifact.zip" connect-hub-re_amd64.deb >"$pkg"
+fi
+printf '%s  %s\n' "${checksum,,}" "$pkg" | sha256sum -c --status || die "контрольная сумма пакета не совпала"
+[[ $(dpkg-deb -f "$pkg" Package) == "$name" && $(dpkg-deb -f "$pkg" Architecture) == amd64 ]] || die "скачан не тот пакет"
+dpkg -i "$pkg"
+useradd --system --user-group --home-dir "$state" --no-create-home --shell /usr/sbin/nologin "$name"
+install -d -m 0700 -o "$name" -g "$name" "$state"
+install -d -m 0755 "$config"
+printf 'CONNECT_HUB_BIND=127.0.0.1:%s\nCONNECT_HUB_ORIGIN=http://127.0.0.1:%s\n' "$port" "$port" >"$config/environment"
+printf '\nСоздай пароль новой панели. Пароль старой панели не нужен.\n'
+runuser -u "$name" -- /usr/lib/connect-hub-re/connect-hub --database "$state/connect-hub.sqlite" create-admin --username "$admin" </dev/tty
+systemctl daemon-reload
+systemctl start "$name.service"
+healthy=0
+for ((attempt=0; attempt<30; attempt++)); do
+    if curl --noproxy '*' -fsS --max-time 1 "http://127.0.0.1:$port/api/v1/health" |
+        grep -q '"product":"Connect Hub Rust Edition"'; then healthy=1; break; fi
+    sleep 1
+done
+if ((healthy == 0)); then
+    systemctl stop "$name.service" || true
+    die "новая панель не прошла проверку запуска (journalctl -u $name)"
+fi
+systemctl enable "$name.service"
+printf 'Панель запущена на 127.0.0.1:%s. Открой её через SSH-туннель.\n' "$port"
+
+# These are opt-in host-wide settings and are applied only after panel startup.
+if ((bbr)); then
+    current=$(sysctl -n net.ipv4.tcp_congestion_control)
+    if [[ $current != bbr ]]; then
+        rule=/etc/sysctl.d/91-connect-hub-re-bbr.conf
+        [[ ! -e $rule && ! -L $rule ]] || die "не перезаписываю существующий файл $rule"
+        modprobe tcp_bbr || true
+        sysctl -n net.ipv4.tcp_available_congestion_control | grep -qw bbr || die "ядро не поддерживает BBR"
+        printf 'net.ipv4.tcp_congestion_control = bbr\n' >"$work/bbr.conf"
+        sysctl -p "$work/bbr.conf"
+        install -m 0644 "$work/bbr.conf" "$rule"
+    fi
+    printf 'BBR активен.\n'
+fi
+if ((swap)); then
+    if [[ $(swapon --noheadings --show=NAME | wc -l) != 0 ]]; then
+        printf 'На сервере уже есть активный swap, оставила его без изменений.\n'
+    else
+        swapfile=/var/lib/connect-hub-re.swap
+        [[ ! -e $swapfile && ! -L $swapfile ]] || die "не перезаписываю существующий swap-файл"
+        ! grep -Eq '^/var/lib/connect-hub-re\.swap[[:space:]]' /etc/fstab || die "запись swap уже существует в fstab"
+        free_kib=$(df --output=avail /var/lib | tail -1)
+        ((free_kib >= (swap*1024+256)*1024)) || die "недостаточно свободного места для swap"
+        staged_swap=$(mktemp /var/lib/.connect-hub-re-swap.XXXXXXXX)
+        if ! dd if=/dev/zero of="$staged_swap" bs=1M count="$((swap*1024))" status=none; then
+            rm -f -- "$staged_swap"
+            die "не удалось создать swap-файл"
+        fi
+        if ! ln -T -- "$staged_swap" "$swapfile"; then
+            rm -f -- "$staged_swap"
+            die "не удалось закрепить swap-файл; существующий файл не изменён"
+        fi
+        rm -f -- "$staged_swap"
+        if ! mkswap "$swapfile" >/dev/null || ! swapon "$swapfile"; then
+            rm -f -- "$swapfile"
+            die "ядро не активировало swap"
+        fi
+        if ! printf '%s none swap sw 0 0\n' "$swapfile" >>/etc/fstab; then
+            swapoff "$swapfile" && rm -f -- "$swapfile"
+            die "не удалось записать swap в fstab"
+        fi
+        printf 'Swap: %s ГиБ.\n' "$swap"
+    fi
+fi
+if ((fail2ban)); then
+    [[ -x /usr/sbin/sshd ]] || die "SSH-сервер не найден; Fail2ban для SSH не настраиваю"
+    if ! command -v fail2ban-client >/dev/null; then
+        apt-get update
+        apt-get install -y --no-install-recommends fail2ban python3-systemd
+    fi
+    systemctl start fail2ban
+    if ! fail2ban-client status sshd >/dev/null 2>&1; then
+        jail=/etc/fail2ban/jail.d/91-connect-hub-re-sshd.local
+        [[ ! -e $jail && ! -L $jail ]] || die "не перезаписываю существующий jail"
+        ssh_ports=$(/usr/sbin/sshd -T | awk '$1=="port" {print $2}' | sort -un | paste -sd, -)
+        [[ $ssh_ports =~ ^[0-9]+(,[0-9]+)*$ ]] || die "порты SSH определить не удалось"
+        printf '[sshd]\nenabled = true\nbackend = systemd\nport = %s\n' "$ssh_ports" >"$work/sshd.local"
+        install -m 0644 "$work/sshd.local" "$jail"
+        if ! fail2ban-client -t || ! fail2ban-client reload sshd || ! fail2ban-client status sshd; then
+            rm -f -- "$jail"
+            fail2ban-client reload || true
+            die "Fail2ban не применил защиту SSH; новый файл удалён"
+        fi
+    fi
+    systemctl enable fail2ban
+    printf 'Fail2ban защищает SSH, не веб-панель.\n'
+fi

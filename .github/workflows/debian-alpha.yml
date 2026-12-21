@@ -1,0 +1,88 @@
+name: Debian alpha package
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packaging/debian/**'
+      - '.github/workflows/debian-alpha.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-unknown-unknown
+      - name: Fetch checksum-verified browser build tool
+        run: |
+          mkdir -p "$RUNNER_TEMP/trunk"
+          curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz -o "$RUNNER_TEMP/trunk.tar.gz"
+          echo "26fca8a9952e46cd7d8b8b9a2e2c1786c090fc14b8e10b6678ab4d0f9f1a385f  $RUNNER_TEMP/trunk.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/trunk.tar.gz" -C "$RUNNER_TEMP/trunk" trunk
+          echo "$RUNNER_TEMP/trunk" >> "$GITHUB_PATH"
+      - name: Build panel and browser bundle
+        run: |
+          git diff --exit-code -- Cargo.lock
+          cargo build --locked --release -p connect-hub-server
+          (cd crates/web && trunk build --locked --release)
+      - name: Build Debian package from verified assets
+        run: |
+          bash -n packaging/debian/install.sh
+          bash packaging/debian/build.sh target/release/connect-hub crates/web/dist             "0.1.0~alpha1+git${GITHUB_SHA:0:12}" out
+          (cd out && sha256sum -c SHA256SUMS)
+      - name: Verify install, login and restart in a fresh Debian 13 container
+        run: |
+          docker build -t connect-hub-re-test - <<'DOCKER'
+          FROM debian:13-slim
+          RUN apt-get update && apt-get install -y --no-install-recommends python3 systemd-sysv libgcc-s1 passwd iproute2 curl util-linux && rm -rf /var/lib/apt/lists/*
+          DOCKER
+          docker run --rm --network none -v "$PWD/out:/package:ro"             -v "$PWD/packaging/debian/smoke.py:/smoke.py:ro" connect-hub-re-test             bash -euc '
+              dpkg -i /package/connect-hub-re_amd64.deb
+              getent passwd connect-hub-re && exit 1
+              test ! -e /var/lib/connect-hub-re
+              install -d /etc/connect-hub-re
+              touch /etc/connect-hub-re/environment
+              systemd-analyze verify /usr/lib/systemd/system/connect-hub-re.service
+              useradd --system --user-group --no-create-home --shell /usr/sbin/nologin re-fixture
+              runuser -u re-fixture -- env CONNECT_HUB_RE_DISPOSABLE_CI=1 python3 /smoke.py
+            '
+      - name: Exercise the actual first-install command on Debian 13 systemd
+        run: |
+          docker run -d --name re-systemd-test --privileged --cgroupns=private --network none \
+            --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" \
+            -v "$PWD/packaging/debian:/packaging:ro" connect-hub-re-test /sbin/init
+          trap 'docker logs re-systemd-test || true; docker rm -f re-systemd-test || true' EXIT
+          for i in {1..20}; do
+            docker exec re-systemd-test systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          if ! docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 re-systemd-test python3 /packaging/installer-smoke.py; then
+            docker exec re-systemd-test journalctl -u connect-hub-re.service --no-pager || true
+            exit 1
+          fi
+      - name: Upload private test build
+        id: artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: connect-hub-re-debian13-amd64
+          path: |
+            out/connect-hub-re_amd64.deb
+            out/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
+      - name: Record exact installer command and checksum
+        env:
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact-id }}
+        run: |
+          sha=$(cut -d' ' -f1 out/SHA256SUMS)
+          installer_sha=$(sha256sum packaging/debian/install.sh | cut -d' ' -f1)
+          printf '### Debian 13 amd64 test build\n\n' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' '```bash' >> "$GITHUB_STEP_SUMMARY"
+          printf 'f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/%s/%s/packaging/debian/install.sh -o "$f" && echo "%s  $f" | sha256sum -c - && bash "$f" --artifact-id %s --sha256 %s --bbr --swap-gib 1 --fail2ban; result=$?; rm -f -- "$f"; (exit "$result")\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$installer_sha" "$ARTIFACT_ID" "$sha" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' '```' >> "$GITHUB_STEP_SUMMARY"
+          printf '\nArtifact ID: %s\n\nPackage SHA-256: %s\n\nInstaller SHA-256: %s\n' "$ARTIFACT_ID" "$sha" "$installer_sha" | tee out/BUILD_INFO
