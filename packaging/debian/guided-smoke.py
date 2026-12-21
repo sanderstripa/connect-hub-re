@@ -39,7 +39,11 @@ try:
             if time.monotonic() > until:
                 raise RuntimeError(f"prompt {label} not reached")
             if select.select([fd], [], [], 0.2)[0]:
-                transcript += os.read(fd, 8192)
+                try:
+                    transcript += os.read(fd, 8192)
+                except OSError as error:
+                    text = re.sub(r"Пароль: [^\s]+", "Пароль: [redacted]", transcript.decode(errors="replace"))
+                    raise RuntimeError(f"installer left before {label}: {text[-4000:]}") from error
         os.write(fd, reply + b"\n")
     until = time.monotonic() + 65
     while time.monotonic() < until:
@@ -49,7 +53,11 @@ try:
             break
         if select.select([fd], [], [], 0.2)[0]:
             try:
-                transcript += os.read(fd, 8192)
+                try:
+                    transcript += os.read(fd, 8192)
+                except OSError as error:
+                    text = re.sub(r"Пароль: [^\s]+", "Пароль: [redacted]", transcript.decode(errors="replace"))
+                    raise RuntimeError(f"installer left before {label}: {text[-4000:]}") from error
             except OSError:
                 time.sleep(0.1)
     while select.select([fd], [], [], 0)[0]:

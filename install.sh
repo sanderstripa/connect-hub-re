@@ -16,7 +16,7 @@ die() { printf 'Connect Hub RE: %s\n' "$*" >&2; exit 1; }
 command -v curl >/dev/null || die 'не найден curl'
 
 source_rev=85fb58a255f89cb06957b95b03e307d2540014d9
-source_sha=c631145933982aff6934ebf659b72ffbda821e23f9207c575a02457de748d6a4
+guided_sha=8efdb7dc8a6ce1aa02b74a5a892724fb4bb257fc330575c84610cb74019abba4
 rustup_sha=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
 trunk_sha=26fca8a9952e46cd7d8b8b9a2e2c1786c090fc14b8e10b6678ab4d0f9f1a385f
 free_kib=$(df --output=avail /var/tmp | tail -1)
@@ -53,21 +53,22 @@ deps=()
 if ! command -v cc >/dev/null || [[ ! -r /usr/include/stdlib.h ]]; then deps+=(gcc libc6-dev); fi
 command -v openssl >/dev/null || deps+=(openssl)
 command -v ss >/dev/null || deps+=(iproute2)
+command -v git >/dev/null || deps+=(git)
 if ((${#deps[@]})); then
     (apt-get -q update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${deps[@]}") >>"$stage/build.log" 2>&1
 fi
 fetch() {
-    curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --max-time 180 --max-filesize 104857600 "$1" -o "$2"
-    printf '%s  %s\n' "$3" "$2" | sha256sum --check --status || die 'загруженный файл не прошёл проверку'
+    printf "Проверяю %s\n" "${1##*/}" >>"$stage/build.log"
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --max-time 180 --max-filesize 104857600 "$1" -o "$2" >>"$stage/build.log" 2>&1 || die "не загрузился компонент ${1##*/}"
+    printf '%s  %s\n' "$3" "$2" | sha256sum --check --status || die "не совпала контрольная сумма ${1##*/}"
 }
-fetch "https://codeload.github.com/sanderstripa/connect-hub-re/tar.gz/$source_rev" "$stage/source.tar.gz" "$source_sha"
 fetch https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init "$stage/rustup-init" "$rustup_sha"
 fetch https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz "$stage/trunk.tar.gz" "$trunk_sha"
-chmod 0644 "$stage/source.tar.gz" "$stage/trunk.tar.gz"
+chmod 0644 "$stage/trunk.tar.gz"
 chmod 0755 "$stage/rustup-init"
-tar -xOf "$stage/source.tar.gz" "connect-hub-re-$source_rev/packaging/debian/install.sh" >"$stage/guided.sh"
 
-builder_name=re-build-${stage##*.}
+suffix=${stage##*.}
+builder_name=re-build-${suffix,,}
 useradd --system --user-group --no-create-home --home-dir "$stage/work" --shell /usr/sbin/nologin "$builder_name"
 builder=$builder_name
 install -d -m 0700 -o "$builder" -g "$builder" "$stage/work"
@@ -80,14 +81,17 @@ runuser -u "$builder" -- env -i \
     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     HOME="$stage/work" CARGO_HOME="$stage/work/cargo" RUSTUP_HOME="$stage/work/rustup" \
     XDG_CACHE_HOME="$stage/work/cache" CARGO_TARGET_DIR="$stage/work/target" \
-    CARGO_BUILD_JOBS="$jobs" CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_LTO=off \
+    CARGO_BUILD_JOBS="$jobs" CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_LTO=off GIT_TERMINAL_PROMPT=0 \
     /bin/bash -s -- "$stage" "$source_rev" >>"$stage/build.log" 2>&1 <<'BUILD'
 set -Eeuo pipefail
 umask 077
 stage=$1 source_rev=$2
 cd "$HOME"
 mkdir source tools
-tar --no-same-owner --strip-components=1 -xzf "$stage/source.tar.gz" -C source
+git -C source init -q
+git -C source fetch -q --depth=1 https://github.com/sanderstripa/connect-hub-re.git "$source_rev"
+test "$(git -C source rev-parse FETCH_HEAD)" = "$source_rev"
+git -C source -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
 tar --no-same-owner -xzf "$stage/trunk.tar.gz" -C tools trunk
 "$stage/rustup-init" -y --profile minimal --no-modify-path --default-toolchain none
 export PATH="$CARGO_HOME/bin:$HOME/tools:$PATH"
@@ -99,6 +103,9 @@ bash packaging/debian/build.sh "$CARGO_TARGET_DIR/release/connect-hub" crates/we
 BUILD
 
 # The privileged caller never opens an unprivileged builder path directly.
+runuser -u "$builder" -- git -C "$stage/work/source" show "$source_rev:packaging/debian/install.sh" >"$stage/guided.sh"
+printf '%s  %s\n' "$guided_sha" "$stage/guided.sh" | sha256sum --check --status ||
+    die 'мастер установки не совпал с закреплённой версией'
 runuser -u "$builder" -- cat "$stage/work/out/connect-hub-re_amd64.deb" >"$stage/connect-hub-re_amd64.deb"
 sum=$(sha256sum "$stage/connect-hub-re_amd64.deb" | cut -d' ' -f1)
 userdel "$builder"

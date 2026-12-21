@@ -107,22 +107,6 @@ jobs:
           # do not run its system-wide service in this isolated test.
           docker exec re-guided-test systemctl disable --now caddy.service || true
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 re-guided-test python3 /packaging/guided-smoke.py
-      - name: Verify the single-command no-token bootstrap from an empty host
-        run: |
-          docker run -d --name re-bootstrap-test --privileged --cgroupns=private \
-            --tmpfs /run --tmpfs /run/lock -v "$PWD/install.sh:/bootstrap.sh:ro" \
-            -v "$PWD/packaging/debian:/packaging:ro" connect-hub-re-test /sbin/init
-          trap 'docker logs re-bootstrap-test || true; docker rm -f re-bootstrap-test || true' EXIT
-          for i in {1..20}; do
-            docker exec re-bootstrap-test systemctl show -p SystemState >/dev/null 2>&1 && break
-            sleep 1
-          done
-          docker exec re-bootstrap-test systemctl disable --now caddy.service || true
-          if ! docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_BOOTSTRAP=/bootstrap.sh \
-            re-bootstrap-test python3 /packaging/guided-smoke.py; then
-            docker exec re-bootstrap-test sh -c 'for f in /var/tmp/connect-hub-re-build-log.*; do [ ! -f "$f" ] || tail -70 "$f"; done'
-            exit 1
-          fi
       - name: Add the verified guided launcher to the artifact
         run: |
           install -m 0644 packaging/debian/install.sh out/install-guided.sh
@@ -149,3 +133,29 @@ jobs:
           printf 'f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/%s/%s/packaging/debian/install.sh -o "$f" && echo "%s  $f" | sha256sum -c - && bash "$f" --artifact-id %s --sha256 %s --bbr --swap-gib 1 --fail2ban; result=$?; rm -f -- "$f"; (exit "$result")\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$installer_sha" "$ARTIFACT_ID" "$sha" >> "$GITHUB_STEP_SUMMARY"
           printf '%s\n' '```' >> "$GITHUB_STEP_SUMMARY"
           printf '\nArtifact ID: %s\n\nPackage SHA-256: %s\n\nInstaller SHA-256: %s\n' "$ARTIFACT_ID" "$sha" "$installer_sha" | tee out/BUILD_INFO
+  bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create a minimal Debian 13 systemd test container
+        run: |
+          docker build -t connect-hub-re-test - <<'DOCKER'
+          FROM debian:13-slim
+          RUN apt-get update && apt-get install -y --no-install-recommends python3 systemd-sysv libgcc-s1 passwd iproute2 curl util-linux openssl && rm -rf /var/lib/apt/lists/*
+          DOCKER
+      - name: Verify the single-command no-token bootstrap from an empty host
+        run: |
+          docker run -d --name re-bootstrap-test --privileged --cgroupns=private \
+            --tmpfs /run --tmpfs /run/lock -v "$PWD/install.sh:/bootstrap.sh:ro" \
+            -v "$PWD/packaging/debian:/packaging:ro" connect-hub-re-test /sbin/init
+          trap 'docker logs re-bootstrap-test || true; docker rm -f re-bootstrap-test || true' EXIT
+          for i in {1..20}; do
+            docker exec re-bootstrap-test systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          if ! docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_BOOTSTRAP=/bootstrap.sh \
+            re-bootstrap-test python3 /packaging/guided-smoke.py; then
+            docker exec re-bootstrap-test sh -c 'for f in /var/tmp/connect-hub-re-build-log.*; do [ ! -f "$f" ] || tail -70 "$f"; done'
+            exit 1
+          fi
