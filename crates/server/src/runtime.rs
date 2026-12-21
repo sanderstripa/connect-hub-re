@@ -2,7 +2,7 @@
 use crate::xray::{self, RunningEngine};
 use connect_hub_domain::{RuntimeAction, RuntimePhase, RuntimeStatus};
 use std::path::PathBuf;
-use sqlx::SqlitePool;
+use crate::data::Store;
 
 pub struct Runtime {
     binary: Option<PathBuf>,
@@ -27,7 +27,7 @@ impl Runtime {
         self.status.clone()
     }
     pub fn running(&mut self) -> bool { self.status().phase==RuntimePhase::Running }
-    pub async fn action(&mut self, db: &SqlitePool, action: RuntimeAction) -> Result<RuntimeStatus,String> {
+    pub async fn action(&mut self, db: &Store, action: RuntimeAction) -> Result<RuntimeStatus,String> {
         self.status();
         let binary=self.binary.clone().ok_or("engine executable is not configured")?;
         if matches!(action,RuntimeAction::Stop) {

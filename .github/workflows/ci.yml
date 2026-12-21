@@ -266,3 +266,27 @@ jobs:
             sysctl -qw net.ipv4.ip_forward=0 net.ipv6.conf.all.forwarding=0
             CONNECT_HUB_WG_TEST_BINARY="$1" CONNECT_HUB_WG_IP_BINARY="$2" CONNECT_HUB_WG_REFERENCE_BINARY="$4" "$3" --ignored --exact real_wg_tunnel --test-threads=1
           ' bash "$CONNECT_HUB_WG_TEST_BINARY" "$ip_bin" "$test_bin" "$wg_bin"
+  postgres:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      - name: Run real PostgreSQL in a private temporary Unix socket
+        run: |
+          pg_bin=$(pg_config --bindir 2>/dev/null || true)
+          if [ ! -x "$pg_bin/initdb" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql
+            pg_bin=$(find /usr/lib/postgresql -type f -name initdb -printf '%h\n' | sort -V | tail -1)
+          fi
+          test -x "$pg_bin/initdb"
+          root=$(mktemp -d "$RUNNER_TEMP/ch-pg.XXXXXX")
+          mkdir -m 700 "$root/socket"
+          "$pg_bin/initdb" -D "$root/data" --auth-local=trust --auth-host=reject --username="$(id -un)"
+          trap '"$pg_bin/pg_ctl" -D "$root/data" -m fast stop >/dev/null 2>&1 || true; rm -rf "$root"' EXIT
+          "$pg_bin/pg_ctl" -D "$root/data" -l "$root/server.log" -o "-c listen_addresses='' -k '$root/socket' -p 55439" -w start
+          "$pg_bin/psql" -h "$root/socket" -p 55439 -d postgres -v ON_ERROR_STOP=1 -c 'CREATE ROLE ch_fixture LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS'
+          "$pg_bin/createdb" -h "$root/socket" -p 55439 -O ch_fixture ch_fixture_db
+          CONNECT_HUB_PG_TEST_SOCKET="$root/socket" CONNECT_HUB_PG_TEST_PORT=55439 cargo test --locked -p connect-hub-server --test postgres_live -- --ignored --exact postgres_copy_api_runtime_and_reopen --test-threads=1

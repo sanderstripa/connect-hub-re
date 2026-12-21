@@ -4,7 +4,7 @@ use connect_hub_domain::{Client, Connection, MtprotoProfile, MtprotoProfileReque
 use rand_core::{OsRng, RngCore};
 use serde::Deserialize;
 use serde_json::Value;
-use sqlx::SqlitePool;
+use crate::data::Store;
 use std::{collections::HashSet, fmt::Write as _, io::Write as _, net::{IpAddr, SocketAddr}, path::{Path, PathBuf}, process::Stdio, time::Duration};
 use tempfile::TempDir;
 use tokio::{net::{TcpListener, TcpStream}, process::{Child, Command}, time::{sleep, timeout}};
@@ -240,7 +240,7 @@ impl MtprotoRuntime {
         let a=self.active.as_ref().ok_or("MTProto is not running")?;
         parse_stats(api(a.port,&a.token,"/v1/users").await?)
     }
-    pub async fn action(&mut self,db:&SqlitePool,action:RuntimeAction)->Result<RuntimeStatus>{
+    pub async fn action(&mut self,db:&Store,action:RuntimeAction)->Result<RuntimeStatus>{
         self.status();
         let bin=self.binary.clone().ok_or("Telemt executable not configured")?;
         if matches!(action,RuntimeAction::Stop){

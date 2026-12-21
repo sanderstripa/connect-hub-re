@@ -7,7 +7,7 @@ use rand_core::{OsRng, RngCore};
 use serde::Deserialize;
 use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
-use sqlx::SqlitePool;
+use crate::data::Store;
 use std::{collections::HashSet,io::Write,net::{IpAddr,SocketAddr},path::{Path,PathBuf},process::Stdio,time::Duration};
 use tempfile::TempDir;
 use tokio::{io::{AsyncReadExt,AsyncWriteExt},net::{TcpListener,TcpStream},process::{Child,Command},time::{sleep,timeout}};
@@ -343,7 +343,7 @@ impl SudokuRuntime{
         let value=controller_json(active.controller_port,&active.token,"/users").await?;
         serde_json::from_value(value).map_err(|_|"invalid Sudoku user statistics".into())
     }
-    pub async fn action(&mut self,db:&SqlitePool,action:RuntimeAction)->Result<RuntimeStatus>{
+    pub async fn action(&mut self,db:&Store,action:RuntimeAction)->Result<RuntimeStatus>{
         self.status();
         let bin=self.binary()?;
         if matches!(action,RuntimeAction::Stop){

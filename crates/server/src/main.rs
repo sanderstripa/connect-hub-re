@@ -9,9 +9,18 @@ struct Cli {
         long,
         global = true,
         env = "CONNECT_HUB_DATABASE",
-        default_value = "data/connect-hub.sqlite"
+        conflicts_with = "postgres_socket"
     )]
-    database: PathBuf,
+    database: Option<PathBuf>,
+    /// Local PostgreSQL Unix socket directory; defaults to SQLite if omitted.
+    #[arg(long,global=true,env="CONNECT_HUB_POSTGRES_SOCKET",requires_all=["postgres_database","postgres_user"])]
+    postgres_socket:Option<PathBuf>,
+    #[arg(long,global=true,env="CONNECT_HUB_POSTGRES_DATABASE",requires="postgres_socket")]
+    postgres_database:Option<String>,
+    #[arg(long,global=true,env="CONNECT_HUB_POSTGRES_USER",requires="postgres_socket")]
+    postgres_user:Option<String>,
+    #[arg(long,global=true,env="CONNECT_HUB_POSTGRES_PORT",requires="postgres_socket")]
+    postgres_port:Option<u16>,
     #[command(subcommand)]
     command: Command,
 }
@@ -99,6 +108,11 @@ enum Command {
         #[arg(long)]
         binary: PathBuf,
     },
+    /// Copy an offline Rust Edition SQLite backup into an empty PostgreSQL schema.
+    CopyToPostgres {
+        #[arg(long)]
+        source:PathBuf,
+    },
     /// Inspect a supplied existing SQLite database without modifying it or exporting credentials.
     InspectData {
         #[arg(long)]
@@ -113,37 +127,40 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let cli = Cli::parse();
+    let storage=match (cli.postgres_socket,cli.postgres_database,cli.postgres_user){
+        (Some(socket),Some(database),Some(user))=>Storage::Postgres{socket,database,user,port:cli.postgres_port.unwrap_or(5432)},
+        (None,None,None)=>Storage::Sqlite(cli.database.unwrap_or_else(||PathBuf::from("data/connect-hub.sqlite"))),
+        _=>anyhow::bail!("PostgreSQL requires socket, database and user"),
+    };
     match cli.command {
         Command::CreateAdmin { username } => {
             let pw =
                 rpassword::prompt_password("Choose administrator password (at least 12 bytes): ")?;
             let confirmation = rpassword::prompt_password("Confirm password: ")?;
             anyhow::ensure!(pw == confirmation, "passwords do not match");
-            let db = data::open(&cli.database).await?;
+            let db = storage.open(false).await?;
             auth::create_admin(&db, &username, pw).await?;
             println!("Administrator created. Start the server with connect-hub serve.");
+        }
+        Command::CopyToPostgres{source}=>{
+            anyhow::ensure!(matches!(&storage,Storage::Postgres{..}),"select a PostgreSQL destination explicitly");
+            let db=storage.open(false).await?;
+            let report=data::copy_sqlite_to_postgres(&source,&db).await?;
+            println!("{}",serde_json::to_string_pretty(&report)?);
         }
         Command::InspectData { source } => {
             let inv = inspect::inventory(&source).await?;
             println!("{}", serde_json::to_string_pretty(&inv)?);
         }
         Command::CheckXray { binary } => {
-            anyhow::ensure!(
-                cli.database.is_file(),
-                "configuration database does not exist"
-            );
-            let db = data::open(&cli.database).await?;
+            let db = storage.open(true).await?;
             let config =
                 xray::render_local(&xray::stored_records(&db).await?, connect_hub_server::now())?;
             xray::verify(&binary, &config).await?;
             println!("Engine accepted the local candidate configuration.");
         }
         Command::RunXrayLocal { binary } => {
-            anyhow::ensure!(
-                cli.database.is_file(),
-                "configuration database does not exist"
-            );
-            let db = data::open(&cli.database).await?;
+            let db = storage.open(true).await?;
             let config =
                 xray::render_local(&xray::stored_records(&db).await?, connect_hub_server::now())?;
             let mut process = xray::RunningEngine::start(&binary, &config).await?;
@@ -178,10 +195,8 @@ async fn main() -> anyhow::Result<()> {
                 api_only || ui_dir.join("index.html").is_file(),
                 "UI is not built: run trunk build in crates/web, or use --api-only"
             );
-            let db = data::open(&cli.database).await?;
-            let admin_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM administrators")
-                .fetch_one(&db)
-                .await?;
+            let db = storage.open(false).await?;
+            let admin_count = data::admin_count(&db).await?;
             anyhow::ensure!(
                 admin_count > 0,
                 "create an administrator before starting: connect-hub create-admin --username admin"
@@ -217,6 +232,15 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+enum Storage {Sqlite(PathBuf),Postgres{socket:PathBuf,database:String,user:String,port:u16}}
+impl Storage{
+    async fn open(&self,existing:bool)->anyhow::Result<data::Store>{
+        match self{
+            Self::Sqlite(path)=>{if existing{anyhow::ensure!(path.is_file(),"configuration database does not exist");}data::open(path).await}
+            Self::Postgres{socket,database,user,port}=>data::open_postgres(socket,*port,database,user).await,
+        }
+    }
 }
 async fn shutdown() {
     #[cfg(unix)]

@@ -10,7 +10,7 @@ use tower::ServiceExt;
 
 const ORIGIN: &str = "http://127.0.0.1:8080";
 const PASSWORD: &str = "local-test-only-password";
-async fn app() -> (tempfile::TempDir, Router, sqlx::SqlitePool) {
+async fn app() -> (tempfile::TempDir, Router, data::Store) {
     let directory = tempfile::tempdir().unwrap();
     let db = data::open(&directory.path().join("data.sqlite"))
         .await
@@ -113,7 +113,7 @@ async fn authentication_origin_and_revocation() {
     );
     let cookie = login(&app).await;
     let stored: String = sqlx::query_scalar("SELECT token_hash FROM sessions")
-        .fetch_one(&db)
+        .fetch_one(db.sqlite().unwrap())
         .await
         .unwrap();
     assert_ne!(stored, cookie.split_once('=').unwrap().1);
@@ -228,7 +228,7 @@ async fn configuration_round_trip_and_client_scope() {
         StatusCode::NO_CONTENT
     );
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clients")
-        .fetch_one(&db)
+        .fetch_one(db.sqlite().unwrap())
         .await
         .unwrap();
     assert_eq!(n, 0);

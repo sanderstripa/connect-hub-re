@@ -29,6 +29,10 @@ Open `http://127.0.0.1:8080`. Choose the administrator password interactively (n
 
 The development service is intended for loopback only. A deployment-grade TLS interface, restricted service account, operating system integrations and release installer are later migration milestones. For API-only development use `serve --api-only`. Browser mutations must have the configured exact origin (`--origin`); HTTPS origins use secure session cookies.
 
+## Storage backends
+
+SQLite remains the default. PostgreSQL uses the same typed CRUD, authentication and runtime snapshot interface over a local Unix socket, with an independent schema and SQLx migrations. See [PostgreSQL storage](docs/postgres.md) for explicit configuration, the restricted role requirement and offline transfer from a Rust Edition SQLite backup. Remote PostgreSQL and the original panel database import are not yet implemented.
+
 ## Local engine development
 
 Use an explicitly supplied, checksum-verified Xray executable. Run the server with `serve --xray-binary /path/to/xray` to enable the core controls on the dashboard. Without that argument the controls remain unavailable.

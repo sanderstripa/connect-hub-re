@@ -4,7 +4,7 @@ use connect_hub_domain::{Client,Connection,Protocol,RuntimeAction,RuntimePhase,R
 use rand_core::{OsRng,RngCore};
 use serde::Deserialize;
 use serde_json::{Value,json};
-use sqlx::SqlitePool;
+use crate::data::Store;
 use sha2::{Digest,Sha256};
 use std::{collections::HashSet,net::{IpAddr,SocketAddr},path::{Path,PathBuf},time::Duration,io::Write,process::Stdio};
 use tempfile::TempDir;
@@ -274,7 +274,7 @@ impl Hy2Runtime{
         let mut rows=Vec::new();
         for r in &self.active{rows.push(r.stats().await?);}Ok(rows)
     }
-    pub async fn action(&mut self,db:&SqlitePool,action:RuntimeAction)->Result<RuntimeStatus>{
+    pub async fn action(&mut self,db:&Store,action:RuntimeAction)->Result<RuntimeStatus>{
         self.status();
         let options=self.options.clone().ok_or("Hysteria2 executable, TLS and local targets are not configured")?;
         if matches!(action,RuntimeAction::Stop){self.stop_all().await?;self.clear(RuntimePhase::Stopped,None);return Ok(self.status());}

@@ -2,7 +2,7 @@
 //! DNS resolution, arbitrary destination requests, or public listening.
 use connect_hub_domain::{Connection,Client,ForwardStats,Protocol,RuntimeAction,RuntimePhase,RuntimeStatus};
 use serde::Deserialize;
-use sqlx::SqlitePool;
+use crate::data::Store;
 use std::{collections::{HashMap,HashSet},net::{SocketAddr,Ipv4Addr},sync::{Arc,atomic::{AtomicU64,AtomicUsize,Ordering}},time::Duration};
 use tokio::{io::{AsyncRead,AsyncReadExt,AsyncWrite,AsyncWriteExt},net::{TcpListener,TcpStream,UdpSocket},sync::{mpsc,oneshot},task::{JoinHandle,JoinSet},time::{Instant,timeout,sleep_until}};
 type Result<T>=std::result::Result<T,String>;
@@ -153,7 +153,7 @@ impl ForwardRuntime{
     pub fn running(&mut self)->bool{self.status().phase==RuntimePhase::Running}
     async fn stop_all(&mut self){for r in &mut self.active{r.stop().await;}self.active.clear();}
     pub fn stats(&mut self)->Result<Vec<ForwardStats>>{self.status();if self.active.is_empty(){return Err("fixed forwarding is not running".into());}Ok(self.active.iter().map(Running::stats).collect())}
-    pub async fn action(&mut self,db:&SqlitePool,action:RuntimeAction)->Result<RuntimeStatus>{
+    pub async fn action(&mut self,db:&Store,action:RuntimeAction)->Result<RuntimeStatus>{
         self.status();
         let o=self.options.clone().ok_or("fixed forwarding requires an explicit local target allowlist")?;
         if matches!(action,RuntimeAction::Stop){self.stop_all().await;self.clear(RuntimePhase::Stopped,None);return Ok(self.status());}

@@ -1,7 +1,7 @@
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use crate::data::{Store,with_pool};
 use uuid::Uuid;
 
 pub const SESSION_SECONDS: i64 = 12 * 60 * 60;
@@ -67,7 +67,7 @@ fn valid_token(token: &str) -> bool {
 }
 
 pub async fn create_admin(
-    db: &SqlitePool,
+    db: &Store,
     username: &str,
     password: String,
 ) -> Result<(), AuthError> {
@@ -78,15 +78,15 @@ pub async fn create_admin(
         return Err(AuthError::Password);
     }
     let hash = hash(password).await?;
-    let result = sqlx::query(
-        "INSERT INTO administrators (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)",
+    let result = with_pool!(db, |pool| sqlx::query(
+        "INSERT INTO administrators (id, username, password_hash, created_at) VALUES ($1, $2, $3, $4)",
     )
     .bind(Uuid::new_v4().to_string())
     .bind(username)
     .bind(hash)
     .bind(crate::now())
-    .execute(db)
-    .await;
+    .execute(pool)
+    .await.map(|_|()));
     match result {
         Ok(_) => Ok(()),
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Err(AuthError::Exists),
@@ -95,7 +95,7 @@ pub async fn create_admin(
 }
 
 pub async fn authenticate(
-    db: &SqlitePool,
+    db: &Store,
     username: &str,
     password: String,
     dummy_hash: &str,
@@ -104,10 +104,7 @@ pub async fn authenticate(
         return Err(AuthError::Invalid);
     }
     let admin: Option<(String, String)> =
-        sqlx::query_as("SELECT id, password_hash FROM administrators WHERE username=?")
-            .bind(username)
-            .fetch_optional(db)
-            .await?;
+        with_pool!(db, |pool| sqlx::query_as("SELECT id, password_hash FROM administrators WHERE username=$1").bind(username).fetch_optional(pool).await)?;
     let candidate = admin
         .as_ref()
         .map(|(_, hash)| hash.as_str())
@@ -116,36 +113,34 @@ pub async fn authenticate(
     let valid = verify(password, candidate).await?;
     let (id, _) = admin.filter(|_| valid).ok_or(AuthError::Invalid)?;
     let token = token();
-    let mut transaction = db.begin().await?;
-    sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
+    with_pool!(db, |pool| {
+    let mut transaction = pool.begin().await?;
+    sqlx::query("DELETE FROM sessions WHERE expires_at <= $1")
         .bind(crate::now())
         .execute(&mut *transaction)
         .await?;
-    sqlx::query("INSERT INTO sessions (token_hash, administrator_id, expires_at) VALUES(?, ?, ?)")
+    sqlx::query("INSERT INTO sessions (token_hash, administrator_id, expires_at) VALUES($1, $2, $3)")
         .bind(fingerprint(&token))
         .bind(id)
         .bind(crate::now() + SESSION_SECONDS)
         .execute(&mut *transaction)
         .await?;
-    transaction.commit().await?;
+    transaction.commit().await
+    })?;
     Ok(token)
 }
 
-pub async fn identity(db: &SqlitePool, token: &str) -> Result<String, AuthError> {
+pub async fn identity(db: &Store, token: &str) -> Result<String, AuthError> {
     if !valid_token(token) {
         return Err(AuthError::Invalid);
     }
-    sqlx::query_scalar("SELECT administrators.username FROM administrators JOIN sessions ON administrators.id=sessions.administrator_id WHERE token_hash=? AND expires_at>?")
-        .bind(fingerprint(token)).bind(crate::now()).fetch_optional(db).await?.ok_or(AuthError::Invalid)
+    with_pool!(db, |pool| sqlx::query_scalar("SELECT administrators.username FROM administrators JOIN sessions ON administrators.id=sessions.administrator_id WHERE token_hash=$1 AND expires_at>$2").bind(fingerprint(token)).bind(crate::now()).fetch_optional(pool).await)?.ok_or(AuthError::Invalid)
 }
-pub async fn revoke(db: &SqlitePool, token: &str) -> Result<(), AuthError> {
+pub async fn revoke(db: &Store, token: &str) -> Result<(), AuthError> {
     if !valid_token(token) {
         return Err(AuthError::Invalid);
     }
-    sqlx::query("DELETE FROM sessions WHERE token_hash=?")
-        .bind(fingerprint(token))
-        .execute(db)
-        .await?;
+    with_pool!(db, |pool| sqlx::query("DELETE FROM sessions WHERE token_hash=$1").bind(fingerprint(token)).execute(pool).await.map(|_|()))?;
     Ok(())
 }
 pub fn cookie(token: &str, secure: bool, expired: bool) -> String {

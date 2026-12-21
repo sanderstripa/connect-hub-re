@@ -7,7 +7,7 @@ Functional baseline: Connect Hub 1.3.1. This document distinguishes implemented 
 | Rust workspace, versioned control plane | Initial implementation | Build Linux amd64/arm64; graceful shutdown |
 | Authentication | Initial implementation | Verify session revocation, origin checks, brute-force limits, TLS and credential recovery |
 | SQLite | Initial implementation | Persistence, backup/recovery, migration/restart tests |
-| PostgreSQL | Pending | Schema parity, transactions and database portability |
+| PostgreSQL | Initial typed PostgreSQL storage via local Unix socket, schema migration, consistent snapshots and offline SQLite-to-PostgreSQL copy | Remote verified TLS, production backup/restore, larger datasets, multi-process deployment, original database import mapping |
 | Connections and clients | Metadata and CRUD implemented | Preserve real protocol parameters and secret values; quota, expiry, statistics, link generation and enforcement |
 | Xray — SOCKS, VLESS, HTTP | Local adapter and authenticated process-control API; typed transport settings | Public listener policy, full TLS/REALITY interoperability, atomic apply/rollback, stats and quota/expiry enforcement |
 | VMess, Trojan, Shadowsocks | Initial local adapter (single-account AEAD for Shadowsocks) | Full credentials, SS2022, traffic, stats and quota/expiry interoperability |

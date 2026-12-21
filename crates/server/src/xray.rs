@@ -202,7 +202,7 @@ pub fn render_local(records: &[(Connection, Vec<Client>)], now: i64) -> Result<V
 }
 
 pub async fn stored_records(
-    db: &sqlx::SqlitePool,
+    db: &crate::data::Store,
 ) -> Result<Vec<(Connection, Vec<Client>)>, crate::data::StoreError> {
     crate::data::runtime_snapshot(db).await
 }

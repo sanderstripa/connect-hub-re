@@ -1,0 +1,142 @@
+//! Integration against an isolated, private, disposable PostgreSQL server in CI.
+use axum::{Router,body::{Body,to_bytes},http::{Request,StatusCode,header}};
+use connect_hub_domain::{Client,Connection,ConnectionDraft,ClientDraft,Protocol,RuntimeStatus,RuntimePhase};
+use connect_hub_server::{auth,data,http,forward::ForwardOptions};
+use serde_json::{Value,json};
+use std::{path::PathBuf,time::Duration};
+use tokio::{net::{TcpListener,TcpStream},io::{AsyncReadExt,AsyncWriteExt},time::timeout};
+use tower::ServiceExt;
+const ORIGIN:&str="http://127.0.0.1:8080";
+const PASSWORD:&str="postgres-fixture-only-password";
+async fn call(
+    app: &Router,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    origin: Option<&str>,
+    body: Option<Value>,
+) -> axum::response::Response {
+    let mut b = Request::builder().method(method).uri(path);
+    if let Some(c) = cookie {
+        b = b.header(header::COOKIE, c);
+    }
+    if let Some(o) = origin {
+        b = b.header(header::ORIGIN, o);
+    }
+    let body = if let Some(value) = body {
+        b = b.header(header::CONTENT_TYPE, "application/json");
+        Body::from(value.to_string())
+    } else {
+        Body::empty()
+    };
+    app.clone().oneshot(b.body(body).unwrap()).await.unwrap()
+}
+async fn body<T: serde::de::DeserializeOwned>(response: axum::response::Response) -> T {
+    serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap()).unwrap()
+}
+async fn login(app: &Router) -> String {
+    let response = call(
+        app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(ORIGIN),
+        Some(json!({"username":"admin","password":PASSWORD})),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let set_cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Strict"));
+    set_cookie.split(';').next().unwrap().to_owned()
+}
+async fn target()->data::Store{
+    let path=PathBuf::from(std::env::var("CONNECT_HUB_PG_TEST_SOCKET").expect("private disposable socket fixture"));
+    let port=std::env::var("CONNECT_HUB_PG_TEST_PORT").unwrap().parse().unwrap();
+    data::open_postgres(&path,port,"ch_fixture_db","ch_fixture").await.unwrap()
+}
+#[tokio::test]
+#[ignore="requires a dedicated disposable PostgreSQL cluster"]
+async fn postgres_copy_api_runtime_and_reopen(){
+    let pg=target().await;
+    assert!(pg.is_postgres());assert_eq!(data::admin_count(&pg).await.unwrap(),0);
+    data::ping(&pg).await.unwrap();
+    let dir=tempfile::tempdir().unwrap();
+    let source=dir.path().join("source.sqlite");
+    let sqlite=data::open(&source).await.unwrap();
+    auth::create_admin(&sqlite,"admin",PASSWORD.into()).await.unwrap();
+    let dummy=auth::hash("dummy-password-only".into()).await.unwrap();
+    let session=auth::authenticate(&sqlite,"admin",PASSWORD.into(),&dummy).await.unwrap();
+    let mut fixtures=Vec::new();
+    for (i,proto) in Protocol::ALL.into_iter().enumerate(){
+        let draft=ConnectionDraft{name:format!("source-{i}"),protocol:proto,listen:"127.0.0.1".parse().unwrap(),port:20000+i as u16,enabled:false,settings:json!({"fixture":{"index":i,"unknown":"проверка"}})};
+        let c=data::create_connection(&sqlite,draft).await.unwrap();
+        let client=data::create_client(&sqlite,&c.id,ClientDraft{name:format!("device-{i}"),enabled:i%2==0,quota_bytes:Some(9_000_000_000),expires_at:Some(4_000_000_000),credentials:json!({"key":format!("synthetic-only-{i}"),"other":[true,null]})}).await.unwrap();
+        fixtures.push((c,client));
+    }
+    let before=data::runtime_snapshot(&sqlite).await.unwrap();
+    sqlite.close().await;
+    let original=std::fs::read(&source).unwrap();
+
+    // A corrupted offline copy with a PostgreSQL-incompatible text ID fails
+    // after prior inserts; PostgreSQL must roll the entire import back.
+    let bad=dir.path().join("bad.sqlite");
+    std::fs::copy(&source,&bad).unwrap();
+    let corrupt=data::open(&bad).await.unwrap();
+    sqlx::query("UPDATE clients SET id=$1 WHERE id=$2").bind("invalid\0id").bind(&fixtures[0].1.id).execute(corrupt.sqlite().unwrap()).await.unwrap();
+    corrupt.close().await;
+    assert!(data::copy_sqlite_to_postgres(&bad,&pg).await.is_err());
+    assert_eq!(data::admin_count(&pg).await.unwrap(),0);
+    assert!(data::runtime_snapshot(&pg).await.unwrap().is_empty());
+
+    let report=data::copy_sqlite_to_postgres(&source,&pg).await.unwrap();
+    assert_eq!((report.administrators,report.connections,report.clients,report.sessions_not_copied),(1,13,13,1));
+    assert_eq!(original,std::fs::read(&source).unwrap(),"source was modified");
+    assert_eq!(before,data::runtime_snapshot(&pg).await.unwrap(),"configuration or credential parity failed");
+    assert!(auth::identity(&pg,&session).await.is_err(),"old SQLite session leaked into PostgreSQL");
+    assert!(data::copy_sqlite_to_postgres(&source,&pg).await.is_err(),"nonempty destination overwritten");
+    assert_eq!(before,data::runtime_snapshot(&pg).await.unwrap());
+
+    let target_socket=TcpListener::bind("127.0.0.1:0").await.unwrap();let echo_addr=target_socket.local_addr().unwrap();
+    let echo_task=tokio::spawn(async move{let (mut s,_)=target_socket.accept().await.unwrap();let (mut r,mut w)=s.split();tokio::io::copy(&mut r,&mut w).await.unwrap();});
+    let options=ForwardOptions{local_targets:vec![echo_addr]};
+    let app=http::router(http::AppState::with_networks(pg.clone(),ORIGIN.into(),None,None,false,None,None,None,None,None,Some(options)).await.unwrap(),None);
+    assert_eq!(call(&app,"GET","/api/v1/health",None,None,None).await.status(),StatusCode::OK);
+    let cookie=login(&app).await;
+    let dashboard:Value=body(call(&app,"GET","/api/v1/dashboard",Some(&cookie),None,None).await).await;
+    assert_eq!(dashboard["connections"],13);assert_eq!(dashboard["clients"],13);
+    let old=&fixtures[0].0;let client=&fixtures[0].1;
+    let path=format!("/api/v1/connections/{}",old.id);
+    let mut updated=client.config.clone();updated.name="renamed-device".into();
+    let response=call(&app,"PUT",&format!("{path}/clients/{}",client.id),Some(&cookie),Some(ORIGIN),Some(serde_json::to_value(updated).unwrap())).await;
+    assert_eq!(response.status(),StatusCode::OK);
+    let changed:Client=body(response).await;assert_eq!(changed.config.name,"renamed-device");
+    assert_eq!(call(&app,"DELETE",&path,Some(&cookie),Some(ORIGIN),None).await.status(),StatusCode::NO_CONTENT);
+    assert!(data::get_client(&pg,&old.id,&client.id).await.is_err(),"foreign key cascade failed");
+    // Run native forwarding from the PostgreSQL-backed runtime snapshot.
+    let port=loop{let socket=TcpListener::bind("127.0.0.1:0").await.unwrap();let p=socket.local_addr().unwrap().port();if !(20000..20013).contains(&p){break p;}};
+    let create=call(&app,"POST","/api/v1/connections",Some(&cookie),Some(ORIGIN),Some(json!({"name":"postgres-forward","protocol":"dokodemo-door","listen":"127.0.0.1","port":port,"enabled":true,"settings":{"address":"127.0.0.1","port":echo_addr.port(),"network":"tcp"}}))).await;
+    assert_eq!(create.status(),StatusCode::CREATED);
+    let created:Connection=body(create).await;
+    let response=call(&app,"POST","/api/v1/runtime/forward",Some(&cookie),Some(ORIGIN),Some(json!("start"))).await;
+    assert_eq!(response.status(),StatusCode::OK);
+    let running:RuntimeStatus=body(response).await;assert_eq!(running.phase,RuntimePhase::Running);
+    timeout(Duration::from_secs(3),async{
+        let mut s=TcpStream::connect(("127.0.0.1",port)).await.unwrap();s.write_all(b"pg-proof").await.unwrap();
+        let mut reply=[0;8];s.read_exact(&mut reply).await.unwrap();assert_eq!(&reply,b"pg-proof");
+    }).await.unwrap();
+    let response=call(&app,"POST","/api/v1/runtime/forward",Some(&cookie),Some(ORIGIN),Some(json!("stop"))).await;
+    assert_eq!(response.status(),StatusCode::OK);
+    assert_eq!(call(&app,"POST","/api/v1/auth/logout",Some(&cookie),Some(ORIGIN),None).await.status(),StatusCode::NO_CONTENT);
+    assert_eq!(call(&app,"GET","/api/v1/dashboard",Some(&cookie),None,None).await.status(),StatusCode::UNAUTHORIZED);
+    drop(app);pg.close().await;echo_task.abort();
+    let reopened=target().await;
+    assert_eq!(data::get_connection(&reopened,&created.id).await.unwrap(),created);
+    assert_eq!(data::admin_count(&reopened).await.unwrap(),1);
+    let after=data::dashboard(&reopened).await.unwrap();assert_eq!((after.connections,after.clients,after.enabled_connections),(13,12,1));
+    reopened.close().await;
+}

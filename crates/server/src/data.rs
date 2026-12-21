@@ -2,7 +2,8 @@ use connect_hub_domain::{
     Client, ClientDraft, Connection, ConnectionDraft, Dashboard, ValidationError,
 };
 use sqlx::{
-    FromRow, SqlitePool,
+    FromRow, SqlitePool, PgPool,
+    postgres::{PgConnectOptions,PgPoolOptions,PgSslMode},
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
 use std::{path::Path, time::Duration};
@@ -21,6 +22,26 @@ pub enum StoreError {
     #[error(transparent)]
     Sql(#[from] sqlx::Error),
 }
+
+/// Both backends share one typed store contract; queries use bound parameters.
+#[derive(Clone)]
+pub enum Store { Sqlite(SqlitePool), Postgres(PgPool) }
+impl Store {
+    pub fn sqlite(&self)->Option<&SqlitePool>{if let Self::Sqlite(p)=self{Some(p)}else{None}}
+    pub fn postgres(&self)->Option<&PgPool>{if let Self::Postgres(p)=self{Some(p)}else{None}}
+    pub fn is_postgres(&self)->bool{matches!(self,Self::Postgres(_))}
+    pub async fn close(&self){match self{Self::Sqlite(p)=>p.close().await,Self::Postgres(p)=>p.close().await}}
+}
+/// Expand each statically checked query against the concrete database driver.
+macro_rules! with_pool {
+    ($db:expr, |$pool:ident| $body:expr) => {
+        match $db {
+            $crate::data::Store::Sqlite($pool) => $body,
+            $crate::data::Store::Postgres($pool) => $body,
+        }
+    };
+}
+pub(crate) use with_pool;
 
 /// The service owns this database. Never chmod a foreign directory or database.
 fn prepare_private_file(path: &Path) -> anyhow::Result<()> {
@@ -59,7 +80,7 @@ fn prepare_private_file(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn open(path: &Path) -> anyhow::Result<SqlitePool> {
+pub async fn open(path: &Path) -> anyhow::Result<Store> {
     prepare_private_file(path)?;
     let options = SqliteConnectOptions::new()
         .filename(path)
@@ -72,10 +93,44 @@ pub async fn open(path: &Path) -> anyhow::Result<SqlitePool> {
         .connect_with(options)
         .await?;
     sqlx::migrate!().run(&pool).await?;
-    Ok(pool)
+    Ok(Store::Sqlite(pool))
 }
 
-#[derive(FromRow)]
+/// Operator-provisioned database and restricted owner role, via a Unix socket.
+/// No connection string or password is accepted on the command line.
+pub async fn open_postgres(socket:&Path,port:u16,database:&str,user:&str)->anyhow::Result<Store>{
+    anyhow::ensure!(cfg!(unix),"local PostgreSQL requires Unix domain sockets");
+    anyhow::ensure!(socket.is_absolute()&&socket.is_dir()&&port!=0,"PostgreSQL requires an absolute Unix socket directory and nonzero port");
+    anyhow::ensure!(!database.is_empty()&&!matches!(database,"postgres"|"template0"|"template1")&&!user.is_empty(),"select a dedicated PostgreSQL database and restricted role");
+    let options=PgConnectOptions::new_without_pgpass().socket(socket).port(port).database(database).username(user)
+        .ssl_mode(PgSslMode::Disable).application_name("connect-hub-re")
+        .options([("search_path","connect_hub_re,pg_catalog"),("statement_timeout","10000"),("lock_timeout","5000")]);
+    let pool=PgPoolOptions::new().max_connections(5).acquire_timeout(Duration::from_secs(8))
+        .after_connect(|conn,_|Box::pin(async move{
+            sqlx::query("SET search_path TO connect_hub_re, pg_catalog").execute(&mut *conn).await?;
+            Ok(())
+        })).connect_with(options).await.map_err(|_|anyhow::anyhow!("could not connect to the configured local PostgreSQL database"))?;
+    let (local,actual_db,role,restricted):(bool,String,String,bool)=sqlx::query_as(
+        "SELECT inet_server_addr() IS NULL, current_database()::text, current_user::text, NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls) FROM pg_catalog.pg_roles WHERE rolname=current_user")
+        .fetch_one(&pool).await?;
+    anyhow::ensure!(local&&actual_db==database&&role==user&&restricted,"PostgreSQL requires a local socket, the selected database and an unprivileged owner role");
+    sqlx::query("CREATE SCHEMA IF NOT EXISTS connect_hub_re").execute(&pool).await?;
+    let owned:bool=sqlx::query_scalar("SELECT nspowner=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=current_user) FROM pg_catalog.pg_namespace WHERE nspname='connect_hub_re'")
+        .fetch_one(&pool).await?;
+    anyhow::ensure!(owned,"connect_hub_re schema must belong to the configured role");
+    sqlx::query("REVOKE ALL ON SCHEMA connect_hub_re FROM PUBLIC").execute(&pool).await?;
+    sqlx::migrate!("./migrations-postgres").run(&pool).await?;
+    Ok(Store::Postgres(pool))
+}
+pub async fn ping(db:&Store)->Result<(),StoreError>{
+    with_pool!(db,|pool|sqlx::query("SELECT 1").execute(pool).await.map(|_|()))?;
+    Ok(())
+}
+pub async fn admin_count(db:&Store)->Result<i64,StoreError>{
+    Ok(with_pool!(db,|pool|sqlx::query_scalar("SELECT COUNT(*) FROM administrators").fetch_one(pool).await)?)
+}
+
+#[derive(Clone,FromRow)]
 struct ConnectionRow {
     id: String,
     name: String,
@@ -116,7 +171,7 @@ impl TryFrom<ConnectionRow> for Connection {
         })
     }
 }
-#[derive(FromRow)]
+#[derive(Clone,FromRow)]
 struct ClientRow {
     id: String,
     connection_id: String,
@@ -152,33 +207,28 @@ impl TryFrom<ClientRow> for Client {
     }
 }
 
-pub async fn list_connections(db: &SqlitePool) -> Result<Vec<Connection>, StoreError> {
-    sqlx::query_as::<_, ConnectionRow>("SELECT * FROM connections ORDER BY created_at, id")
-        .fetch_all(db)
-        .await?
+pub async fn list_connections(db: &Store) -> Result<Vec<Connection>, StoreError> {
+    with_pool!(db, |pool| sqlx::query_as::<_, ConnectionRow>("SELECT * FROM connections ORDER BY created_at, id").fetch_all(pool).await)?
         .into_iter()
         .map(TryInto::try_into)
         .collect()
 }
-pub async fn get_connection(db: &SqlitePool, id: &str) -> Result<Connection, StoreError> {
-    sqlx::query_as::<_, ConnectionRow>("SELECT * FROM connections WHERE id = ?")
-        .bind(id)
-        .fetch_optional(db)
-        .await?
+pub async fn get_connection(db: &Store, id: &str) -> Result<Connection, StoreError> {
+    with_pool!(db, |pool| sqlx::query_as::<_, ConnectionRow>("SELECT * FROM connections WHERE id = $1").bind(id).fetch_optional(pool).await)?
         .ok_or(StoreError::NotFound)?
         .try_into()
 }
 pub async fn create_connection(
-    db: &SqlitePool,
+    db: &Store,
     mut input: ConnectionDraft,
 ) -> Result<Connection, StoreError> {
     input.validate()?;
     input.name = input.name.trim().to_owned();
     let id = Uuid::new_v4().to_string();
     let now = crate::now();
-    sqlx::query("INSERT INTO connections (id, name, protocol, listen, port, enabled, settings, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    with_pool!(db, |pool| sqlx::query("INSERT INTO connections (id, name, protocol, listen, port, enabled, settings, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)")
         .bind(&id).bind(&input.name).bind(input.protocol.name()).bind(input.listen.to_string())
-        .bind(i64::from(input.port)).bind(input.enabled).bind(input.settings.to_string()).bind(now).bind(now).execute(db).await?;
+        .bind(i64::from(input.port)).bind(input.enabled).bind(input.settings.to_string()).bind(now).bind(now).execute(pool).await.map(|_|()))?;
     Ok(Connection {
         id,
         config: input,
@@ -187,55 +237,43 @@ pub async fn create_connection(
     })
 }
 pub async fn update_connection(
-    db: &SqlitePool,
+    db: &Store,
     id: &str,
     mut input: ConnectionDraft,
 ) -> Result<Connection, StoreError> {
     input.validate()?;
     input.name = input.name.trim().to_owned();
-    let result = sqlx::query("UPDATE connections SET name=?, protocol=?, listen=?, port=?, enabled=?, settings=?, updated_at=? WHERE id=?")
+    let result = with_pool!(db, |pool| sqlx::query("UPDATE connections SET name=$1, protocol=$2, listen=$3, port=$4, enabled=$5, settings=$6, updated_at=$7 WHERE id=$8")
         .bind(&input.name).bind(input.protocol.name()).bind(input.listen.to_string())
-        .bind(i64::from(input.port)).bind(input.enabled).bind(input.settings.to_string()).bind(crate::now()).bind(id).execute(db).await?;
-    if result.rows_affected() == 0 {
+        .bind(i64::from(input.port)).bind(input.enabled).bind(input.settings.to_string()).bind(crate::now()).bind(id).execute(pool).await.map(|r|r.rows_affected()))?;
+    if result == 0 {
         return Err(StoreError::NotFound);
     }
     get_connection(db, id).await
 }
-pub async fn delete_connection(db: &SqlitePool, id: &str) -> Result<(), StoreError> {
-    let result = sqlx::query("DELETE FROM connections WHERE id = ?")
-        .bind(id)
-        .execute(db)
-        .await?;
-    if result.rows_affected() == 0 {
+pub async fn delete_connection(db: &Store, id: &str) -> Result<(), StoreError> {
+    let result = with_pool!(db, |pool| sqlx::query("DELETE FROM connections WHERE id = $1").bind(id).execute(pool).await.map(|r|r.rows_affected()))?;
+    if result == 0 {
         Err(StoreError::NotFound)
     } else {
         Ok(())
     }
 }
 
-pub async fn list_clients(db: &SqlitePool, connection: &str) -> Result<Vec<Client>, StoreError> {
+pub async fn list_clients(db: &Store, connection: &str) -> Result<Vec<Client>, StoreError> {
     get_connection(db, connection).await?;
-    sqlx::query_as::<_, ClientRow>(
-        "SELECT * FROM clients WHERE connection_id=? ORDER BY created_at, id",
-    )
-    .bind(connection)
-    .fetch_all(db)
-    .await?
+    with_pool!(db, |pool| sqlx::query_as::<_, ClientRow>("SELECT * FROM clients WHERE connection_id=$1 ORDER BY created_at, id").bind(connection).fetch_all(pool).await)?
     .into_iter()
     .map(TryInto::try_into)
     .collect()
 }
-pub async fn get_client(db: &SqlitePool, connection: &str, id: &str) -> Result<Client, StoreError> {
-    sqlx::query_as::<_, ClientRow>("SELECT * FROM clients WHERE connection_id=? AND id=?")
-        .bind(connection)
-        .bind(id)
-        .fetch_optional(db)
-        .await?
+pub async fn get_client(db: &Store, connection: &str, id: &str) -> Result<Client, StoreError> {
+    with_pool!(db, |pool| sqlx::query_as::<_, ClientRow>("SELECT * FROM clients WHERE connection_id=$1 AND id=$2").bind(connection).bind(id).fetch_optional(pool).await)?
         .ok_or(StoreError::NotFound)?
         .try_into()
 }
 pub async fn create_client(
-    db: &SqlitePool,
+    db: &Store,
     connection: &str,
     mut input: ClientDraft,
 ) -> Result<Client, StoreError> {
@@ -243,10 +281,10 @@ pub async fn create_client(
     input.name = input.name.trim().to_owned();
     let id = Uuid::new_v4().to_string();
     let now = crate::now();
-    let result = sqlx::query("INSERT INTO clients (id, connection_id, name, enabled, quota_bytes, expires_at, credentials, created_at, updated_at) SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM connections WHERE id=?")
+    let result = with_pool!(db, |pool| sqlx::query("INSERT INTO clients (id, connection_id, name, enabled, quota_bytes, expires_at, credentials, created_at, updated_at) SELECT $1, id, $2, $3, $4, $5, $6, $7, $8 FROM connections WHERE id=$9")
         .bind(&id).bind(&input.name).bind(input.enabled).bind(input.quota_bytes).bind(input.expires_at)
-        .bind(input.credentials.to_string()).bind(now).bind(now).bind(connection).execute(db).await?;
-    if result.rows_affected() == 0 {
+        .bind(input.credentials.to_string()).bind(now).bind(now).bind(connection).execute(pool).await.map(|r|r.rows_affected()))?;
+    if result == 0 {
         return Err(StoreError::NotFound);
     }
     Ok(Client {
@@ -258,36 +296,32 @@ pub async fn create_client(
     })
 }
 pub async fn update_client(
-    db: &SqlitePool,
+    db: &Store,
     connection: &str,
     id: &str,
     mut input: ClientDraft,
 ) -> Result<Client, StoreError> {
     input.validate()?;
     input.name = input.name.trim().to_owned();
-    let result = sqlx::query("UPDATE clients SET name=?, enabled=?, quota_bytes=?, expires_at=?, credentials=?, updated_at=? WHERE connection_id=? AND id=?")
+    let result = with_pool!(db, |pool| sqlx::query("UPDATE clients SET name=$1, enabled=$2, quota_bytes=$3, expires_at=$4, credentials=$5, updated_at=$6 WHERE connection_id=$7 AND id=$8")
         .bind(&input.name).bind(input.enabled).bind(input.quota_bytes).bind(input.expires_at)
-        .bind(input.credentials.to_string()).bind(crate::now()).bind(connection).bind(id).execute(db).await?;
-    if result.rows_affected() == 0 {
+        .bind(input.credentials.to_string()).bind(crate::now()).bind(connection).bind(id).execute(pool).await.map(|r|r.rows_affected()))?;
+    if result == 0 {
         return Err(StoreError::NotFound);
     }
     get_client(db, connection, id).await
 }
-pub async fn delete_client(db: &SqlitePool, connection: &str, id: &str) -> Result<(), StoreError> {
-    let result = sqlx::query("DELETE FROM clients WHERE connection_id=? AND id=?")
-        .bind(connection)
-        .bind(id)
-        .execute(db)
-        .await?;
-    if result.rows_affected() == 0 {
+pub async fn delete_client(db: &Store, connection: &str, id: &str) -> Result<(), StoreError> {
+    let result = with_pool!(db, |pool| sqlx::query("DELETE FROM clients WHERE connection_id=$1 AND id=$2").bind(connection).bind(id).execute(pool).await.map(|r|r.rows_affected()))?;
+    if result == 0 {
         Err(StoreError::NotFound)
     } else {
         Ok(())
     }
 }
 
-pub async fn dashboard(db: &SqlitePool) -> Result<Dashboard, StoreError> {
-    let (connections, enabled_connections, clients): (i64, i64, i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM connections), (SELECT COUNT(*) FROM connections WHERE enabled=1), (SELECT COUNT(*) FROM clients)").fetch_one(db).await?;
+pub async fn dashboard(db: &Store) -> Result<Dashboard, StoreError> {
+    let (connections, enabled_connections, clients): (i64, i64, i64) = with_pool!(db, |pool| sqlx::query_as("SELECT (SELECT COUNT(*) FROM connections), (SELECT COUNT(*) FROM connections WHERE enabled), (SELECT COUNT(*) FROM clients)").fetch_one(pool).await)?;
     Ok(Dashboard {
         connections,
         clients,
@@ -297,11 +331,13 @@ pub async fn dashboard(db: &SqlitePool) -> Result<Dashboard, StoreError> {
     })
 }
 
-/// Take one consistent SQLite read transaction for a runtime candidate.
+/// Take one consistent read transaction for a runtime candidate.
 pub async fn runtime_snapshot(
-    db: &SqlitePool,
+    db: &Store,
 ) -> Result<Vec<(Connection, Vec<Client>)>, StoreError> {
-    let mut tx = db.begin().await?;
+    with_pool!(db, |pool| {
+    let mut tx = pool.begin().await?;
+    if db.is_postgres(){sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await?;}
     let connections = sqlx::query_as::<_, ConnectionRow>("SELECT * FROM connections ORDER BY id")
         .fetch_all(&mut *tx)
         .await?;
@@ -309,7 +345,7 @@ pub async fn runtime_snapshot(
     for row in connections {
         let connection: Connection = row.try_into()?;
         let clients = sqlx::query_as::<_, ClientRow>(
-            "SELECT * FROM clients WHERE connection_id=? ORDER BY id",
+            "SELECT * FROM clients WHERE connection_id=$1 ORDER BY id",
         )
         .bind(&connection.id)
         .fetch_all(&mut *tx)
@@ -321,4 +357,77 @@ pub async fn runtime_snapshot(
     }
     tx.commit().await?;
     Ok(snapshot)
+    })
+}
+
+/// Counts only; never export credential values or session tokens.
+#[derive(Debug,serde::Serialize)]
+pub struct CopyReport{pub administrators:usize,pub connections:usize,pub clients:usize,pub sessions_not_copied:i64}
+#[derive(FromRow)]
+struct AdminRow{id:String,username:String,password_hash:String,created_at:i64}
+
+/// Offline copy of an existing Rust Edition SQLite backup into an empty PostgreSQL
+/// schema. Exact IDs, timestamps, credentials and administrator hashes are retained;
+/// old sessions deliberately do not acquire privileges in the new database.
+pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result<CopyReport>{
+    use sqlx::{Connection as _,SqliteConnection};
+    let pool=target.postgres().ok_or_else(||anyhow::anyhow!("copy destination must be PostgreSQL"))?;
+    let meta=std::fs::symlink_metadata(source)?;
+    anyhow::ensure!(meta.is_file(),"source must be an existing regular SQLite backup");
+    #[cfg(unix)]{
+        use std::os::unix::fs::PermissionsExt;
+        anyhow::ensure!(meta.permissions().mode()&0o077==0,"SQLite backup must not allow group or other access");
+    }
+    let opts=SqliteConnectOptions::new().filename(source).read_only(true).create_if_missing(false).foreign_keys(true);
+    let mut sqlite=SqliteConnection::connect_with(&opts).await?;
+    sqlx::query("PRAGMA query_only=ON").execute(&mut sqlite).await?;
+    let mut read=sqlite.begin().await?;
+    let versions:Vec<(i64,bool,Vec<u8>)>=sqlx::query_as("SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version").fetch_all(&mut *read).await?;
+    let migrator=sqlx::migrate!();
+    anyhow::ensure!(versions.len()==migrator.iter().count()&&versions.iter().zip(migrator.iter()).all(|((version,success,checksum),m)|*success&&*version==m.version&&checksum.as_slice()==m.checksum.as_ref()),"unsupported source schema; select a current Rust Edition SQLite backup");
+    let (a,c,p,sessions):(i64,i64,i64,i64)=sqlx::query_as("SELECT (SELECT COUNT(*) FROM administrators),(SELECT COUNT(*) FROM connections),(SELECT COUNT(*) FROM clients),(SELECT COUNT(*) FROM sessions)").fetch_one(&mut *read).await?;
+    anyhow::ensure!(a<=1024&&c<=10000&&p<=100000,"source inventory exceeds the initial offline copy limits");
+    let bytes:i64=sqlx::query_scalar("SELECT COALESCE((SELECT SUM(length(CAST(settings AS BLOB))) FROM connections),0)+COALESCE((SELECT SUM(length(CAST(credentials AS BLOB))) FROM clients),0)+COALESCE((SELECT SUM(length(CAST(password_hash AS BLOB))) FROM administrators),0)").fetch_one(&mut *read).await?;
+    anyhow::ensure!(bytes<=64*1024*1024,"source credential and settings inventory exceeds 64 MiB limit");
+    let admins=sqlx::query_as::<_,AdminRow>("SELECT id,username,password_hash,created_at FROM administrators ORDER BY id").fetch_all(&mut *read).await?;
+    let connections=sqlx::query_as::<_,ConnectionRow>("SELECT * FROM connections ORDER BY id").fetch_all(&mut *read).await?;
+    let clients=sqlx::query_as::<_,ClientRow>("SELECT * FROM clients ORDER BY id").fetch_all(&mut *read).await?;
+    read.rollback().await?;
+    let ids:std::collections::HashSet<&str>=connections.iter().map(|r|r.id.as_str()).collect();
+    for r in &connections{let _:Connection=r.clone().try_into().map_err(|_|anyhow::anyhow!("invalid source connection record"))?;}
+    for r in &clients{
+        anyhow::ensure!(ids.contains(r.connection_id.as_str()),"source has an orphaned client record");
+        let _:Client=r.clone().try_into().map_err(|_|anyhow::anyhow!("invalid source client record"))?;
+    }
+    for r in &admins{
+        anyhow::ensure!((3..=64).contains(&r.username.len())&&r.username.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'.'|b'-'|b'_')),"invalid source administrator name");
+        let hash=argon2::PasswordHash::new(&r.password_hash).map_err(|_|anyhow::anyhow!("invalid source administrator hash"))?;
+        anyhow::ensure!(hash.algorithm.as_str()=="argon2id","unsupported source administrator hash");
+    }
+    let mut write=pool.begin().await?;
+    // Lock all destination tables before determining emptiness: another process
+    // cannot insert into any of them between this check and commit.
+    sqlx::query("LOCK TABLE administrators, sessions, connections, clients IN EXCLUSIVE MODE").execute(&mut *write).await?;
+    let empty:bool=sqlx::query_scalar("SELECT NOT (EXISTS(SELECT 1 FROM administrators) OR EXISTS(SELECT 1 FROM sessions) OR EXISTS(SELECT 1 FROM connections) OR EXISTS(SELECT 1 FROM clients))").fetch_one(&mut *write).await?;
+    anyhow::ensure!(empty,"PostgreSQL destination is not empty; copy refused");
+    // Map database errors to messages without query values or constraint details.
+    for r in &admins{
+        sqlx::query("INSERT INTO administrators(id,username,password_hash,created_at) VALUES($1,$2,$3,$4)")
+            .bind(&r.id).bind(&r.username).bind(&r.password_hash).bind(r.created_at).execute(&mut *write).await
+            .map_err(|_|anyhow::anyhow!("administrator copy failed; transaction rolled back"))?;
+    }
+    for r in &connections{
+        sqlx::query("INSERT INTO connections(id,name,protocol,listen,port,enabled,settings,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+            .bind(&r.id).bind(&r.name).bind(&r.protocol).bind(&r.listen).bind(r.port).bind(r.enabled).bind(&r.settings).bind(r.created_at).bind(r.updated_at).execute(&mut *write).await
+            .map_err(|_|anyhow::anyhow!("connection copy failed; transaction rolled back"))?;
+    }
+    for r in &clients{
+        sqlx::query("INSERT INTO clients(id,connection_id,name,enabled,quota_bytes,expires_at,credentials,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+            .bind(&r.id).bind(&r.connection_id).bind(&r.name).bind(r.enabled).bind(r.quota_bytes).bind(r.expires_at).bind(&r.credentials).bind(r.created_at).bind(r.updated_at).execute(&mut *write).await
+            .map_err(|_|anyhow::anyhow!("client copy failed; transaction rolled back"))?;
+    }
+    let actual:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT COUNT(*) FROM administrators),(SELECT COUNT(*) FROM connections),(SELECT COUNT(*) FROM clients)").fetch_one(&mut *write).await?;
+    anyhow::ensure!(actual==(a,c,p),"destination counts differ; transaction rolled back");
+    write.commit().await.map_err(|_|anyhow::anyhow!("copy commit failed; inspect destination before retrying"))?;
+    Ok(CopyReport{administrators:admins.len(),connections:connections.len(),clients:clients.len(),sessions_not_copied:sessions})
 }

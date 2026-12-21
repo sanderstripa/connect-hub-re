@@ -4,7 +4,7 @@ use connect_hub_domain::{Client, Connection, Protocol, RuntimeAction, RuntimePha
 use rand_core::{OsRng, RngCore};
 use serde::Deserialize;
 use serde_json::{Value,json};
-use sqlx::SqlitePool;
+use crate::data::Store;
 use std::{collections::{BTreeMap,HashSet}, io::Write as _, net::{IpAddr,SocketAddr}, path::{Path,PathBuf}, process::Stdio, time::Duration};
 use tempfile::TempDir;
 use tokio::{net::{TcpListener,UdpSocket},process::{Child,Command},time::{sleep,timeout}};
@@ -268,7 +268,7 @@ impl TuicRuntime{
     pub async fn stats(&mut self)->Result<Vec<TuicUserStats>>{
         self.status();self.active.as_ref().ok_or("TUIC engine is not running")?.stats().await
     }
-    pub async fn action(&mut self,db:&SqlitePool,action:RuntimeAction)->Result<RuntimeStatus>{
+    pub async fn action(&mut self,db:&Store,action:RuntimeAction)->Result<RuntimeStatus>{
         self.status();
         let options=self.options.clone().ok_or("TUIC executable and certificate not configured")?;
         if matches!(action,RuntimeAction::Stop){

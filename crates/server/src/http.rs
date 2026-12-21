@@ -10,7 +10,7 @@ use connect_hub_domain::{
     ForwardStats, Hy2Credentials, Hy2Profile, Hy2ProfileRequest, Hy2UserStats, AwgCredentials, AwgPeerStats, AwgProfile, AwgProfileRequest, Client, ClientDraft, Connection, ConnectionDraft, Dashboard, ErrorBody, Health, Identity,
     LoginRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, RuntimeAction, RuntimeStatus, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKeyRequest, SudokuDeviceKey, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
 };
-use sqlx::SqlitePool;
+use crate::data::Store;
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -21,7 +21,7 @@ use tokio::sync::{Mutex, Semaphore};
 use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer, trace::TraceLayer};
 
 pub struct AppState {
-    pub db: SqlitePool,
+    pub db: Store,
     origin: String,
     secure_cookie: bool,
     dummy_hash: String,
@@ -43,28 +43,28 @@ impl Engines{
     fn running(&mut self)->bool{self.xray.running()||self.sudoku.running()||self.mtproto.running()||self.tuic.running()||self.awg.running()||self.hy2.running()||self.wg.running()||self.forward.running()}
 }
 impl AppState {
-    pub async fn new(db: SqlitePool, origin: String) -> anyhow::Result<Arc<Self>> {
+    pub async fn new(db: Store, origin: String) -> anyhow::Result<Arc<Self>> {
         Self::with_xray(db, origin, None).await
     }
-    pub async fn with_xray(db: SqlitePool, origin: String, binary: Option<PathBuf>) -> anyhow::Result<Arc<Self>> {
+    pub async fn with_xray(db: Store, origin: String, binary: Option<PathBuf>) -> anyhow::Result<Arc<Self>> {
         Self::with_engines(db, origin, binary, None, false).await
     }
-    pub async fn with_engines(db:SqlitePool, origin:String, xray:Option<PathBuf>, sudoku:Option<PathBuf>, allow_sudoku_wildcard:bool)->anyhow::Result<Arc<Self>>{
+    pub async fn with_engines(db:Store, origin:String, xray:Option<PathBuf>, sudoku:Option<PathBuf>, allow_sudoku_wildcard:bool)->anyhow::Result<Arc<Self>>{
         Self::with_all_engines(db,origin,xray,sudoku,allow_sudoku_wildcard,None).await
     }
-    pub async fn with_all_engines(db:SqlitePool, origin:String, xray:Option<PathBuf>, sudoku:Option<PathBuf>, allow_sudoku_wildcard:bool, mtproto:Option<PathBuf>)->anyhow::Result<Arc<Self>>{
+    pub async fn with_all_engines(db:Store, origin:String, xray:Option<PathBuf>, sudoku:Option<PathBuf>, allow_sudoku_wildcard:bool, mtproto:Option<PathBuf>)->anyhow::Result<Arc<Self>>{
         Self::with_tuic(db,origin,xray,sudoku,allow_sudoku_wildcard,mtproto,None).await
     }
-    pub async fn with_tuic(db:SqlitePool, origin:String, xray:Option<PathBuf>, sudoku:Option<PathBuf>, allow_sudoku_wildcard:bool, mtproto:Option<PathBuf>, tuic:Option<tuic::TuicOptions>)->anyhow::Result<Arc<Self>>{
+    pub async fn with_tuic(db:Store, origin:String, xray:Option<PathBuf>, sudoku:Option<PathBuf>, allow_sudoku_wildcard:bool, mtproto:Option<PathBuf>, tuic:Option<tuic::TuicOptions>)->anyhow::Result<Arc<Self>>{
         Self::with_awg(db,origin,xray,sudoku,allow_sudoku_wildcard,mtproto,tuic,None).await
     }
-    pub async fn with_awg(db:SqlitePool, origin:String, xray:Option<PathBuf>, sudoku:Option<PathBuf>, allow_sudoku_wildcard:bool, mtproto:Option<PathBuf>, tuic:Option<tuic::TuicOptions>, awg:Option<awg::AwgOptions>)->anyhow::Result<Arc<Self>>{
+    pub async fn with_awg(db:Store, origin:String, xray:Option<PathBuf>, sudoku:Option<PathBuf>, allow_sudoku_wildcard:bool, mtproto:Option<PathBuf>, tuic:Option<tuic::TuicOptions>, awg:Option<awg::AwgOptions>)->anyhow::Result<Arc<Self>>{
         Self::with_hy2(db,origin,xray,sudoku,allow_sudoku_wildcard,mtproto,tuic,awg,None).await
     }
-    pub async fn with_hy2(db:SqlitePool, origin:String, xray:Option<PathBuf>, sudoku:Option<PathBuf>, allow_sudoku_wildcard:bool, mtproto:Option<PathBuf>, tuic:Option<tuic::TuicOptions>, awg:Option<awg::AwgOptions>, hy2:Option<hy2::Hy2Options>)->anyhow::Result<Arc<Self>>{
+    pub async fn with_hy2(db:Store, origin:String, xray:Option<PathBuf>, sudoku:Option<PathBuf>, allow_sudoku_wildcard:bool, mtproto:Option<PathBuf>, tuic:Option<tuic::TuicOptions>, awg:Option<awg::AwgOptions>, hy2:Option<hy2::Hy2Options>)->anyhow::Result<Arc<Self>>{
         Self::with_networks(db,origin,xray,sudoku,allow_sudoku_wildcard,mtproto,tuic,awg,hy2,None,None).await
     }
-    pub async fn with_networks(db:SqlitePool, origin:String, xray:Option<PathBuf>, sudoku:Option<PathBuf>, allow_sudoku_wildcard:bool, mtproto:Option<PathBuf>, tuic:Option<tuic::TuicOptions>, awg:Option<awg::AwgOptions>, hy2:Option<hy2::Hy2Options>, wg:Option<awg::AwgOptions>, forward:Option<forward::ForwardOptions>)->anyhow::Result<Arc<Self>>{
+    pub async fn with_networks(db:Store, origin:String, xray:Option<PathBuf>, sudoku:Option<PathBuf>, allow_sudoku_wildcard:bool, mtproto:Option<PathBuf>, tuic:Option<tuic::TuicOptions>, awg:Option<awg::AwgOptions>, hy2:Option<hy2::Hy2Options>, wg:Option<awg::AwgOptions>, forward:Option<forward::ForwardOptions>)->anyhow::Result<Arc<Self>>{
         let uri: axum::http::Uri = origin.parse()?;
         let scheme = uri.scheme_str().unwrap_or("");
         anyhow::ensure!(
@@ -264,10 +264,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .layer(TraceLayer::new_for_http())
 }
 async fn health(State(s): State<Arc<AppState>>) -> Result<Json<Health>, ApiError> {
-    sqlx::query("SELECT 1")
-        .execute(&s.db)
-        .await
-        .map_err(data::StoreError::Sql)?;
+    data::ping(&s.db).await?;
     Ok(Json(Health {
         product: "Connect Hub Rust Edition".into(),
         version: env!("CARGO_PKG_VERSION").into(),

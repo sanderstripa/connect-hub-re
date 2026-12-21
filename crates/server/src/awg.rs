@@ -6,7 +6,7 @@ use curve25519_dalek::montgomery::MontgomeryPoint;
 use rand_core::{OsRng,RngCore};
 use serde::Deserialize;
 use std::{collections::{BTreeMap,HashSet},fmt::Write as _,net::{IpAddr,Ipv4Addr},path::PathBuf};
-use sqlx::SqlitePool;
+use crate::data::Store;
 use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T,String>;
 
@@ -412,7 +412,7 @@ impl AwgRuntime{
         }
         #[cfg(not(target_os="linux"))]{Err("AWG runtime requires Linux".into())}
     }
-    pub async fn action(&mut self,db:&SqlitePool,action:RuntimeAction)->Result<RuntimeStatus>{
+    pub async fn action(&mut self,db:&Store,action:RuntimeAction)->Result<RuntimeStatus>{
         self.status();
         #[cfg(not(target_os="linux"))]{let _=(db,action);Err("AWG runtime requires Linux".into())}
         #[cfg(target_os="linux")]{
