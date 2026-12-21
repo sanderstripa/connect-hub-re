@@ -15,13 +15,18 @@ assert os.getenv("CONNECT_HUB_RE_DISPOSABLE_CI") == "1"
 assert os.geteuid() == 0
 assert Path("/proc/1/comm").read_text().strip() == "systemd"
 package = "/package/connect-hub-re_amd64.deb"
-digest = hashlib.sha256(Path(package).read_bytes()).hexdigest()
+bootstrap = os.getenv("CONNECT_HUB_RE_CI_BOOTSTRAP")
+if bootstrap:
+    command = ["bash", bootstrap]
+else:
+    digest = hashlib.sha256(Path(package).read_bytes()).hexdigest()
+    command = ["bash", "/packaging/install.sh", "--guided", "--package", package, "--sha256", digest]
 original = Path("/etc/connect-hub/fixture")
 original.parent.mkdir(exist_ok=True)
 original.write_text("original installation")
 pid, fd = pty.fork()
 if pid == 0:
-    os.execvp("bash", ["bash", "/packaging/install.sh", "--guided", "--package", package, "--sha256", digest])
+    os.execvp("bash", command)
 transcript = b""
 status = None
 try:
@@ -29,7 +34,7 @@ try:
         ("Включить BBR", b"n"), ("Подкачка в ГиБ", b"0"), ("Установить Fail2ban", b"n"),
         ("Публичный IPv4 или домен", b"127.0.0.1"), ("Порт HTTPS панели", b"18443"),
     ]:
-        until = time.monotonic() + 30
+        until = time.monotonic() + (900 if bootstrap and label == "Включить BBR" else 30)
         while label.encode() not in transcript:
             if time.monotonic() > until:
                 raise RuntimeError(f"prompt {label} not reached")

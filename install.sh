@@ -1,28 +1,108 @@
 #!/usr/bin/env bash
-# Guided installer for the Rust Edition's published Debian test channel.
+# Connect Hub RE: one command, guided test install, no account or binary release.
 set -Eeuo pipefail
 umask 077
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 die() { printf 'Connect Hub RE: %s\n' "$*" >&2; exit 1; }
 ((EUID == 0)) || die 'запусти команду от root'
 [[ $# == 0 ]] || die 'установщик не требует параметров'
-[[ $(uname -m) == x86_64 ]] || die 'тестовый пакет доступен только для amd64'
-command -v curl >/dev/null || die 'на сервере не найден curl'
-temp=$(mktemp -d)
-trap 'rm -rf -- "$temp"' EXIT
-base=https://github.com/sanderstripa/connect-hub-re/releases/download/debian-test
-get() { curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 10 --max-time 180 --max-filesize 104857600 "$1" -o "$2"; }
-printf '\nConnect Hub RE: загружаю установщик…\n'
-get "$base/SHA256SUMS" "$temp/SHA256SUMS" || die 'проверенный тестовый пакет ещё не опубликован'
-hash() {
-    local value
-    value=$(awk -v file="$1" '$2 == file { print $1 }' "$temp/SHA256SUMS")
-    [[ $value =~ ^[0-9a-f]{64}$ ]] || die "некорректная контрольная сумма для $1"
-    printf '%s\n' "$value"
+# shellcheck disable=SC1091
+. /etc/os-release
+[[ $ID == debian && $VERSION_ID == 13 && $(dpkg --print-architecture) == amd64 ]] || die 'нужна Debian 13 amd64'
+[[ -d /run/systemd/system ]] || die 'systemd не запущен'
+(: </dev/tty) 2>/dev/null || die 'запусти команду в интерактивном SSH'
+[[ ! -e /var/lib/connect-hub-re && ! -L /var/lib/connect-hub-re &&
+   ! -e /etc/connect-hub-re && ! -L /etc/connect-hub-re ]] || die 'RE уже установлен или остались файлы прошлой установки; ничего не перезаписываю'
+command -v curl >/dev/null || die 'не найден curl'
+
+source_rev=85fb58a255f89cb06957b95b03e307d2540014d9
+source_sha=c631145933982aff6934ebf659b72ffbda821e23f9207c575a02457de748d6a4
+rustup_sha=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+trunk_sha=26fca8a9952e46cd7d8b8b9a2e2c1786c090fc14b8e10b6678ab4d0f9f1a385f
+free_kib=$(df --output=avail /var/tmp | tail -1)
+((free_kib >= 3 * 1024 * 1024)) || die 'для временной сборки требуется 3 ГиБ свободного места в /var/tmp'
+exec 8>/run/lock/connect-hub-re-bootstrap.lock
+flock -n 8 || die 'установщик RE уже запущен'
+
+stage=$(mktemp -d /var/tmp/connect-hub-re-build.XXXXXXXX)
+builder=
+phase=build
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    if [[ -n $builder ]]; then
+        userdel "$builder" >/dev/null 2>&1 || true
+    fi
+    if ((rc != 0)) && [[ $phase == build && -f $stage/build.log ]]; then
+        local log
+        log=$(mktemp /var/tmp/connect-hub-re-build-log.XXXXXXXX)
+        install -m 0600 "$stage/build.log" "$log"
+        printf 'Подготовка не завершилась. Журнал: %s\n' "$log" >&2
+    fi
+    rm -rf -- "$stage"
+    exit "$rc"
 }
-script_hash=$(hash install-guided.sh)
-package_hash=$(hash connect-hub-re_amd64.deb)
-get "$base/install-guided.sh" "$temp/install-guided.sh"
-get "$base/connect-hub-re_amd64.deb" "$temp/connect-hub-re_amd64.deb"
-printf '%s  %s\n%s  %s\n' "$script_hash" "$temp/install-guided.sh" "$package_hash" "$temp/connect-hub-re_amd64.deb" |
-    sha256sum --check --status || die 'файлы не прошли проверку; установка не начата'
-bash "$temp/install-guided.sh" --guided --package "$temp/connect-hub-re_amd64.deb" --sha256 "$package_hash" </dev/tty
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+chmod 0711 "$stage"
+printf '\nCONNECT HUB RE\nПодготавливаю панель. После сборки откроется меню установки.\n'
+
+deps=()
+if ! command -v cc >/dev/null || [[ ! -r /usr/include/stdlib.h ]]; then deps+=(gcc libc6-dev); fi
+command -v openssl >/dev/null || deps+=(openssl)
+command -v ss >/dev/null || deps+=(iproute2)
+if ((${#deps[@]})); then
+    (apt-get -q update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${deps[@]}") >>"$stage/build.log" 2>&1
+fi
+fetch() {
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --max-time 180 --max-filesize 104857600 "$1" -o "$2"
+    printf '%s  %s\n' "$3" "$2" | sha256sum --check --status || die 'загруженный файл не прошёл проверку'
+}
+fetch "https://codeload.github.com/sanderstripa/connect-hub-re/tar.gz/$source_rev" "$stage/source.tar.gz" "$source_sha"
+fetch https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init "$stage/rustup-init" "$rustup_sha"
+fetch https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz "$stage/trunk.tar.gz" "$trunk_sha"
+chmod 0644 "$stage/source.tar.gz" "$stage/trunk.tar.gz"
+chmod 0755 "$stage/rustup-init"
+tar -xOf "$stage/source.tar.gz" "connect-hub-re-$source_rev/packaging/debian/install.sh" >"$stage/guided.sh"
+
+builder_name=re-build-${stage##*.}
+useradd --system --user-group --no-create-home --home-dir "$stage/work" --shell /usr/sbin/nologin "$builder_name"
+builder=$builder_name
+install -d -m 0700 -o "$builder" -g "$builder" "$stage/work"
+jobs=1
+available_kib=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+if ((available_kib >= 3 * 1024 * 1024)); then jobs=2; fi
+if ((available_kib >= 6 * 1024 * 1024)); then jobs=4; fi
+
+runuser -u "$builder" -- env -i \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    HOME="$stage/work" CARGO_HOME="$stage/work/cargo" RUSTUP_HOME="$stage/work/rustup" \
+    XDG_CACHE_HOME="$stage/work/cache" CARGO_TARGET_DIR="$stage/work/target" \
+    CARGO_BUILD_JOBS="$jobs" CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_LTO=off \
+    /bin/bash -s -- "$stage" "$source_rev" >>"$stage/build.log" 2>&1 <<'BUILD'
+set -Eeuo pipefail
+umask 077
+stage=$1 source_rev=$2
+cd "$HOME"
+mkdir source tools
+tar --no-same-owner --strip-components=1 -xzf "$stage/source.tar.gz" -C source
+tar --no-same-owner -xzf "$stage/trunk.tar.gz" -C tools trunk
+"$stage/rustup-init" -y --profile minimal --no-modify-path --default-toolchain none
+export PATH="$CARGO_HOME/bin:$HOME/tools:$PATH"
+cd source
+cargo build --locked --release -p connect-hub-server
+(cd crates/web && trunk build --locked --release)
+bash packaging/debian/build.sh "$CARGO_TARGET_DIR/release/connect-hub" crates/web/dist \
+    "0.1.0~alpha1+local.git${source_rev:0:12}" "$HOME/out"
+BUILD
+
+# The privileged caller never opens an unprivileged builder path directly.
+runuser -u "$builder" -- cat "$stage/work/out/connect-hub-re_amd64.deb" >"$stage/connect-hub-re_amd64.deb"
+sum=$(sha256sum "$stage/connect-hub-re_amd64.deb" | cut -d' ' -f1)
+userdel "$builder"
+builder=
+rm -rf -- "$stage/work"
+phase=install
+bash "$stage/guided.sh" --guided --package "$stage/connect-hub-re_amd64.deb" --sha256 "$sum" </dev/tty

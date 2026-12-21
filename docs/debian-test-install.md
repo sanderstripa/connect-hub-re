@@ -78,12 +78,14 @@ or a manual downgrade of changes made later.
 
 ## Guided installation and direct HTTPS
 
-The guided mode is separate from the older CI-artifact path. It presents only
+Use the one-command launcher on Debian 13 amd64 from an interactive root SSH session. It needs no GitHub account or token. It retrieves pinned source and tool versions from HTTPS with checksums, builds in a temporary unprivileged workspace, removes the temporary account and build files, then starts the menu. Allow 3 GiB of temporary disk space. The Rust toolchain is not installed system-wide. Required Debian packages are installed only if missing.
+
+The guided mode presents only
 BBR, swap and Fail2ban for SSH as optional host features, then asks for the
 panel's public IPv4/domain and a free HTTPS port (18443 by default). It makes
 a fresh SQLite database and prints the address and randomly generated
 administrator credentials once, over the operator's SSH session. There is no
-token on the published-package path and no server-side compilation.
+token, no published package required, and no manual compilation.
 
 The Rust panel remains bound to loopback. A separate managed HTTPS process
 serves the selected port and does not replace existing sites or use ports
@@ -95,5 +97,4 @@ or configure certificate renewals. The currently verified upgrade procedure
 is only for the loopback test service; do not use it to update the guided
 HTTPS instance until that path has been verified too.
 
-The top-level launcher requires the project owner's published test artifact
-and hash manifest. Until that is available it stops before changing the host.
+The top-level launcher builds locally without redistributing the binary or changing the project license.
