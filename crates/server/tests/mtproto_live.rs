@@ -6,9 +6,9 @@ use connect_hub_server::{auth,data,http};
 use hmac::{Hmac,Mac};
 use rand_core::{OsRng,RngCore};
 use serde_json::{Value,json};
-use sha2::Sha256;
-use std::{path::PathBuf,time::Duration};
-use tokio::{net::TcpStream,io::{AsyncReadExt,AsyncWriteExt},time::timeout};
+use sha2::{Digest,Sha256};
+use std::{io::Write,net::SocketAddr,path::PathBuf,process::{Command,Stdio},time::Duration};
+use tokio::{net::{TcpListener,TcpStream},io::{AsyncReadExt,AsyncWriteExt},time::timeout};
 use tower::ServiceExt;
 const ORIGIN:&str="http://127.0.0.1:8080";
 const PASSWORD:&str="mtproto-fixture-password";
@@ -66,7 +66,7 @@ fn client_hello(secret:&[u8],host:&str)->Vec<u8>{
     for (a,b) in proof[28..].iter_mut().zip((connect_hub_server::now() as u32).to_le_bytes()){*a^=b;}
     record[11..43].copy_from_slice(&proof);record
 }
-async fn authenticate(port:u16,secret:&[u8])->bool{
+async fn fake_tls(port:u16,secret:&[u8])->Option<TcpStream>{
     let hello=client_hello(secret,"example.test");
     timeout(Duration::from_secs(8),async{
         let mut stream=TcpStream::connect(("127.0.0.1",port)).await.ok()?;
@@ -83,8 +83,78 @@ async fn authenticate(port:u16,secret:&[u8])->bool{
         if reply.len()<43{return None;}
         let actual=reply[11..43].to_vec();reply[11..43].fill(0);
         let mut message=hello[11..43].to_vec();message.extend(reply);
-        Some(actual==signature(secret,&message))
+        (actual==signature(secret,&message)).then_some(stream)
+    }).await.ok().flatten()
+}
+async fn authenticate(port:u16,secret:&[u8])->bool{fake_tls(port,secret).await.is_some()}
+/// Test-only cipher oracle. The fixture keys are generated for this disposable
+/// namespace and never represent real clients; production does not use OpenSSL.
+fn ctr(key:&[u8],iv:&[u8],input:&[u8])->Option<Vec<u8>>{
+    let mut child=Command::new("openssl").args(["enc","-aes-256-ctr","-K",&hex::encode(key),"-iv",&hex::encode(iv),"-nopad"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    child.stdin.take()?.write_all(input).ok()?;
+    let out=child.wait_with_output().ok()?;
+    (out.status.success()&&out.stdout.len()==input.len()).then_some(out.stdout)
+}
+fn salted_key(nonce:&[u8],key:&[u8])->[u8;32]{
+    let mut hash=Sha256::new();hash.update(&nonce[8..40]);hash.update(key);hash.finalize().into()
+}
+const PROOF:&[u8;16]=b"connect-hub-test";
+fn proof_frame()->Vec<u8>{let mut frame=16u32.to_le_bytes().to_vec();frame.extend(PROOF);frame}
+async fn relay(port:u16,secret:&[u8])->bool{
+    timeout(Duration::from_secs(8),async{
+        let mut client=fake_tls(port,secret).await?;
+        // Official obfuscated padded intermediate transport, DC 2.
+        let mut nonce=[0u8;64];OsRng.fill_bytes(&mut nonce);
+        nonce[0]=0x42;nonce[56..60].fill(0xdd);nonce[60..62].copy_from_slice(&2i16.to_le_bytes());
+        let mut plaintext=nonce.to_vec();plaintext.extend(proof_frame());
+        let encrypted=ctr(&salted_key(&nonce,secret),&nonce[40..56],&plaintext)?;
+        let mut inner=nonce[..56].to_vec();inner.extend(&encrypted[56..]);
+        let mut frame=vec![20,3,3,0,1,1,23,3,3];frame.extend((inner.len() as u16).to_be_bytes());frame.extend(inner);
+        client.write_all(&frame).await.ok()?;
+        let mut reply=Vec::new();
+        while reply.len()<20 {
+            let mut h=[0u8;5];client.read_exact(&mut h).await.ok()?;
+            if h[0]!=23{return None;}
+            let n=u16::from_be_bytes([h[3],h[4]]) as usize;if n==0||n>18432{return None;}
+            let mut buf=vec![0;n];client.read_exact(&mut buf).await.ok()?;reply.extend(buf);
+        }
+        nonce.reverse();
+        let data=ctr(&salted_key(&nonce,secret),&nonce[40..56],&reply)?;
+        Some(data==proof_frame())
     }).await.ok().flatten().unwrap_or(false)
+}
+/// Local SOCKS endpoint models a DC, without contacting any external address.
+/// It decrypts the upstream's obfuscated transport and returns only the exact
+/// expected frame; health probes cannot produce the proof.
+async fn fake_dc(mut socket:TcpStream)->Option<()>{
+    let mut greeting=[0u8;2];socket.read_exact(&mut greeting).await.ok()?;
+    if greeting[0]!=5{return None;}
+    let mut methods=vec![0;greeting[1] as usize];socket.read_exact(&mut methods).await.ok()?;
+    if !methods.contains(&0){return None;}socket.write_all(&[5,0]).await.ok()?;
+    let mut request=[0u8;4];socket.read_exact(&mut request).await.ok()?;
+    if request[..3]!=[5,1,0]{return None;}
+    let n=match request[3]{1=>4,4=>16,3=>socket.read_u8().await.ok()? as usize,_=>return None};
+    let mut address=vec![0;n+2];socket.read_exact(&mut address).await.ok()?;
+    socket.write_all(&[5,0,0,1,127,0,0,1,0,0]).await.ok()?;
+    let mut nonce=[0u8;64];socket.read_exact(&mut nonce).await.ok()?;
+    let mut frame=[0u8;20];socket.read_exact(&mut frame).await.ok()?;
+    let mut data=nonce.to_vec();data.extend(frame);
+    // DC-side transport uses the nonce-derived key without the proxy secret.
+    let plaintext=ctr(&nonce[8..40],&nonce[40..56],&data)?;
+    if plaintext[64..]!=proof_frame(){return None;}
+    nonce.reverse();
+    let encrypted=ctr(&nonce[8..40],&nonce[40..56],&proof_frame())?;
+    socket.write_all(&encrypted).await.ok()?;
+    Some(())
+}
+async fn socks_fixture()->(SocketAddr,tokio::task::JoinHandle<()>){
+    let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr=listener.local_addr().unwrap();
+    let task=tokio::spawn(async move{loop{
+        let (socket,_)=listener.accept().await.unwrap();
+        tokio::spawn(async move{let _=timeout(Duration::from_secs(10),fake_dc(socket)).await;});
+    }});
+    (addr,task)
 }
 #[tokio::test]
 async fn authenticated_mtproto_endpoints_without_external_engine(){
@@ -111,10 +181,11 @@ async fn real_telemt_authentication_users_and_lifecycle(){
     let app=http::router(http::AppState::with_all_engines(db,ORIGIN.into(),None,None,false,Some(bin)).await.unwrap(),None);
     let cookie=login(&app).await;
     let port=free_port();
-    let connection:Connection=post(&app,"/api/v1/connections",&cookie,json!({"name":"Telegram","protocol":"mtproto","listen":"127.0.0.1","port":port,"enabled":true,"settings":{"fake_tls_domain":"example.test"}})).await;
+    let (upstream,fixture)=socks_fixture().await;
+    let connection:Connection=post(&app,"/api/v1/connections",&cookie,json!({"name":"Telegram","protocol":"mtproto","listen":"127.0.0.1","port":port,"enabled":true,"settings":{"fake_tls_domain":"example.test","socks5_upstream":upstream}})).await;
     let path=format!("/api/v1/connections/{}/clients",connection.id);
     let mut clients=Vec::new();
-    let expiry=connect_hub_server::now()+20;
+    let expiry=connect_hub_server::now()+35;
     for name in ["one","two","disabled","expiring"]{
         let secret:MtprotoSecret=post(&app,"/api/v1/runtime/mtproto/secret",&cookie,Value::Null).await;
         let client:Client=post(&app,&path,&cookie,json!({"name":name,"enabled":name!="disabled","expires_at":if name=="expiring"{Some(expiry)}else{None},"credentials":{"secret":secret.secret,"max_unique_ips":2,"max_tcp_conns":4}})).await;
@@ -133,12 +204,15 @@ async fn real_telemt_authentication_users_and_lifecycle(){
     for c in &clients[..2]{
         let secret=hex::decode(c.config.credentials["secret"].as_str().unwrap()).unwrap();
         assert!(authenticate(port,&secret).await,"configured FakeTLS secret was not authenticated");
+        assert!(relay(port,&secret).await,"configured client could not relay the proof frame through Telemt and local SOCKS fixture");
     }
+    let traffic:Vec<MtprotoUserStats>=parse(call(&app,"GET","/api/v1/runtime/mtproto/users",Some(&cookie),None,None).await).await;
+    assert!(traffic.iter().any(|r|r.client_id==one.id&&r.total_octets>0),"real relay did not produce MTProto traffic counters");
     let expiry_secret=hex::decode(clients[3].config.credentials["secret"].as_str().unwrap()).unwrap();
-    assert!(authenticate(port,&expiry_secret).await,"future-expiring client rejected prematurely");
+    assert!(relay(port,&expiry_secret).await,"future-expiring client rejected prematurely");
     assert!(connect_hub_server::now()<expiry,"expiry test fixture took too long");
     tokio::time::sleep(Duration::from_secs((expiry-connect_hub_server::now()+1).max(0) as u64)).await;
-    assert!(!authenticate(port,&expiry_secret).await,"expired client authenticated without restart");
+    assert!(!relay(port,&expiry_secret).await,"expired client relayed data without restart");
     let expired=call(&app,"POST",&format!("{path}/{}/mtproto-profile",clients[3].id),Some(&cookie),Some(ORIGIN),Some(json!({"server_host":"127.0.0.1"}))).await;
     assert_eq!(expired.status(),StatusCode::BAD_REQUEST);
     let secret=hex::decode(clients[2].config.credentials["secret"].as_str().unwrap()).unwrap();
@@ -148,4 +222,5 @@ async fn real_telemt_authentication_users_and_lifecycle(){
     let status:RuntimeStatus=post(&app,"/api/v1/runtime/mtproto",&cookie,json!("restart")).await;assert_eq!(status.phase,RuntimePhase::Running);
     let status:RuntimeStatus=post(&app,"/api/v1/runtime/mtproto",&cookie,json!("stop")).await;assert_eq!(status.phase,RuntimePhase::Stopped);
     assert!(TcpStream::connect(("127.0.0.1",port)).await.is_err());
+    fixture.abort();
 }

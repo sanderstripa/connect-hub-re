@@ -21,6 +21,8 @@ struct Settings {
     mask_proxy_protocol: u8,
     #[serde(default)]
     prefer_ipv6: bool,
+    #[serde(default)]
+    socks5_upstream: Option<SocketAddr>,
 }
 impl Settings {
     fn parse(record: &Connection) -> Result<Self> {
@@ -30,6 +32,7 @@ impl Settings {
             || s.mask_proxy_protocol>2
             || s.mask_proxy_protocol!=0 && s.mask_target.is_none()
             || s.mask_target.is_some_and(|a|!a.ip().is_loopback()||a.port()==0||a.port()==record.config.port)
+            || s.socks5_upstream.is_some_and(|a|!a.ip().is_loopback()||a.port()==0||a.port()==record.config.port)
         {return Err("invalid or unsafe MTProto settings".into());}
         Ok(s)
     }
@@ -130,6 +133,9 @@ fn render(record:&Connection,clients:&[Client],now:i64,api_port:u16,token:&str)-
         s.prefer_ipv6 || record.config.listen.is_ipv6(), if s.prefer_ipv6 {6}else{4},record.config.port,record.config.listen,record.config.port,s.fake_tls_domain,s.mask_target.is_some(),if s.mask_target.is_some(){"mask"}else{"drop"}));
     if let Some(target)=s.mask_target {
         write!(result,"mask_host = \"{}\"\nmask_port = {}\nmask_proxy_protocol = {}\n",target.ip(),target.port(),s.mask_proxy_protocol).map_err(|_|"could not write MTProto configuration")?;
+    }
+    if let Some(target)=s.socks5_upstream{
+        write!(result,"[[upstreams]]\ntype = \"socks5\"\naddress = \"{target}\"\nipv4 = true\nipv6 = {}\n",s.prefer_ipv6).map_err(|_|"could not write MTProto upstream")?;
     }
     result.push_str("[access.users]\n");
     for (id,c,_) in &users {writeln!(result,"{id} = \"{}\"",c.secret).map_err(|_|"could not write MTProto user")?;}

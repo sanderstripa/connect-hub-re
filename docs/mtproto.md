@@ -2,7 +2,7 @@
 
 The independently supplied engine is [Telemt](https://github.com/telemt/telemt), written in Rust. CI pins the official 3.5.17 Linux x86_64 musl archive and verifies its SHA-256. The panel does not copy or bundle its source or binary, install system services, open a public port, or start any engine implicitly. The operator must supply a trusted executable using `serve --telemt-binary /path/to/telemt`.
 
-This milestone supports one enabled loopback MTProto listener, multiple named client records on the shared port, FakeTLS only, direct upstream routing, secure secret generation in Rust and generation of native Telegram links. Data/control ports are distinct; the controller is loopback-only, read-only and uses a random bearer token. Private configuration and runtime scratch files are confined to an owned temporary directory. The engine is owned by the Rust process, with stop/start/restart and failure observation. The status reports local process and controller observations, not access to Telegram.
+This milestone supports one enabled loopback MTProto listener, multiple named client records on the shared port, FakeTLS only, direct routing or an explicit local SOCKS5 upstream, secure secret generation in Rust and generation of native Telegram links. Data/control ports are distinct; the controller is loopback-only, read-only and uses a random bearer token. Private configuration and runtime scratch files are confined to an owned temporary directory. The engine is owned by the Rust process, with stop/start/restart and failure observation. The status reports local process and controller observations, not access to Telegram.
 
 ## Settings and credentials
 
@@ -12,7 +12,7 @@ An MTProto connection uses the common `listen`, `port`, and `enabled` properties
 {"fake_tls_domain":"example.com","prefer_ipv6":false}
 ```
 
-Optional `mask_target` is an explicit local socket address, for example `127.0.0.1:9443`; `mask_proxy_protocol` is 0, 1 or 2 and requires the target. Without it, masking relay is off and an unknown SNI is dropped. TLS emulation from remote fronts is not enabled in the local milestone. Middle-End mode and public bindings are not activated in this stage. No additional hostname, port or raw TOML is implicitly inferred.
+Optional `mask_target` is an explicit local socket address, for example `127.0.0.1:9443`; `mask_proxy_protocol` is 0, 1 or 2 and requires the target. Without it, masking relay is off and an unknown SNI is dropped. TLS emulation from remote fronts is not enabled in the local milestone. Middle-End mode and public bindings are not activated in this stage. Set the optional `socks5_upstream` to an explicitly managed loopback SOCKS5 socket; no transparent bridge, authentication, fallback or automatic routing is configured. No additional hostname, port or raw TOML is implicitly inferred.
 
 Client credentials:
 
@@ -33,4 +33,4 @@ All mutations and private-profile exports require the exact panel Origin and a v
 
 ## Acceptance boundary
 
-CI runs a real Telemt process in a network namespace with only loopback, checking strict candidate startup, actual controller and listener, multiple client FakeTLS authentication, disabled/unknown/expired secrets, statistics projection and lifecycle. A live Telegram DC connection, client app acceptance, public TLS camouflage, masking relay traffic, persistent quotas, per-user ad tags, external upstream routing, multiple listeners, automatic updates, and migration from the old database remain outside this milestone. They are tracked in the migration matrix. No production release is created.
+CI runs a real Telemt process in a network namespace with only loopback, checking strict candidate startup, actual controller and listener, multiple client FakeTLS authentication, an encrypted MTProto proof round-trip through a local SOCKS5 fixture that models a DC, disabled/unknown/expired users, statistics projection and lifecycle. A live Telegram DC connection, client app acceptance, public TLS camouflage, masking relay traffic, persistent quotas, per-user ad tags, external upstream routing, multiple listeners, automatic updates, and migration from the old database remain outside this milestone. They are tracked in the migration matrix. No production release is created.
