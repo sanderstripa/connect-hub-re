@@ -114,9 +114,10 @@ async fn real_telemt_authentication_users_and_lifecycle(){
     let connection:Connection=post(&app,"/api/v1/connections",&cookie,json!({"name":"Telegram","protocol":"mtproto","listen":"127.0.0.1","port":port,"enabled":true,"settings":{"fake_tls_domain":"example.test"}})).await;
     let path=format!("/api/v1/connections/{}/clients",connection.id);
     let mut clients=Vec::new();
-    for name in ["one","two","disabled"]{
+    let expiry=connect_hub_server::now()+20;
+    for name in ["one","two","disabled","expiring"]{
         let secret:MtprotoSecret=post(&app,"/api/v1/runtime/mtproto/secret",&cookie,Value::Null).await;
-        let client:Client=post(&app,&path,&cookie,json!({"name":name,"enabled":name!="disabled","credentials":{"secret":secret.secret,"max_unique_ips":2,"max_tcp_conns":4}})).await;
+        let client:Client=post(&app,&path,&cookie,json!({"name":name,"enabled":name!="disabled","expires_at":if name=="expiring"{Some(expiry)}else{None},"credentials":{"secret":secret.secret,"max_unique_ips":2,"max_tcp_conns":4}})).await;
         clients.push(client);
     }
     let one=&clients[0];let profile:MtprotoProfile=post(&app,&format!("{path}/{}/mtproto-profile",one.id),&cookie,json!({"server_host":"127.0.0.1"})).await;
@@ -128,11 +129,18 @@ async fn real_telemt_authentication_users_and_lifecycle(){
     assert_eq!(status.phase,RuntimePhase::Running);
     assert!(TcpStream::connect(("127.0.0.2",port)).await.is_err(),"Telemt unexpectedly bound a second loopback address");
     let rows:Vec<MtprotoUserStats>=parse(call(&app,"GET","/api/v1/runtime/mtproto/users",Some(&cookie),None,None).await).await;
-    assert_eq!(rows.len(),2);assert!(rows.iter().any(|r|r.client_id==one.id&&r.display_name.as_deref()==Some("one")));
+    assert_eq!(rows.len(),3);assert!(rows.iter().any(|r|r.client_id==one.id&&r.display_name.as_deref()==Some("one")));
     for c in &clients[..2]{
         let secret=hex::decode(c.config.credentials["secret"].as_str().unwrap()).unwrap();
         assert!(authenticate(port,&secret).await,"configured FakeTLS secret was not authenticated");
     }
+    let expiry_secret=hex::decode(clients[3].config.credentials["secret"].as_str().unwrap()).unwrap();
+    assert!(authenticate(port,&expiry_secret).await,"future-expiring client rejected prematurely");
+    assert!(connect_hub_server::now()<expiry,"expiry test fixture took too long");
+    tokio::time::sleep(Duration::from_secs((expiry-connect_hub_server::now()+1).max(0) as u64)).await;
+    assert!(!authenticate(port,&expiry_secret).await,"expired client authenticated without restart");
+    let expired=call(&app,"POST",&format!("{path}/{}/mtproto-profile",clients[3].id),Some(&cookie),Some(ORIGIN),Some(json!({"server_host":"127.0.0.1"}))).await;
+    assert_eq!(expired.status(),StatusCode::BAD_REQUEST);
     let secret=hex::decode(clients[2].config.credentials["secret"].as_str().unwrap()).unwrap();
     assert!(!authenticate(port,&secret).await,"disabled client's handshake was accepted");
     assert!(!authenticate(port,&[0xab;16]).await,"unregistered client's handshake was accepted");

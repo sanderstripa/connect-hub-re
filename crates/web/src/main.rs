@@ -280,7 +280,7 @@ fn ConnectionEditor(
       <label class="check"><input type="checkbox" prop:checked=move||enabled.get() on:change=move|e|enabled.set(event_target_checked(&e))/>"Запросить включение"</label>
       <label>"Дополнительная конфигурация (JSON)"<textarea rows="5" prop:value=move||settings.get() on:input=move|e|settings.set(event_target_value(&e))></textarea></label>
       {move||if protocol.get()=="mtproto"{Some(view!{
-        <p class="muted">"MTProto (FakeTLS): локальный адрес; задайте fake_tls_domain в настройках. Один активный вход. Квоты, запланированное истечение и внешняя маршрутизация пока не поддерживаются."</p>
+        <p class="muted">"MTProto (FakeTLS): локальный адрес; задайте fake_tls_domain в настройках. Один активный вход. Накопительные квоты и внешняя маршрутизация пока не поддерживаются."</p>
         <button type="button" on:click=move|_|{if settings.get_untracked().trim()=="{}"||confirm("Заменить JSON настроек шаблоном MTProto?"){settings.set(serde_json::to_string_pretty(&serde_json::json!({"fake_tls_domain":"example.com"})).unwrap_or_default());}}>"Шаблон MTProto"</button>
       })}else{None}}
       {move||if protocol.get()=="sudoku"{Some(view!{

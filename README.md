@@ -2,7 +2,7 @@
 
 A standalone Rust control plane for server networking, developed by Sander Stripa.
 
-**Development milestone 0.1.0-alpha.1 (network integration stage).** Not a production release. The service and adapter bind only to loopback. The web panel can explicitly validate, start, stop and restart an operator-provided Xray core. Saving configuration never activates it automatically.
+**Development milestone 0.1.0-alpha.1 (network integration stage).** Not a production release. The panel listens on loopback; the Xray and MTProto development adapters also use loopback. Sudoku has its explicitly acknowledged wildcard exception. The web panel can explicitly validate, start, stop and restart trusted, operator-provided engines. Saving configuration never activates it automatically.
 
 ## Workspace
 

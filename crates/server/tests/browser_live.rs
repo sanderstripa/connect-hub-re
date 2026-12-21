@@ -226,6 +226,34 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         let clients = data::list_clients(&db, &connections[0].id).await.unwrap();
         assert_eq!(clients.len(), 1);
         assert_eq!(clients[0].config.name, "Browser device");
+        // A real MTProto configuration, native generated secret and private Telegram link.
+        browser.click("xpath","//button[normalize-space(.)='Создать подключение']").await;
+        browser.type_text(".modal input[required]","Browser telegram").await;
+        browser.click("css selector",".modal select option[value=mtproto]").await;
+        browser.click("xpath","//button[normalize-space(.)='Шаблон MTProto']").await;
+        browser.click("css selector",".modal input[type=checkbox]").await;
+        browser.click("css selector",".modal button.primary").await;
+        browser.click("xpath","//button[contains(@class,'connection-select')][strong[normalize-space(.)='Browser telegram']]").await;
+        browser.click("xpath","//button[normalize-space(.)='Создать клиента']").await;
+        browser.type_text(".modal input[required]","Telegram browser device").await;
+        browser.click("xpath","//button[normalize-space(.)='Создать секрет MTProto']").await;
+        let credentials=browser.element("css selector",".modal textarea").await;
+        let mut generated=false;
+        for _ in 0..80{
+            let value=browser.request("GET",&format!("/element/{credentials}/property/value"),None).await.unwrap();
+            if value.as_str().and_then(|v|serde_json::from_str::<Value>(v).ok()).and_then(|v|v.get("secret").and_then(Value::as_str).map(str::to_owned)).is_some_and(|s|s.len()==32){generated=true;break;}
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert!(generated,"MTProto secret was not generated in the browser");
+        browser.click("css selector",".modal button.primary").await;
+        browser.element("xpath","//strong[normalize-space(.)='Telegram browser device']").await;
+        browser.click("xpath","//button[normalize-space(.)='Профиль']").await;
+        browser.type_text(".modal input[required]","127.0.0.1").await;
+        browser.click("xpath","//button[normalize-space(.)='Сформировать ссылку']").await;
+        let link=browser.element("css selector",".modal textarea[readonly]").await;
+        let value=browser.request("GET",&format!("/element/{link}/property/value"),None).await.unwrap();
+        assert!(value.as_str().is_some_and(|s|s.starts_with("tg://proxy?server=127.0.0.1&port=443&secret=ee")));
+        browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
         browser
             .click("xpath", "//button[normalize-space(.)='Выйти']")
             .await;

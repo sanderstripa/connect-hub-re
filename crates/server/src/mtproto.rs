@@ -71,11 +71,26 @@ pub fn generate_secret()->Result<String>{
 fn eligible(client:&Client,now:i64)->bool {
     client.config.enabled && client.config.expires_at.is_none_or(|v|v>now)
 }
-/// No silent acceptance of policies not yet enforced across process restarts.
+/// Convert the stored Unix timestamp into the engine's UTC ISO-8601 field.
+/// Only the calendar range representable by the documented API is supported.
+fn expiry_iso(timestamp:i64)->Result<String>{
+    if !(0..=253_402_300_799).contains(&timestamp){return Err("MTProto expiry outside supported UTC calendar range".into());}
+    let leap=|year:i64|year%4==0&&(year%100!=0||year%400==0);
+    let mut days=timestamp/86_400;
+    let mut year=1970;
+    while days>=if leap(year){366}else{365}{days-=if leap(year){366}else{365};year+=1;}
+    let month_days=[31,if leap(year){29}else{28},31,30,31,30,31,31,30,31,30,31];
+    let mut month=1;
+    for days_in_month in month_days{if days<days_in_month{break;}days-=days_in_month;month+=1;}
+    let hour=timestamp/3600%24;let minute=timestamp/60%60;let second=timestamp%60;
+    Ok(format!("{year:04}-{month:02}-{:02}T{hour:02}:{minute:02}:{second:02}Z",days+1))
+}
+/// No silent acceptance of quotas not yet enforceable across process restarts.
 fn check_policy(c:&Client)->Result<()> {
-    if c.config.quota_bytes.is_some_and(|n|n>0) || c.config.expires_at.is_some() {
-        return Err("MTProto quota and scheduled expiry enforcement are not implemented yet".into());
+    if c.config.quota_bytes.is_some_and(|n|n>0) {
+        return Err("MTProto persistent quota enforcement is not implemented yet".into());
     }
+    if let Some(expiry)=c.config.expires_at {expiry_iso(expiry)?;}
     Ok(())
 }
 pub fn profile(record:&Connection,client:&Client,request:&MtprotoProfileRequest,now:i64)->Result<MtprotoProfile>{
@@ -107,7 +122,7 @@ fn render(record:&Connection,clients:&[Client],now:i64,api_port:u16,token:&str)-
         let c=Credentials::parse(client,&s)?;
         if client.connection_id!=record.id || uuid::Uuid::parse_str(&client.id).is_err(){return Err("invalid MTProto client identity".into());}
         if !seen.insert(c.secret.clone()){return Err("duplicate MTProto client secret".into());}
-        users.push((format!("u_{}",client.id.replace('-',"")),c));
+        users.push((format!("u_{}",client.id.replace('-',"")),c,client.config.expires_at.map(expiry_iso).transpose()?));
     }
     if users.is_empty(){return Err("no enabled MTProto clients".into());}
     let mut result=Zeroizing::new(format!(
@@ -117,11 +132,13 @@ fn render(record:&Connection,clients:&[Client],now:i64,api_port:u16,token:&str)-
         write!(result,"mask_host = \"{}\"\nmask_port = {}\nmask_proxy_protocol = {}\n",target.ip(),target.port(),s.mask_proxy_protocol).map_err(|_|"could not write MTProto configuration")?;
     }
     result.push_str("[access.users]\n");
-    for (id,c) in &users {writeln!(result,"{id} = \"{}\"",c.secret).map_err(|_|"could not write MTProto user")?;}
+    for (id,c,_) in &users {writeln!(result,"{id} = \"{}\"",c.secret).map_err(|_|"could not write MTProto user")?;}
     result.push_str("[access.user_max_unique_ips]\n");
-    for (id,c) in &users {if let Some(n)=c.max_unique_ips{writeln!(result,"{id} = {n}").map_err(|_|"could not write MTProto limit")?;}}
+    for (id,c,_) in &users {if let Some(n)=c.max_unique_ips{writeln!(result,"{id} = {n}").map_err(|_|"could not write MTProto limit")?;}}
     result.push_str("[access.user_max_tcp_conns]\n");
-    for (id,c) in &users {if let Some(n)=c.max_tcp_conns{writeln!(result,"{id} = {n}").map_err(|_|"could not write MTProto limit")?;}}
+    for (id,c,_) in &users {if let Some(n)=c.max_tcp_conns{writeln!(result,"{id} = {n}").map_err(|_|"could not write MTProto limit")?;}}
+    result.push_str("[access.user_expirations]\n");
+    for (id,_,expiry) in &users {if let Some(date)=expiry{writeln!(result,"{id} = \"{date}\"").map_err(|_|"could not write MTProto expiry")?;}}
     Ok(result)
 }
 fn binary(path:&Path)->Result<PathBuf>{
@@ -286,9 +303,16 @@ mod tests{
         c.config.quota_bytes=Some(500);
         assert!(render(&r,&[c.clone()],0,12346,"safe").is_err());
         c.config.quota_bytes=None;c.config.expires_at=Some(900);
-        assert!(render(&r,&[c.clone()],0,12346,"safe").is_err());
+        assert!(render(&r,&[c.clone()],0,12346,"safe").unwrap().contains("1970-01-01T00:15:00Z"));
+        assert!(render(&r,&[c.clone()],901,12346,"safe").is_err());
         c.config.expires_at=None;r.config.listen="0.0.0.0".parse().unwrap();
         assert!(render(&r,&[c],0,12346,"safe").is_err());
+    }
+    #[test]fn utc_expiry_boundaries(){
+        assert_eq!(expiry_iso(0).unwrap(),"1970-01-01T00:00:00Z");
+        assert_eq!(expiry_iso(951_782_400).unwrap(),"2000-02-29T00:00:00Z");
+        assert_eq!(expiry_iso(253_402_300_799).unwrap(),"9999-12-31T23:59:59Z");
+        assert!(expiry_iso(253_402_300_800).is_err());
     }
     #[test]fn statistics_projection_excludes_engine_secrets(){
         let id=uuid::Uuid::new_v4();
