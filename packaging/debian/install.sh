@@ -174,21 +174,32 @@ if ((swap)); then
 fi
 if ((fail2ban)); then
     [[ -x /usr/sbin/sshd ]] || die "SSH-сервер не найден; Fail2ban для SSH не настраиваю"
-    if ! command -v fail2ban-client >/dev/null; then
-        apt-get update
-        apt-get install -y --no-install-recommends fail2ban python3-systemd
-    fi
-    systemctl start fail2ban
-    if ! fail2ban-client status sshd >/dev/null 2>&1; then
+    if command -v fail2ban-client >/dev/null && fail2ban-client status sshd >/dev/null 2>&1; then
+        printf 'Активный SSH jail уже существует, не меняю его.\n'
+    else
         jail=/etc/fail2ban/jail.d/91-connect-hub-re-sshd.local
         [[ ! -e $jail && ! -L $jail ]] || die "не перезаписываю существующий jail"
         ssh_ports=$(/usr/sbin/sshd -T | awk '$1=="port" {print $2}' | sort -un | paste -sd, -)
         [[ $ssh_ports =~ ^[0-9]+(,[0-9]+)*$ ]] || die "порты SSH определить не удалось"
         printf '[sshd]\nenabled = true\nbackend = systemd\nport = %s\n' "$ssh_ports" >"$work/sshd.local"
-        install -m 0644 "$work/sshd.local" "$jail"
-        if ! fail2ban-client -t || ! fail2ban-client reload sshd || ! fail2ban-client status sshd; then
+        # Install the journal backend config before package post-install starts the service.
+        install -D -m 0644 "$work/sshd.local" "$jail"
+        setup_fail2ban() {
+            if ! command -v fail2ban-client >/dev/null || ! python3 -c 'from systemd import journal' 2>/dev/null; then
+                apt-get update || return
+                apt-get install -y --no-install-recommends fail2ban python3-systemd || return
+            fi
+            fail2ban-client -t || return
+            if systemctl is-active --quiet fail2ban; then
+                fail2ban-client reload || return
+            else
+                systemctl start fail2ban || return
+            fi
+            fail2ban-client status sshd
+        }
+        if ! setup_fail2ban; then
             rm -f -- "$jail"
-            fail2ban-client reload || true
+            if command -v fail2ban-client >/dev/null; then fail2ban-client reload || true; fi
             die "Fail2ban не применил защиту SSH; новый файл удалён"
         fi
     fi
