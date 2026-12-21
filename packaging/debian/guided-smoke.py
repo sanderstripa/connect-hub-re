@@ -96,8 +96,9 @@ assert json.load(opener.open(origin + "/api/v1/auth/session", timeout=5))["usern
 print("Guided Debian install: menus, generated credentials, verified HTTPS, real login and preserved older instance")
 
 protocol = os.getenv("CONNECT_HUB_RE_CI_PROTOCOL", "vless")
-assert protocol in {"vless", "trojan"}
-network_path = f"/api/v1/network/{protocol}"
+assert protocol in {"vless", "trojan", "both"}
+protocols = ["vless", "trojan"] if protocol == "both" else [protocol]
+network_path = f"/api/v1/network/{protocols[0]}"
 state = json.load(opener.open(origin + network_path, timeout=5))
 assert state["available"] == publication
 if not bootstrap:
@@ -110,18 +111,25 @@ def post(path, payload):
     return json.load(opener.open(req, timeout=8))
 
 if publication:
-    assert state["entry"] is None
-    ids = post(network_path, None)
-    try:
-        post(network_path, None)
-    except urllib.error.HTTPError as error:
-        assert error.code == 409
-    else:
-        raise AssertionError("a second first connection was unexpectedly created")
-    assert post("/api/v1/runtime/xray", "start")["phase"] == "running"
-    path = "/api/v1/connections/{connection_id}/clients/{client_id}/published-".format(**ids)
-    profile = post(path + protocol, None)
-    output = Path("/var/tmp/re-ci-published-profile")
-    fd = os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    with os.fdopen(fd, "w") as stream:
-        stream.write(profile["uri"])
+    entries = {}
+    for kind in protocols:
+        endpoint = f"/api/v1/network/{kind}"
+        status = json.load(opener.open(origin + endpoint, timeout=5))
+        assert status["entry"] is None
+        entries[kind] = post(endpoint, None)
+        try:
+            post(endpoint, None)
+        except urllib.error.HTTPError as error:
+            assert error.code == 409
+        else:
+            raise AssertionError("a duplicate published connection was unexpectedly created")
+    status = post("/api/v1/runtime/xray", "start")
+    assert status["phase"] == "running"
+    assert status["active_connections"] == len(entries)
+    for kind, ids in entries.items():
+        path = "/api/v1/connections/{connection_id}/clients/{client_id}/published-".format(**ids)
+        profile = post(path + kind, None)
+        output = Path(f"/var/tmp/re-ci-published-profile-{kind}")
+        fd = os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            stream.write(profile["uri"])

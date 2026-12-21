@@ -27,8 +27,8 @@ It does not exercise public DNS, firewall reachability, a production CA, or
 Windows-to-Debian installation.
 
 The Debian wizard's trusted HTTPS edge can route VLESS or Trojan over
-WebSocket. The browser creates the first client for the selected protocol.
-Both still use the one-active-public-listener limit and reject unexpected
-bindings, paths, credentials and runtime policies. The installed-package
-fixture exercises each protocol independently from a separate client,
-checking trusted transport, real traffic and rejection of the wrong secret.
+WebSocket. Both can run at once on distinct fixed loopback ports and edge
+paths. Only one published connection per protocol is allowed, and unexpected
+listeners, paths, credentials and runtime policies are rejected. The package
+fixture starts both in one runtime, then tests trusted transport, real traffic
+and wrong-secret rejection for each from separate clients.

@@ -51,7 +51,7 @@ enum Command {
         /// Trusted local Xray executable; omit to disable process control.
         #[arg(long, env = "CONNECT_HUB_XRAY_BINARY")]
         xray_binary: Option<PathBuf>,
-        /// One VLESS/WS listener behind an operator-managed trusted HTTPS edge.
+        /// VLESS/WS behind an operator-managed trusted HTTPS edge.
         #[arg(long, env = "CONNECT_HUB_XRAY_PUBLISHED_WS", requires = "xray_binary")]
         xray_published_ws: bool,
         /// Allow the guarded Trojan/WS path in an edge already routing it on loopback.

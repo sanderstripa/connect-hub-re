@@ -111,8 +111,9 @@ If Debian trusts the matching certificate, or automatic HTTPS succeeds, the
 installer can enable either VLESS or Trojan over WebSocket behind the HTTPS
 frontend. The engine is hash-verified and remains on loopback. On the Network
 page, choose VLESS or Trojan and create the first client. Start the connection
-before copying its private link. This milestone supports one active published
-connection at a time. Import the link only in a client that verifies TLS.
+before copying its private link. Create both profiles before starting if you
+want to use VLESS and Trojan at the same time. Import each link only in a
+client that verifies TLS.
 
 The self-signed demo does **not** make this path available. Public issuance
 and renewal, other public protocols, and the Windows installation path are

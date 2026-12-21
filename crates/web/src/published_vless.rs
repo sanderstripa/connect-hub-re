@@ -33,7 +33,7 @@ pub(crate) fn PublishedWebsocket() -> impl IntoView {
     let states = RwSignal::new(None::<(PublishedVlessState, PublishedVlessState)>);
     let busy = RwSignal::new(false);
     let error = RwSignal::new(String::new());
-    let link = RwSignal::new(None::<String>);
+    let link = RwSignal::new(None::<(Protocol, String)>);
     let refresh = move || {
         busy.set(true);
         spawn_local(async move {
@@ -55,12 +55,16 @@ pub(crate) fn PublishedWebsocket() -> impl IntoView {
     };
     refresh();
 
-    let active = move || {
-        states.get().and_then(|(vless, trojan)| {
-            vless
-                .entry
-                .map(|entry| (Protocol::Vless, entry))
-                .or_else(|| trojan.entry.map(|entry| (Protocol::Trojan, entry)))
+    let entry = move |protocol| {
+        states.get().and_then(|(vless, trojan)| match protocol {
+            Protocol::Vless => vless.entry,
+            Protocol::Trojan => trojan.entry,
+        })
+    };
+    let available = move |protocol| {
+        states.get().is_some_and(|(vless, trojan)| match protocol {
+            Protocol::Vless => vless.available,
+            Protocol::Trojan => trojan.available,
         })
     };
     let running = move || {
@@ -104,11 +108,11 @@ pub(crate) fn PublishedWebsocket() -> impl IntoView {
             }
         });
     };
-    let reveal = move |_| {
+    let reveal = move |protocol: Protocol| {
         if busy.get_untracked() {
             return;
         }
-        let Some((protocol, entry)) = active() else {
+        let Some(entry) = entry(protocol) else {
             return;
         };
         busy.set(true);
@@ -122,43 +126,49 @@ pub(crate) fn PublishedWebsocket() -> impl IntoView {
             );
             let result: Result<PublishedVlessProfile, String> = api::post(&url, &()).await;
             match result {
-                Ok(profile) => link.set(Some(profile.uri)),
+                Ok(profile) => link.set(Some((protocol, profile.uri))),
                 Err(message) => error.set(message),
             }
             busy.set(false);
         });
     };
 
+    let protocol_row = move |protocol: Protocol| {
+        view! {
+            <Show when=move || available(protocol)>
+                <div class="actions">
+                    <span>{protocol.label()}</span>
+                    <Show when=move || entry(protocol).is_some() fallback=move || view! {
+                        <button type="button" disabled=move || busy.get() || running()
+                            aria-label=format!("Создать {} и первого клиента", protocol.label())
+                            on:click=move |_| generate(protocol)>"Создать подключение и клиента"</button>
+                    }>
+                        <button type="button" disabled=move || busy.get() || !running()
+                            on:click=move |_| reveal(protocol)>"Показать ссылку клиента"</button>
+                    </Show>
+                </div>
+            </Show>
+        }
+    };
+
     view! {
-        <Show when=move || states.get().is_some_and(|(v, t)| v.available || t.available)>
+        <Show when=move || available(Protocol::Vless) || available(Protocol::Trojan)>
             <section class="card status" aria-labelledby="publication-heading">
-                <h2 id="publication-heading">"Подключение через HTTPS"</h2>
-                <p class="muted">"Создаёт первое подключение и ключ клиента для доверенного HTTPS-адреса панели."</p>
+                <h2 id="publication-heading">"Подключения через HTTPS"</h2>
+                <p class="muted">"Создай подключение и ключ клиента для доверенного HTTPS-адреса панели."</p>
                 <p class="error" role="alert">{move || error.get()}</p>
-                <Show when=move || active().is_some() fallback=move || view! {
-                    <div class="actions">
-                        <Show when=move || states.get().is_some_and(|(v, _)| v.available)>
-                            <button class="primary" type="button" disabled=move || busy.get()
-                                on:click=move |_| generate(Protocol::Vless)>"Создать VLESS и первого клиента"</button>
-                        </Show>
-                        <Show when=move || states.get().is_some_and(|(_, t)| t.available)>
-                            <button type="button" disabled=move || busy.get()
-                                on:click=move |_| generate(Protocol::Trojan)>"Создать Trojan и первого клиента"</button>
-                        </Show>
-                    </div>
-                }>
-                    <p class="muted">{move || active().map(|(p, _)| p.label())}</p>
+                {protocol_row(Protocol::Vless)}
+                {protocol_row(Protocol::Trojan)}
+                <Show when=move || entry(Protocol::Vless).is_some() || entry(Protocol::Trojan).is_some()>
                     <div class="actions">
                         <button type="button" class="primary" disabled=move || busy.get() || running()
-                            on:click=move |_| change(RuntimeAction::Start)>"Запустить подключение"</button>
+                            on:click=move |_| change(RuntimeAction::Start)>"Запустить подключения"</button>
                         <button type="button" disabled=move || busy.get() || !running()
-                            on:click=move |_| change(RuntimeAction::Stop)>"Остановить подключение"</button>
-                        <button type="button" disabled=move || busy.get() || !running()
-                            on:click=reveal>"Показать ссылку клиента"</button>
+                            on:click=move |_| change(RuntimeAction::Stop)>"Остановить подключения"</button>
                     </div>
                 </Show>
-                {move || link.get().map(|value| view! {
-                    <label>"Приватная ссылка первого клиента"
+                {move || link.get().map(|(protocol, value)| view! {
+                    <label>{format!("Приватная ссылка клиента · {}", protocol.label())}
                         <textarea readonly rows=3 prop:value=value/>
                     </label>
                     <p class="muted">"Ссылка содержит ключ. Импортируй её в клиент и не публикуй."</p>

@@ -1,4 +1,4 @@
-//! Exactly one authenticated WebSocket listener behind a trusted HTTPS edge.
+//! At most one authenticated listener per protocol behind a trusted HTTPS edge.
 //! It never turns a raw listener or a local test fixture into a public proxy.
 use super::{
     EngineError, PasswordCredential, Security, Settings, Transport, VlessCredential, render_local,
@@ -101,7 +101,7 @@ impl Publication {
         records: &[(Connection, Vec<Client>)],
         now: i64,
     ) -> Result<Value, EngineError> {
-        let (record, _clients, _) = self.candidate(records)?;
+        let expected = self.validate_routes(records)?;
         let mut config = render_local(records, now)?;
         // Keep Xray's server-side reserved/private-address fallback policy.
         // This deployment slice is TCP-only; there are no allow overrides.
@@ -110,9 +110,11 @@ impl Publication {
         });
         if config["inbounds"]
             .as_array()
-            .is_none_or(|rows| rows.len() != 1)
+            .is_none_or(|rows| rows.len() != expected)
         {
-            return Err(EngineError::UnsupportedSettings(record.id.clone()));
+            return Err(EngineError::UnsupportedSettings(
+                "published WebSocket routes".into(),
+            ));
         }
         Ok(config)
     }
@@ -128,10 +130,7 @@ impl Publication {
         now: i64,
     ) -> Option<PublishedVlessEntry> {
         self.render(records, now).ok()?;
-        let (record, clients, active) = self.candidate(records).ok()?;
-        if active != kind {
-            return None;
-        }
+        let (record, clients) = Self::record_for(records, kind)?;
         let client = clients.iter().find(|row| {
             row.config.enabled && row.config.expires_at.is_none_or(|expires| expires > now)
         })?;
@@ -160,8 +159,9 @@ impl Publication {
         now: i64,
     ) -> Result<PublishedVlessProfile, EngineError> {
         self.render(records, now)?;
-        let (record, clients, active) = self.candidate(records)?;
-        if active != kind || record.id != connection_id {
+        let (record, clients) = Self::record_for(records, kind)
+            .ok_or_else(|| EngineError::UnsupportedSettings(connection_id.to_owned()))?;
+        if record.id != connection_id {
             return Err(EngineError::UnsupportedSettings(connection_id.to_owned()));
         }
         let client = clients
@@ -200,35 +200,48 @@ impl Publication {
         })
     }
 
-    fn candidate<'r>(
-        &self,
-        records: &'r [(Connection, Vec<Client>)],
-    ) -> Result<(&'r Connection, &'r Vec<Client>, Kind), EngineError> {
-        let mut enabled = records.iter().filter(|(record, _)| record.config.enabled);
-        let entry = enabled.next().ok_or(EngineError::Empty)?;
-        let (record, _) = entry;
-        let fail = || EngineError::UnsupportedSettings(record.id.clone());
-        let kind = match record.config.protocol {
-            Protocol::Vless => Kind::Vless,
-            Protocol::Trojan if self.trojan => Kind::Trojan,
-            _ => return Err(fail()),
-        };
-        if enabled.next().is_some()
-            || record.config.listen != Ipv4Addr::LOCALHOST
-            || record.config.port != kind.port()
-        {
-            return Err(fail());
+    fn record_for(
+        records: &[(Connection, Vec<Client>)],
+        kind: Kind,
+    ) -> Option<&(Connection, Vec<Client>)> {
+        records
+            .iter()
+            .find(|(record, _)| record.config.enabled && record.config.protocol == kind.protocol())
+    }
+
+    fn validate_routes(&self, records: &[(Connection, Vec<Client>)]) -> Result<usize, EngineError> {
+        let mut vless = false;
+        let mut trojan = false;
+        for (record, _) in records.iter().filter(|(record, _)| record.config.enabled) {
+            let fail = || EngineError::UnsupportedSettings(record.id.clone());
+            let (kind, seen) = match record.config.protocol {
+                Protocol::Vless => (Kind::Vless, &mut vless),
+                Protocol::Trojan if self.trojan => (Kind::Trojan, &mut trojan),
+                _ => return Err(fail()),
+            };
+            if *seen
+                || record.config.listen != Ipv4Addr::LOCALHOST
+                || record.config.port != kind.port()
+            {
+                return Err(fail());
+            }
+            let settings: Settings =
+                serde_json::from_value(record.config.settings.clone()).map_err(|_| fail())?;
+            if !matches!(settings.transport, Transport::Websocket { ref path, ref host }
+                if path == kind.path() && host.is_empty())
+                || !matches!(settings.security, Security::None)
+                || settings.method.is_some()
+            {
+                return Err(fail());
+            }
+            *seen = true;
         }
-        let settings: Settings =
-            serde_json::from_value(record.config.settings.clone()).map_err(|_| fail())?;
-        if !matches!(settings.transport, Transport::Websocket { ref path, ref host }
-        if path == kind.path() && host.is_empty())
-            || !matches!(settings.security, Security::None)
-            || settings.method.is_some()
-        {
-            return Err(fail());
+        let count = usize::from(vless) + usize::from(trojan);
+        if count == 0 {
+            Err(EngineError::Empty)
+        } else {
+            Ok(count)
         }
-        Ok((record, &entry.1, kind))
     }
 }
 

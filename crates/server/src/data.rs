@@ -481,7 +481,8 @@ pub(crate) async fn seed_published_websocket(
         let rows = sqlx::query(
             "INSERT INTO connections(id,name,protocol,listen,port,enabled,settings,created_at,updated_at)
              SELECT $1,$2,$3,'127.0.0.1',$4,$5,$6,$7,$7
-             WHERE NOT EXISTS (SELECT 1 FROM connections WHERE enabled = $5)",
+             WHERE NOT EXISTS (SELECT 1 FROM connections WHERE enabled = $5
+                AND (protocol = $3 OR protocol NOT IN ('vless', 'trojan')))",
         )
         .bind(&connection_id).bind(kind.label()).bind(kind.protocol().name()).bind(i64::from(kind.port())).bind(true)
         .bind(&settings).bind(now).execute(&mut *tx).await?.rows_affected();

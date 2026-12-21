@@ -122,7 +122,7 @@ jobs:
           # do not run its system-wide service in this isolated test.
           docker exec re-guided-test systemctl disable --now caddy.service || true
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 re-guided-test python3 /packaging/guided-smoke.py
-      - name: Install trusted HTTPS and test VLESS and Trojan from separate containers
+      - name: Install trusted HTTPS and test concurrent VLESS and Trojan from separate containers
         run: |
           fixture=$(mktemp -d)
           net=re-package-vless-test
@@ -147,35 +147,35 @@ jobs:
           cat "$fixture/leaf.pem" "$fixture/ca.crt" > "$fixture/fullchain.pem"
           rm -- "$fixture/ca.key"
           docker network create --internal --subnet 11.78.0.0/28 "$net"
+          docker run -d --name "$box" --privileged --cgroupns=private --network "$net" --ip 11.78.0.2 \
+            --add-host panel.fixture.invalid:127.0.0.1 --tmpfs /run --tmpfs /run/lock \
+            -v "$PWD/out:/package:ro" -v "$fixture:/fixture:ro" \
+            -v "$fixture/xray:/usr/local/bin/xray:ro" -v "$PWD/packaging/debian:/packaging:ro" \
+            connect-hub-re-test /sbin/init
+          for i in {1..20}; do
+            docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec "$box" systemctl disable --now caddy.service || true
+          docker exec "$box" bash -euc '
+            install -D -m 0644 /fixture/ca.crt /usr/local/share/ca-certificates/re-fixture.crt
+            update-ca-certificates
+            dir=/etc/letsencrypt/live/panel.fixture.invalid
+            install -D -m 0600 /fixture/key.pem "$dir/privkey.pem"
+            install -D -m 0644 /fixture/fullchain.pem "$dir/fullchain.pem"
+          '
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_PUBLICATION=1 \
+            -e CONNECT_HUB_RE_CI_PROTOCOL=both \
+            -e CONNECT_HUB_RE_CI_HOST=panel.fixture.invalid -e CONNECT_HUB_RE_CI_CA=/fixture/ca.crt \
+            "$box" python3 /packaging/guided-smoke.py
           for protocol in vless trojan; do
-            docker run -d --name "$box" --privileged --cgroupns=private --network "$net" --ip 11.78.0.2 \
-              --add-host panel.fixture.invalid:127.0.0.1 --tmpfs /run --tmpfs /run/lock \
-              -v "$PWD/out:/package:ro" -v "$fixture:/fixture:ro" \
-              -v "$fixture/xray:/usr/local/bin/xray:ro" -v "$PWD/packaging/debian:/packaging:ro" \
-              connect-hub-re-test /sbin/init
-            for i in {1..20}; do
-              docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
-              sleep 1
-            done
-            docker exec "$box" systemctl disable --now caddy.service || true
-            docker exec "$box" bash -euc '
-              install -D -m 0644 /fixture/ca.crt /usr/local/share/ca-certificates/re-fixture.crt
-              update-ca-certificates
-              dir=/etc/letsencrypt/live/panel.fixture.invalid
-              install -D -m 0600 /fixture/key.pem "$dir/privkey.pem"
-              install -D -m 0644 /fixture/fullchain.pem "$dir/fullchain.pem"
-            '
-            docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_PUBLICATION=1 \
-              -e CONNECT_HUB_RE_CI_PROTOCOL="$protocol" \
-              -e CONNECT_HUB_RE_CI_HOST=panel.fixture.invalid -e CONNECT_HUB_RE_CI_CA=/fixture/ca.crt \
-              "$box" python3 /packaging/guided-smoke.py
-            docker exec "$box" cat /var/tmp/re-ci-published-profile > "$fixture/profile"
+            docker exec "$box" cat "/var/tmp/re-ci-published-profile-$protocol" > "$fixture/profile"
             docker run --rm --network "$net" --ip 11.78.0.3 -e CONNECT_HUB_RE_CI_PROTOCOL="$protocol" \
               -v "$fixture:/fixture:ro" -v "$fixture/xray:/usr/local/bin/xray:ro" \
               -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" \
               connect-hub-re-test python3 /client.py
-            docker rm -f "$box"
           done
+          docker rm -f "$box"
       - name: Add the verified guided launcher to the artifact
         run: |
           install -m 0644 packaging/debian/install.sh out/install-guided.sh

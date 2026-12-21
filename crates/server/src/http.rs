@@ -572,6 +572,13 @@ async fn seed_published(
     if !engines.xray.publication().is_some_and(|p| p.supports(kind)) || engines.running() {
         return Err(ApiError(StatusCode::CONFLICT, "published WebSocket is unavailable or an engine is already running".into()));
     }
+    let records = crate::xray::stored_records(&s.db).await?;
+    if records.iter().any(|(record, _)| record.config.enabled) {
+        let publication = engines.xray.publication()
+            .ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
+        publication.render(&records, crate::now())
+            .map_err(|err| ApiError(StatusCode::CONFLICT, err.to_string()))?;
+    }
     let entry = data::seed_published_websocket(&s.db, kind).await?;
     Ok((StatusCode::CREATED, Json(entry)))
 }

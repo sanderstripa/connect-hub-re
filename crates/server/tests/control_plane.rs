@@ -548,13 +548,25 @@ async fn published_trojan_requires_an_explicit_edge_and_its_own_profile_route() 
     let response = call(&app, "POST", path, Some(&cookie), Some(PUBLIC_ORIGIN), None).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     let entry: PublishedVlessEntry = body(response).await;
-    assert_eq!(call(&app, "POST", "/api/v1/network/vless", Some(&cookie), Some(PUBLIC_ORIGIN), None).await.status(), StatusCode::CONFLICT);
+    let response = call(&app, "POST", "/api/v1/network/vless", Some(&cookie), Some(PUBLIC_ORIGIN), None).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let vless: PublishedVlessEntry = body(response).await;
+    assert_ne!(vless.connection_id, entry.connection_id);
+    for duplicate in [path, "/api/v1/network/vless"] {
+        assert_eq!(call(&app, "POST", duplicate, Some(&cookie), Some(PUBLIC_ORIGIN), None).await.status(), StatusCode::CONFLICT);
+    }
     let base = format!("/api/v1/connections/{}/clients/{}", entry.connection_id, entry.client_id);
     assert_eq!(call(&app, "POST", &format!("{base}/published-vless"), Some(&cookie), Some(PUBLIC_ORIGIN), None).await.status(), StatusCode::BAD_REQUEST);
     assert_eq!(call(&app, "POST", &format!("{base}/published-trojan"), Some(&cookie), Some(ORIGIN), None).await.status(), StatusCode::FORBIDDEN);
     let response: Value = body(call(&app, "POST", &format!("{base}/published-trojan"), Some(&cookie), Some(PUBLIC_ORIGIN), None).await).await;
     let snapshot = data::runtime_snapshot(&db).await.unwrap();
-    let secret = snapshot[0].1[0].config.credentials["password"].as_str().unwrap();
+    assert_eq!(snapshot.len(), 2);
+    let (_, clients) = snapshot.iter().find(|(record, _)| record.id == entry.connection_id).unwrap();
+    let secret = clients[0].config.credentials["password"].as_str().unwrap();
+    let vless_path = format!("/api/v1/connections/{}/clients/{}/published-vless", vless.connection_id, vless.client_id);
+    let vless_profile: Value = body(call(&app, "POST", &vless_path, Some(&cookie), Some(PUBLIC_ORIGIN), None).await).await;
+    assert!(vless_profile["uri"].as_str().unwrap().starts_with("vless://"));
+    assert!(!vless_profile["uri"].as_str().unwrap().contains(secret));
     assert_eq!(secret.len(), 32);
     let uri = response["uri"].as_str().unwrap();
     assert!(uri.starts_with(&format!("trojan://{secret}@panel.fixture.invalid:18443?")));

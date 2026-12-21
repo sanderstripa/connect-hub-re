@@ -458,15 +458,28 @@ async fn xray_accepts_the_exact_published_websocket_candidate() {
     use connect_hub_server::xray::publication::{Kind, Publication};
     let engine = PathBuf::from(std::env::var_os("CONNECT_HUB_XRAY_TEST_BINARY").expect("verified Xray test binary"));
     let route = Publication::with_trojan("https://panel.example:18443", true).unwrap();
+    let mut both = Vec::new();
     for (kind, credentials) in [
         (Kind::Vless, json!({"id":"577d747e-740a-4f2a-bec6-25971eefafdd"})),
         (Kind::Trojan, json!({"password":"disposable-fixture-password"})),
     ] {
-        let (record, client) = records_with(
+        let (mut record, mut client) = records_with(
             kind.port(), kind.protocol(), credentials,
             json!({"transport":{"network":"websocket","path":kind.path()}}),
         );
-        let candidate = route.render(&[(record, vec![client])], 0).unwrap();
+        record.id = format!("fixture-{}", kind.protocol().name());
+        client.connection_id = record.id.clone();
+        let record = (record, vec![client]);
+        let candidate = route.render(std::slice::from_ref(&record), 0).unwrap();
         xray::verify(&engine, &candidate).await.unwrap();
+        both.push(record);
     }
+    let candidate = route.render(&both, 0).unwrap();
+    assert_eq!(candidate["inbounds"].as_array().unwrap().len(), 2);
+    xray::verify(&engine, &candidate).await.unwrap();
+    let vless_only = Publication::from_https_origin("https://panel.example:18443").unwrap();
+    assert!(vless_only.render(&both, 0).is_err());
+    let mut colliding = both.clone();
+    colliding[1].0.config.port = Kind::Vless.port();
+    assert!(route.render(&colliding, 0).is_err());
 }
