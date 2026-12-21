@@ -11,6 +11,7 @@ use connect_hub_domain::{
     LoginRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, RuntimeAction, RuntimeStatus, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKeyRequest, SudokuDeviceKey, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
 };
 use crate::data::Store;
+use connect_hub_domain::{LocalNetworkSnapshot, NetworkEngine, NetworkEngineState};
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -194,6 +195,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/auth/session", get(session))
         .route("/auth/logout", post(logout))
         .route("/dashboard", get(dashboard))
+        .route("/network/local", get(local_network))
         .route("/subscriptions/export",post(subscription_export))
         .route("/runtime/xray", get(runtime_status).post(runtime_action))
         .route("/runtime/wg",get(wg_status).post(wg_action))
@@ -448,6 +450,44 @@ async fn client_delete(
     }
     data::delete_client(&s.db, &id, &client).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn local_network(
+    State(s): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<LocalNetworkSnapshot>, ApiError> {
+    identity(&s, &headers).await?;
+    let (ipv4_defaults, ipv6_defaults, configured_resolvers) = tokio::task::spawn_blocking(|| {
+        let (ipv4, ipv6) = crate::network::default_routes();
+        (ipv4, ipv6, crate::network::configured_resolvers())
+    })
+    .await
+    .map_err(|_| ApiError::internal())?;
+    let mut local = s.runtime.lock().await;
+    let engines = [
+        (NetworkEngine::Xray, local.xray.status()),
+        (NetworkEngine::Sudoku, local.sudoku.status()),
+        (NetworkEngine::Mtproto, local.mtproto.status()),
+        (NetworkEngine::Tuic, local.tuic.status()),
+        (NetworkEngine::AmneziaWg, local.awg.status()),
+        (NetworkEngine::Hysteria2, local.hy2.status()),
+        (NetworkEngine::WireGuard, local.wg.status()),
+        (NetworkEngine::Forward, local.forward.status()),
+    ]
+    .into_iter()
+    .map(|(engine, status)| NetworkEngineState {
+        engine,
+        phase: status.phase,
+        active_connections: status.active_connections,
+    })
+    .collect();
+    Ok(Json(LocalNetworkSnapshot {
+        captured_at: crate::now(),
+        ipv4_defaults,
+        ipv6_defaults,
+        configured_resolvers,
+        engines,
+    }))
 }
 
 async fn runtime_status(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Json<RuntimeStatus>, ApiError> {

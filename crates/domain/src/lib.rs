@@ -402,3 +402,41 @@ pub struct ForwardStats{
     pub upload_bytes:u64,
     pub download_bytes:u64,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkEngine {
+    Xray,
+    Sudoku,
+    Mtproto,
+    Tuic,
+    AmneziaWg,
+    Hysteria2,
+    WireGuard,
+    Forward,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkEngineState {
+    pub engine: NetworkEngine,
+    pub phase: RuntimePhase,
+    pub active_connections: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkRoute {
+    pub interface: String,
+    pub gateway: Option<IpAddr>,
+    pub metric: u32,
+}
+
+/// Read-only state of the panel's own host, not of remote nodes or clients.
+/// None means unavailable; an empty list means no records were observed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalNetworkSnapshot {
+    pub captured_at: i64,
+    pub ipv4_defaults: Option<Vec<NetworkRoute>>,
+    pub ipv6_defaults: Option<Vec<NetworkRoute>>,
+    pub configured_resolvers: Option<Vec<String>>,
+    pub engines: Vec<NetworkEngineState>,
+}

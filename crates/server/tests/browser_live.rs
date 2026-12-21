@@ -193,6 +193,12 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser
             .click("css selector", "form.login button.primary")
             .await;
+        browser.click("xpath", "//button[normalize-space(.)='Сеть']").await;
+        browser.element("xpath", "//h2[normalize-space(.)='Маршруты по умолчанию']").await;
+        browser.element("xpath", "//h2[normalize-space(.)='Системные DNS-серверы']").await;
+        browser.element("xpath", "//li[strong[normalize-space(.)='Xray Core'] and contains(.,'Не настроено')]").await;
+        browser.click("xpath", "//button[normalize-space(.)='Обновить']").await;
+        browser.element("xpath", "//h2[normalize-space(.)='Локальные сетевые компоненты']").await;
         browser.click("xpath", "//button[normalize-space(.)='Настройки']").await;
         browser.element("xpath", "//h1[normalize-space(.)='Настройки']").await;
         browser.element("xpath", "//section[@aria-labelledby='account-heading']//strong[normalize-space(.)='admin']").await;

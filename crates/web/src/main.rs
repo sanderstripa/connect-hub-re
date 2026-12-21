@@ -1,5 +1,7 @@
 mod api;
 mod settings;
+mod network;
+use network::LocalNetwork;
 use settings::{Settings, Theme};
 use connect_hub_domain::{
     ForwardStats, Hy2Credentials, Hy2Profile, Hy2ProfileRequest, Hy2UserStats, AwgCredentials, AwgPeerStats, AwgProfile, AwgProfileRequest, Client, ClientDraft, Connection, ConnectionDraft, Dashboard, Identity, LoginRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, Protocol, RuntimeAction, RuntimeStatus, RuntimePhase, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKey, SudokuDeviceKeyRequest, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
@@ -60,12 +62,14 @@ fn Panel(
     view! {<div class="shell"><aside class="rail"><div class="brand">"C."</div>
         <button class:active=move||page.get()=="dashboard" on:click=move|_|page.set("dashboard")>"Главная"</button>
         <button class:active=move||page.get()=="connections" on:click=move|_|page.set("connections")>"Подключения"</button>
+        <button class:active=move||page.get()=="network" on:click=move|_|page.set("network")>"Сеть"</button>
         <button class:active=move||page.get()=="settings" on:click=move|_|page.set("settings")>"Настройки"</button>
         <div class="rail-end"></div>
         <button on:click=move|_|spawn_local(async move{match api::logout().await{Ok(())=>session.set(None),Err(e)=>error.set(e)}})>"Выйти"</button>
     </aside><section class="workspace"><header><div class="wordmark">"Connect. Hub"</div><div class="muted">{identity.username}</div></header>
         <p class="error" role="alert">{move||error.get()}</p>
         {move||match page.get(){
+            "network"=>view!{<LocalNetwork/>}.into_any(),
             "settings"=>view!{<Settings username=username.get_value() theme/>}.into_any(),
             "connections"=>view!{<Connections/>}.into_any(),
             _=>view!{<Overview/>}.into_any(),

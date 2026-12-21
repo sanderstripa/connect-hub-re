@@ -1,7 +1,7 @@
 //! Native Rust fixed forwarding API, real loopback TCP and UDP.
 
 use axum::{Router,body::{Body,to_bytes},http::{Request,StatusCode,header}};
-use connect_hub_domain::{Client,Connection,RuntimePhase,RuntimeStatus,ForwardStats};
+use connect_hub_domain::{Client,Connection,RuntimePhase,RuntimeStatus,ForwardStats,LocalNetworkSnapshot,NetworkEngine};
 use connect_hub_server::{auth,data,http,forward::ForwardOptions};
 use serde_json::{Value,json};
 use std::{net::SocketAddr,time::Duration};
@@ -80,6 +80,12 @@ async fn real_fixed_forwarding_with_policy_and_lifecycle(){
     assert!(TcpListener::bind(("127.0.0.2",port)).await.is_ok());
     assert!(UdpSocket::bind(("127.0.0.2",port)).await.is_ok());
     tcp_proof(port).await;udp_proof(port).await;
+    let snapshot: LocalNetworkSnapshot = parse(call(
+        &app, "GET", "/api/v1/network/local", Some(&cookie), None, None
+    ).await).await;
+    let forward = snapshot.engines.iter().find(|row| row.engine == NetworkEngine::Forward).unwrap();
+    assert_eq!((forward.phase, forward.active_connections), (RuntimePhase::Running, 1));
+
     let deadline=tokio::time::Instant::now()+Duration::from_secs(3);
     loop{let rows:Vec<ForwardStats>=parse(call(&app,"GET","/api/v1/runtime/forward/stats",Some(&cookie),None,None).await).await;
         assert_eq!(rows.len(),1);assert_eq!(rows[0].connection_id,record.id);
@@ -92,5 +98,10 @@ async fn real_fixed_forwarding_with_policy_and_lifecycle(){
     let status:RuntimeStatus=post(&app,"/api/v1/runtime/forward",&cookie,json!("stop")).await;assert_eq!(status.phase,RuntimePhase::Stopped);
     assert!(TcpListener::bind(("127.0.0.1",port)).await.is_ok());
     assert!(UdpSocket::bind(("127.0.0.1",port)).await.is_ok());
+    let snapshot: LocalNetworkSnapshot = parse(call(
+        &app, "GET", "/api/v1/network/local", Some(&cookie), None, None
+    ).await).await;
+    let forward = snapshot.engines.iter().find(|row| row.engine == NetworkEngine::Forward).unwrap();
+    assert_eq!((forward.phase, forward.active_connections), (RuntimePhase::Stopped, 0));
     tcp_task.abort();udp_task.abort();
 }

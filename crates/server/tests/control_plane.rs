@@ -3,7 +3,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use connect_hub_domain::{Client, Connection};
+use connect_hub_domain::{Client, Connection, LocalNetworkSnapshot, RuntimePhase};
 use connect_hub_server::{auth, data, http, inspect};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -400,4 +400,28 @@ async fn private_subscription_export_is_exact_ordered_and_fail_closed(){
     let mut disabled=m.config.clone();disabled.enabled=false;
     data::update_client(&db,&mt.id,&m.id,disabled).await.unwrap();
     assert_eq!(call(&app,"POST",path,Some(&cookie),Some(ORIGIN),Some(request)).await.status(),StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn local_network_snapshot_requires_session_and_reports_only_local_state() {
+    let (_directory, app, _db) = app().await;
+    let path = "/api/v1/network/local";
+    assert_eq!(
+        call(&app, "GET", path, None, None, None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let cookie = login(&app).await;
+    let response = call(&app, "GET", path, Some(&cookie), None, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let snapshot: LocalNetworkSnapshot = body(response).await;
+    assert!(snapshot.captured_at > 0);
+    assert_eq!(snapshot.engines.len(), 8);
+    assert!(snapshot.engines.iter().all(|row|
+        row.phase == RuntimePhase::NotConfigured && row.active_connections == 0
+    ));
+    assert_eq!(
+        call(&app, "POST", path, Some(&cookie), Some(ORIGIN), Some(json!({}))).await.status(),
+        StatusCode::METHOD_NOT_ALLOWED
+    );
 }

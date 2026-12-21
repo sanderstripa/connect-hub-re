@@ -37,6 +37,10 @@ SQLite remains the default. PostgreSQL uses the same typed CRUD, authentication 
 
 See [Subscriptions](docs/subscriptions.md) for the authenticated export API, native configurations, link lists and locally generated QR codes. This initial stage does not publish client-facing subscription URLs.
 
+## Local network diagnostics
+
+The `Сеть` page displays actual local routes, configured nameservers and engine state without changing the host. See [local network diagnostics](docs/local-network.md).
+
 ## Local engine development
 
 Use an explicitly supplied, checksum-verified Xray executable. Run the server with `serve --xray-binary /path/to/xray` to enable the core controls on the dashboard. Without that argument the controls remain unavailable.
