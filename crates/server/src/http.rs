@@ -1,4 +1,4 @@
-use crate::{auth, awg, data, mtproto, sudoku, tuic};
+use crate::{auth, awg, data, hy2, mtproto, sudoku, tuic};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State},
@@ -7,7 +7,7 @@ use axum::{
     routing::{get, post},
 };
 use connect_hub_domain::{
-    AwgCredentials, AwgPeerStats, AwgProfile, AwgProfileRequest, Client, ClientDraft, Connection, ConnectionDraft, Dashboard, ErrorBody, Health, Identity,
+    Hy2Credentials, Hy2Profile, Hy2ProfileRequest, Hy2UserStats, AwgCredentials, AwgPeerStats, AwgProfile, AwgProfileRequest, Client, ClientDraft, Connection, ConnectionDraft, Dashboard, ErrorBody, Health, Identity,
     LoginRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, RuntimeAction, RuntimeStatus, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKeyRequest, SudokuDeviceKey, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
 };
 use sqlx::SqlitePool;
@@ -35,9 +35,10 @@ struct Engines {
     mtproto: mtproto::MtprotoRuntime,
     tuic: tuic::TuicRuntime,
     awg: awg::AwgRuntime,
+    hy2: hy2::Hy2Runtime,
 }
 impl Engines{
-    fn running(&mut self)->bool{self.xray.running()||self.sudoku.running()||self.mtproto.running()||self.tuic.running()||self.awg.running()}
+    fn running(&mut self)->bool{self.xray.running()||self.sudoku.running()||self.mtproto.running()||self.tuic.running()||self.awg.running()||self.hy2.running()}
 }
 impl AppState {
     pub async fn new(db: SqlitePool, origin: String) -> anyhow::Result<Arc<Self>> {
@@ -56,6 +57,9 @@ impl AppState {
         Self::with_awg(db,origin,xray,sudoku,allow_sudoku_wildcard,mtproto,tuic,None).await
     }
     pub async fn with_awg(db:SqlitePool, origin:String, xray:Option<PathBuf>, sudoku:Option<PathBuf>, allow_sudoku_wildcard:bool, mtproto:Option<PathBuf>, tuic:Option<tuic::TuicOptions>, awg:Option<awg::AwgOptions>)->anyhow::Result<Arc<Self>>{
+        Self::with_hy2(db,origin,xray,sudoku,allow_sudoku_wildcard,mtproto,tuic,awg,None).await
+    }
+    pub async fn with_hy2(db:SqlitePool, origin:String, xray:Option<PathBuf>, sudoku:Option<PathBuf>, allow_sudoku_wildcard:bool, mtproto:Option<PathBuf>, tuic:Option<tuic::TuicOptions>, awg:Option<awg::AwgOptions>, hy2:Option<hy2::Hy2Options>)->anyhow::Result<Arc<Self>>{
         let uri: axum::http::Uri = origin.parse()?;
         let scheme = uri.scheme_str().unwrap_or("");
         anyhow::ensure!(
@@ -80,7 +84,7 @@ impl AppState {
             dummy_hash,
             login_attempts: Mutex::new(VecDeque::new()),
             login_slots: Semaphore::new(2),
-            runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard),mtproto:mtproto::MtprotoRuntime::new(mtproto),tuic:tuic::TuicRuntime::new(tuic),awg:awg::AwgRuntime::new(awg)}),
+            runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard),mtproto:mtproto::MtprotoRuntime::new(mtproto),tuic:tuic::TuicRuntime::new(tuic),awg:awg::AwgRuntime::new(awg),hy2:hy2::Hy2Runtime::new(hy2)}),
         }))
     }
 }
@@ -184,6 +188,10 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/auth/logout", post(logout))
         .route("/dashboard", get(dashboard))
         .route("/runtime/xray", get(runtime_status).post(runtime_action))
+        .route("/runtime/hy2",get(hy2_status).post(hy2_action))
+        .route("/runtime/hy2/users",get(hy2_users))
+        .route("/runtime/hy2/credentials",post(hy2_credentials))
+        .route("/connections/{id}/clients/{client}/hy2-profile",post(hy2_profile))
         .route("/runtime/awg", get(awg_status).post(awg_action))
         .route("/runtime/awg/peers", get(awg_peers))
         .route("/runtime/awg/credentials", post(awg_credentials))
@@ -569,4 +577,31 @@ async fn awg_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,cl
 async fn awg_settings(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<serde_json::Value>,ApiError>{
     authorize_write(&s,&headers).await?;
     Ok(Json(awg::generate_settings().map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
+}
+
+async fn hy2_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<RuntimeStatus>,ApiError>{
+    identity(&s,&headers).await?;
+    Ok(Json(s.runtime.lock().await.hy2.status()))
+}
+async fn hy2_action(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(action):Json<RuntimeAction>)->Result<Json<RuntimeStatus>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    let task=tokio::spawn(async move{s.runtime.lock().await.hy2.action(&s.db,action).await});
+    Ok(Json(task.await.map_err(|_|ApiError::internal())?.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
+}
+async fn hy2_users(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Vec<Hy2UserStats>>,ApiError>{
+    identity(&s,&headers).await?;
+    Ok(Json(s.runtime.lock().await.hy2.stats().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
+}
+async fn hy2_credentials(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Hy2Credentials>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    Ok(Json(hy2::generate_credentials().map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
+}
+async fn hy2_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,client)):Path<(String,String)>,Json(request):Json<Hy2ProfileRequest>)->Result<Json<Hy2Profile>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    let _runtime=s.runtime.lock().await;
+    let record=data::get_connection(&s.db,&id).await?;
+    let peers=data::list_clients(&s.db,&id).await?;
+    hy2::validate_profile_account(&record,&peers,crate::now()).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?;
+    let client=peers.iter().find(|c|c.id==client).ok_or_else(||ApiError(StatusCode::NOT_FOUND,"record not found".into()))?;
+    Ok(Json(hy2::profile(&record,client,&request,crate::now()).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?))
 }

@@ -67,6 +67,16 @@ enum Command {
         /// Acknowledge isolated wildcard UDP/TUN operation; no default route or IP forwarding.
         #[arg(long, requires="awg_binary")]
         allow_awg_isolated_network: bool,
+        /// Trusted Rust Shoes 0.3.8 executable for the local Hysteria2 adapter.
+        #[arg(long, requires_all=["hy2_cert","hy2_key","hy2_local_target"])]
+        hy2_binary: Option<PathBuf>,
+        #[arg(long, requires="hy2_binary")]
+        hy2_cert: Option<PathBuf>,
+        #[arg(long, requires="hy2_binary")]
+        hy2_key: Option<PathBuf>,
+        /// Explicit local test destination(s), not exposed as panel configuration.
+        #[arg(long, requires="hy2_binary")]
+        hy2_local_target: Vec<SocketAddr>,
 
     },
     /// Validate enabled loopback SOCKS/VLESS records using an explicitly provided Xray core.
@@ -147,6 +157,7 @@ async fn main() -> anyhow::Result<()> {
             telemt_binary,
             tuic_binary,tuic_cert,tuic_key,allow_tuic_local_destinations,
             awg_binary,awg_ip_binary,allow_awg_isolated_network,
+            hy2_binary,hy2_cert,hy2_key,hy2_local_target,
         } => {
             anyhow::ensure!(
                 bind.ip().is_loopback(),
@@ -174,7 +185,12 @@ async fn main() -> anyhow::Result<()> {
                 (None,None,false)=>None,
                 _=>anyhow::bail!("AWG requires trusted executable paths and explicit isolated-network permission"),
             };
-            let state = http::AppState::with_awg(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard, telemt_binary,tuic,awg).await?;
+            let hy2=match (hy2_binary,hy2_cert,hy2_key){
+                (Some(binary),Some(certificate),Some(private_key)) if !hy2_local_target.is_empty()=>Some(connect_hub_server::hy2::Hy2Options{binary,certificate,private_key,local_targets:hy2_local_target}),
+                (None,None,None) if hy2_local_target.is_empty()=>None,
+                _=>anyhow::bail!("Hysteria2 requires a trusted binary, TLS files and explicit local targets"),
+            };
+            let state = http::AppState::with_hy2(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard, telemt_binary,tuic,awg,hy2).await?;
             let app = http::router(state, if api_only { None } else { Some(ui_dir) });
             let listener = tokio::net::TcpListener::bind(bind).await?;
             tracing::info!(address=%listener.local_addr()?,"Connect Hub Rust Edition listening");

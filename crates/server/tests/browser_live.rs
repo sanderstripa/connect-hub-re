@@ -152,7 +152,7 @@ impl Browser {
 #[tokio::test]
 #[ignore = "requires built WASM assets, Chrome and WebDriver"]
 async fn login_create_connection_and_client_logout_in_real_browser() {
-    timeout(Duration::from_secs(90), async {
+    timeout(Duration::from_secs(120), async {
         let dir = tempfile::tempdir().unwrap();
         let db = data::open(&dir.path().join("browser.sqlite"))
             .await
@@ -284,6 +284,36 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         let link=browser.element("css selector",".modal textarea[readonly]").await;
         let value=browser.request("GET",&format!("/element/{link}/property/value"),None).await.unwrap();
         assert!(value.as_str().is_some_and(|s|s.starts_with("tuic://")&&s.contains("@127.0.0.1:443?")&&s.contains("allow_insecure=0")));
+        browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
+        // Hysteria2 client credential generation and TLS-safe profile in the real UI.
+        browser.click("xpath","//button[normalize-space(.)='Создать подключение']").await;
+        browser.type_text(".modal input[required]","Browser Hysteria2").await;
+        browser.click("css selector",".modal select option[value=hysteria2]").await;
+        browser.click("xpath","//button[normalize-space(.)='Шаблон Hysteria2']").await;
+        browser.click("css selector",".modal input[type=checkbox]").await;
+        browser.click("css selector",".modal button.primary").await;
+        browser.click("xpath","//button[contains(@class,'connection-select')][strong[normalize-space(.)='Browser Hysteria2']]").await;
+        browser.click("xpath","//button[normalize-space(.)='Создать клиента']").await;
+        browser.type_text(".modal input[required]","Hysteria2 browser device").await;
+        browser.click("xpath","//button[normalize-space(.)='Создать токен Hysteria2']").await;
+        let credentials=browser.element("css selector",".modal textarea").await;
+        let mut generated=false;
+        for _ in 0..80{
+            let value=browser.request("GET",&format!("/element/{credentials}/property/value"),None).await.unwrap();
+            if value.as_str().and_then(|v|serde_json::from_str::<Value>(v).ok()).is_some_and(|v|v["auth"].as_str().is_some_and(|s|s.len()==64)){
+                generated=true;break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert!(generated,"Hysteria2 token were not generated");
+        browser.click("css selector",".modal button.primary").await;
+        browser.element("xpath","//strong[normalize-space(.)='Hysteria2 browser device']").await;
+        browser.click("xpath","//button[normalize-space(.)='Профиль']").await;
+        browser.type_text(".modal input[required]","127.0.0.1").await;
+        browser.click("xpath","//button[normalize-space(.)='Сформировать профиль']").await;
+        let link=browser.element("css selector",".modal textarea[readonly]").await;
+        let value=browser.request("GET",&format!("/element/{link}/property/value"),None).await.unwrap();
+        assert!(value.as_str().is_some_and(|s|s.starts_with("hysteria2://")&&s.contains("@127.0.0.1:443/?")&&s.contains("insecure=0")));
         browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
         // Independent AWG key/config generation and profile in a real browser.
         browser.click("xpath","//button[normalize-space(.)='Создать подключение']").await;

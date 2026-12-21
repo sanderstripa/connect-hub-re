@@ -373,3 +373,21 @@ pub struct AwgPeerStats {
     pub upload_bytes: u64,
     pub download_bytes: u64,
 }
+
+/// Hysteria2 proof-of-possession token. Generated values use 256 bits of OS randomness.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Hy2Credentials { pub auth: String }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hy2ProfileRequest { pub server_host: String, pub local_port: u16 }
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Hy2Profile { pub link: String, pub config: Value }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Hy2UserStats {
+    pub connection_id: String,
+    pub client_id: String,
+    pub display_name: String,
+    pub active_flows: usize,
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+}

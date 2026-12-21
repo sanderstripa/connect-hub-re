@@ -192,3 +192,29 @@ jobs:
             sysctl -qw net.ipv4.ip_forward=0 net.ipv6.conf.all.forwarding=0
             CONNECT_HUB_AWG_TEST_BINARY="$1" CONNECT_HUB_AWG_IP_BINARY="$2" "$3" --ignored --exact real_awg_tunnel --test-threads=1
           ' bash "$CONNECT_HUB_AWG_TEST_BINARY" "$ip_bin" "$test_bin"
+  local-hy2:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      - name: Download checksum-verified Rust Shoes and Hysteria reference test client
+        run: |
+          mkdir -p "$RUNNER_TEMP/shoes"
+          curl --fail --location --silent --show-error https://github.com/cfal/shoes/releases/download/v0.3.8/shoes-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/shoes.tar.gz"
+          echo "83a31e39a622b0a28d74b8c73488bb8aa42b1758251b355685f65c80f484e5a6  $RUNNER_TEMP/shoes.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/shoes.tar.gz" -C "$RUNNER_TEMP/shoes"
+          core=$(find "$RUNNER_TEMP/shoes" -type f -name shoes -print -quit)
+          test -x "$core"
+          curl --fail --location --silent --show-error https://github.com/HyNetworks/hysteria/releases/download/app/v2.14.1/hysteria-linux-amd64 -o "$RUNNER_TEMP/hy2-client"
+          echo "365d2ad2c8c3c5318930ed85f9ed2c204154af4159da327d44253f66fc200115  $RUNNER_TEMP/hy2-client" | sha256sum --check
+          chmod 700 "$core" "$RUNNER_TEMP/hy2-client"
+          echo "CONNECT_HUB_HY2_SERVER_TEST_BINARY=$core" >> "$GITHUB_ENV"
+          echo "CONNECT_HUB_HY2_REFERENCE_TEST_BINARY=$RUNNER_TEMP/hy2-client" >> "$GITHUB_ENV"
+      - name: Test real TCP and UDP, TLS, per-listener authentication, allowlist and traffic counters
+        run: |
+          cargo test --locked -p connect-hub-server --test hy2_live --no-run --message-format=json > "$RUNNER_TEMP/hy2-tests.json"
+          test_bin=$(jq -r 'select(.reason=="compiler-artifact" and .target.name=="hy2_live" and .executable!=null)|.executable' "$RUNNER_TEMP/hy2-tests.json")
+          test -x "$test_bin"
+          sudo unshare --net -- sh -c 'ip link set lo up; exec runuser -u "$SUDO_USER" -- env CONNECT_HUB_HY2_SERVER_TEST_BINARY="$1" CONNECT_HUB_HY2_REFERENCE_TEST_BINARY="$2" "$3" --ignored --test-threads=1' sh "$CONNECT_HUB_HY2_SERVER_TEST_BINARY" "$CONNECT_HUB_HY2_REFERENCE_TEST_BINARY" "$test_bin"

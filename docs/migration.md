@@ -11,12 +11,12 @@ Functional baseline: Connect Hub 1.3.1. This document distinguishes implemented 
 | Connections and clients | Metadata and CRUD implemented | Preserve real protocol parameters and secret values; quota, expiry, statistics, link generation and enforcement |
 | Xray — SOCKS, VLESS, HTTP | Local adapter and authenticated process-control API; typed transport settings | Public listener policy, full TLS/REALITY interoperability, atomic apply/rollback, stats and quota/expiry enforcement |
 | VMess, Trojan, Shadowsocks | Initial local adapter (single-account AEAD for Shadowsocks) | Full credentials, SS2022, traffic, stats and quota/expiry interoperability |
-| WireGuard and other Xray protocols | Pending adapter | Configuration validation, real traffic, reload and rollback |
+| WireGuard and DokodemoDoor | Pending adapter | Configuration validation, real traffic, reload and rollback |
 | Sudoku | Initial independent adapter: native master and additional device key generation, exact whitelist, transport settings, controller stats, client profile export and explicit process control | Per-address binding, multiple listeners, reverse proxy, usage persistence, quotas/expiry, full transport and external client interoperability |
 | MTProto | Initial independent Rust Telemt adapter, native FakeTLS profiles and multi-user records, process control, expiry and stats | Public listener policy, actual Telegram traffic and client interoperability, masking and routing parity, ad tags, durable quota and multiple listeners |
 | TUIC | Independent Rust TUIC v5 adapter: strict settings, native credentials and TLS-verified profiles, process control and stats | Public listener policy, durable quotas/expiry, multiple listeners, advanced routing, complete client interoperability and certificate management |
 | AmneziaWG | Independent Rust awgtun CLI adapter: native X25519 keys, 2.0–3.1 parameters, split-tunnel profiles, private UAPI and isolated Linux TUN | Public deployment, IPv6, Xray routing, Internet forwarding, port forwarding, quotas, expiry, interoperability and multiple interfaces |
-| Additional integrations | Pending adapter | Independent engine and protocol-specific acceptance tests |
+| Hysteria2 | Initial independent Rust Shoes adapter: native profiles, private TLS process control, explicit target allowlist and per-listener stats | Public listener policy, multiple accounts on one port, congestion and obfuscation parity, quotas/expiry, full certificate and client interoperability |
 | Subscriptions, QR, API integration | Pending | Exact observable behavior and credential preservation |
 | Nodes, tunnels, routing, DNS, geodata | Pending | Real routing, health, statistics and multi-node behavior |
 | Dashboard | Configuration counts only | Actual CPU/RAM/disk/network/traffic metrics |
