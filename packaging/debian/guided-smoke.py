@@ -53,12 +53,11 @@ try:
             break
         if select.select([fd], [], [], 0.2)[0]:
             try:
-                try:
-                    transcript += os.read(fd, 8192)
-                except OSError as error:
-                    text = re.sub(r"Пароль: [^\s]+", "Пароль: [redacted]", transcript.decode(errors="replace"))
-                    raise RuntimeError(f"installer left before {label}: {text[-4000:]}") from error
-            except OSError:
+                transcript += os.read(fd, 8192)
+            except OSError as error:
+                # Linux PTY masters signal EOF as EIO after the child closes the slave.
+                if error.errno != 5:
+                    raise
                 time.sleep(0.1)
     while select.select([fd], [], [], 0)[0]:
         try:
