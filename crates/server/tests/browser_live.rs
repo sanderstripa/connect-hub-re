@@ -17,6 +17,11 @@ async fn webdriver(
     payload: Option<Value>,
 ) -> Result<Value, String> {
     let mut command = Command::new("curl");
+    let max_time = if method == "POST" && path == "/session" {
+        "30"
+    } else {
+        "8"
+    };
     command
         .args([
             "--noproxy",
@@ -24,7 +29,7 @@ async fn webdriver(
             "--silent",
             "--show-error",
             "--max-time",
-            "5",
+            max_time,
             "--fail-with-body",
             "-X",
             method,
@@ -38,7 +43,12 @@ async fn webdriver(
     }
     let output = command.output().await.map_err(|e| e.to_string())?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stdout).into_owned());
+        return Err(format!(
+            "WebDriver {method} {path}: {}: {} {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
     }
     let value: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
     Ok(value.get("value").cloned().unwrap_or(Value::Null))
