@@ -2,7 +2,7 @@
 
 A standalone Rust control plane for server networking, developed by Sander Stripa.
 
-**Development milestone 0.1.0-alpha.1.** This is the first implementation stage, not a deployable network panel and not a production release. The service binds only to loopback. Configurations can be created, edited and deleted, but external protocol engines are not yet connected. No network ports are opened by saving configuration.
+**Development milestone 0.1.0-alpha.1.** This is the first implementation stage, not a deployable network panel and not a production release. The service binds only to loopback. Configurations can be created, edited and deleted. The first Xray adapter can validate and run supported local-only SOCKS and basic VLESS records through dedicated CLI commands. Saving configuration in the panel does not open network ports or automatically launch the engine.
 
 ## Workspace
 
@@ -14,12 +14,12 @@ The implementation is independent. See [architecture](docs/architecture.md) and 
 
 ## Local development
 
-Install a current stable Rust toolchain, add the WebAssembly target, and install Trunk:
+Install Rust through rustup (the checked-in toolchain and dependency lock pin the build), and install Trunk:
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install trunk --locked
-cargo test -p connect-hub-domain -p connect-hub-server
+cargo install trunk --version 0.22.2 --locked
+cargo test --locked -p connect-hub-domain -p connect-hub-server
 cd crates/web && trunk build --release && cd ../..
 cargo run -p connect-hub-server -- create-admin --username admin
 cargo run -p connect-hub-server -- serve
@@ -28,6 +28,17 @@ cargo run -p connect-hub-server -- serve
 Open `http://127.0.0.1:8080`. Choose the administrator password interactively (no defaults; at least 12 bytes). The service creates its own database at `data/connect-hub.sqlite`. To select a different path, pass the global `--database` option. On Unix, the data file must not grant permissions to group or other users.
 
 The development service is intended for loopback only. A deployment-grade TLS interface, restricted service account, operating system integrations and release installer are later migration milestones. For API-only development use `serve --api-only`. Browser mutations must have the configured exact origin (`--origin`); HTTPS origins use secure session cookies.
+
+## Local engine development
+
+Use an explicitly supplied, checksum-verified Xray executable. The adapter accepts only enabled loopback SOCKS and basic VLESS records with empty advanced settings, compatible client credentials and no quotas. Disabled and expired clients are excluded. SOCKS uses username/password credentials (`{"username":"…","password":"…"}`); basic VLESS uses a UUID (`{"id":"…"}`). No automatic key generation or public transport/TLS support is implied.
+
+```sh
+cargo run --locked -p connect-hub-server -- check-xray --binary /path/to/xray
+cargo run --locked -p connect-hub-server -- run-xray-local --binary /path/to/xray
+```
+
+The first command validates a private candidate with the real engine without starting it. The second runs the inspected candidate as a local child until interrupted. It does not modify the configuration database, open a public port, apply changes automatically, or turn the web panel into a process supervisor. CI exercises local SOCKS and VLESS traffic against a pinned Xray release.
 
 ## Migration inventory
 

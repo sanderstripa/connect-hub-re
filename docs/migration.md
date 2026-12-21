@@ -9,7 +9,8 @@ Functional baseline: Connect Hub 1.3.1. This document distinguishes implemented 
 | SQLite | Initial implementation | Persistence, backup/recovery, migration/restart tests |
 | PostgreSQL | Pending | Schema parity, transactions and database portability |
 | Connections and clients | Metadata and CRUD implemented | Preserve real protocol parameters and secret values; quota, expiry, statistics, link generation and enforcement |
-| VLESS, VMess, Trojan, Shadowsocks, WireGuard and other Xray protocols | Pending adapter | Configuration validation, actual engine launch, client traffic, reload and rollback |
+| Xray — SOCKS and basic VLESS | Local-only adapter implemented; real engine test in CI | Public transport, TLS/REALITY, configuration apply/rollback, stats and quota enforcement |
+| VMess, Trojan, Shadowsocks, WireGuard and other Xray protocols | Pending adapter | Configuration validation, actual engine launch, client traffic, reload and rollback |
 | Sudoku | Pending adapter | Key compatibility, device whitelist, native transport and profile export |
 | MTProto, TUIC, AmneziaWG, additional integrations | Pending adapter | Independent engine and protocol-specific acceptance tests |
 | Subscriptions, QR, API integration | Pending | Exact observable behavior and credential preservation |

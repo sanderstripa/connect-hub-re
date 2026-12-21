@@ -137,3 +137,18 @@ pub async fn dashboard(db: &SqlitePool) -> Result<Dashboard, StoreError> {
     let (connections, enabled_connections, clients): (i64, i64, i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM connections), (SELECT COUNT(*) FROM connections WHERE enabled=1), (SELECT COUNT(*) FROM clients)").fetch_one(db).await?;
     Ok(Dashboard { connections, clients, enabled_connections, runtime: "not_connected".into(), version: env!("CARGO_PKG_VERSION").into() })
 }
+
+/// Take one consistent SQLite read transaction for a runtime candidate.
+pub async fn runtime_snapshot(db: &SqlitePool) -> Result<Vec<(Connection, Vec<Client>)>, StoreError> {
+    let mut tx = db.begin().await?;
+    let connections = sqlx::query_as::<_, ConnectionRow>("SELECT * FROM connections ORDER BY id").fetch_all(&mut *tx).await?;
+    let mut snapshot = Vec::new();
+    for row in connections {
+        let connection: Connection = row.try_into()?;
+        let clients = sqlx::query_as::<_, ClientRow>("SELECT * FROM clients WHERE connection_id=? ORDER BY id")
+            .bind(&connection.id).fetch_all(&mut *tx).await?.into_iter().map(TryInto::try_into).collect::<Result<Vec<Client>, StoreError>>()?;
+        snapshot.push((connection, clients));
+    }
+    tx.commit().await?;
+    Ok(snapshot)
+}

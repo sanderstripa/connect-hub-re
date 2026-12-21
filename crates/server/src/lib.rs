@@ -2,6 +2,7 @@ pub mod auth;
 pub mod data;
 pub mod http;
 pub mod inspect;
+pub mod xray;
 
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)

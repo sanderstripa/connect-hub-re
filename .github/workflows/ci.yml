@@ -12,17 +12,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Resolve workspace
-        run: cargo generate-lockfile
+        with:
+          toolchain: 1.100.1
+          components: rustfmt
+          targets: wasm32-unknown-unknown
+      - name: Format source for review
+        run: cargo fmt --all
       - name: Test domain and server
         run: cargo test --locked -p connect-hub-domain -p connect-hub-server
       - name: Build server
         run: cargo build --locked --release -p connect-hub-server
-      - name: Preserve resolved dependency graph
+      - name: Preserve formatted Rust source
         uses: actions/upload-artifact@v4
         with:
-          name: cargo-lock
-          path: Cargo.lock
+          name: formatted-source
+          path: crates/**/*.rs
           if-no-files-found: error
   browser:
     runs-on: ubuntu-latest
@@ -30,13 +34,43 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: 1.100.1
           targets: wasm32-unknown-unknown
+          components: rustfmt
       - name: Check browser target
-        run: cargo check -p connect-hub-web --target wasm32-unknown-unknown
-      - name: Install Trunk
-        run: cargo install trunk --locked
+        run: cargo check --locked -p connect-hub-web --target wasm32-unknown-unknown
+      - name: Install checksum-verified Trunk build tool
+        run: |
+          mkdir -p "$RUNNER_TEMP/trunk"
+          curl --fail --location --silent --show-error https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz -o "$RUNNER_TEMP/trunk.tar.gz"
+          echo "26fca8a9952e46cd7d8b8b9a2e2c1786c090fc14b8e10b6678ab4d0f9f1a385f  $RUNNER_TEMP/trunk.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/trunk.tar.gz" -C "$RUNNER_TEMP/trunk" trunk
+          echo "$RUNNER_TEMP/trunk" >> "$GITHUB_PATH"
       - name: Build Rust browser UI
         working-directory: crates/web
         run: trunk build --release
-      - name: Verify browser assets
-        run: test -s crates/web/dist/index.html && find crates/web/dist -name '*.wasm' -size +0c | grep -q .
+      - name: Verify browser assets and dependency graph
+        run: |
+          test -s crates/web/dist/index.html
+          find crates/web/dist -name '*.wasm' -size +0c | grep -q .
+          git diff --exit-code -- Cargo.lock
+  local-xray:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+          components: rustfmt
+          targets: wasm32-unknown-unknown
+      - name: Download pinned external Xray engine
+        run: |
+          mkdir -p "$RUNNER_TEMP/xray"
+          curl --fail --location --silent --show-error https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o "$RUNNER_TEMP/xray.zip"
+          echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $RUNNER_TEMP/xray.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/xray.zip" xray -d "$RUNNER_TEMP/xray"
+          chmod 700 "$RUNNER_TEMP/xray/xray"
+      - name: Exercise local SOCKS and VLESS traffic with the real engine
+        run: |
+          export CONNECT_HUB_XRAY_TEST_BINARY="$RUNNER_TEMP/xray/xray"
+          cargo test --locked -p connect-hub-server --test xray_live -- --ignored --test-threads=1

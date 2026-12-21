@@ -1,0 +1,57 @@
+//! Real loopback traffic, run with CONNECT_HUB_XRAY_TEST_BINARY and --ignored.
+use connect_hub_domain::{Client, ClientDraft, Connection, ConnectionDraft, Protocol};
+use connect_hub_server::xray::{self,RunningEngine};
+use serde_json::{Value,json};
+use std::{net::SocketAddr,path::PathBuf,time::Duration};
+use tokio::{io::{AsyncReadExt,AsyncWriteExt},net::{TcpListener,TcpStream},time::{sleep,timeout}};
+
+fn free_port()->u16{std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()}
+fn configuration(port:u16,protocol:Protocol,credentials:Value)->Value{
+    let c=Connection{id:"local".into(),config:ConnectionDraft{name:"Local test".into(),protocol,listen:"127.0.0.1".parse().unwrap(),port,enabled:true,settings:json!({})},created_at:0,updated_at:0};
+    let k=Client{id:"test".into(),connection_id:c.id.clone(),config:ClientDraft{name:"Fixture".into(),enabled:true,quota_bytes:None,expires_at:None,credentials},created_at:0,updated_at:0};
+    xray::render_local(&[(c,vec![k])],0).unwrap()
+}
+async fn connect(port:u16)->TcpStream{
+    for _ in 0..60{if let Ok(stream)=TcpStream::connect(("127.0.0.1",port)).await{return stream;}sleep(Duration::from_millis(50)).await;}
+    panic!("loopback listener did not become available")
+}
+async fn authenticate(stream:&mut TcpStream,password:&[u8])->[u8;2]{
+    stream.write_all(&[5,1,2]).await.unwrap();let mut answer=[0;2];stream.read_exact(&mut answer).await.unwrap();assert_eq!(answer,[5,2]);
+    let mut auth=vec![1,5];auth.extend_from_slice(b"alice");auth.push(password.len() as u8);auth.extend_from_slice(password);stream.write_all(&auth).await.unwrap();stream.read_exact(&mut answer).await.unwrap();answer
+}
+async fn relay(port:u16,target:SocketAddr,auth:bool){
+    let mut s=connect(port).await;
+    if auth{assert_eq!(authenticate(&mut s,b"secret").await,[1,0]);}else{s.write_all(&[5,1,0]).await.unwrap();let mut answer=[0;2];s.read_exact(&mut answer).await.unwrap();assert_eq!(answer,[5,0]);}
+    let mut request=vec![5,1,0,1,127,0,0,1];request.extend(target.port().to_be_bytes());s.write_all(&request).await.unwrap();
+    let mut header=[0;4];s.read_exact(&mut header).await.unwrap();assert_eq!(header[0],5);assert_eq!(header[1],0);
+    match header[3] {1=>{let mut b=[0;6];s.read_exact(&mut b).await.unwrap();},4=>{let mut b=[0;18];s.read_exact(&mut b).await.unwrap();},3=>{let n=s.read_u8().await.unwrap();let mut b=vec![0;usize::from(n)+2];s.read_exact(&mut b).await.unwrap();},_=>panic!("invalid SOCKS response")};
+    s.write_all(b"connect-hub-proof").await.unwrap();let mut echo=[0;17];s.read_exact(&mut echo).await.unwrap();assert_eq!(&echo,b"connect-hub-proof");
+}
+async fn target()->(SocketAddr,tokio::task::JoinHandle<()>) {
+    let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();let addr=listener.local_addr().unwrap();
+    let task=tokio::spawn(async move{let(mut s,_)=listener.accept().await.unwrap();let mut message=[0;17];s.read_exact(&mut message).await.unwrap();s.write_all(&message).await.unwrap();});(addr,task)
+}
+fn binary()->PathBuf{std::env::var_os("CONNECT_HUB_XRAY_TEST_BINARY").map(PathBuf::from).expect("set CONNECT_HUB_XRAY_TEST_BINARY to a verified Xray core")}
+
+#[tokio::test]
+#[ignore="requires a verified external Xray core"]
+async fn real_authenticated_socks_traffic_and_rejection(){
+    timeout(Duration::from_secs(20),async{
+        let bin=binary();let port=free_port();let config=configuration(port,Protocol::Socks,json!({"username":"alice","password":"secret"}));
+        let mut engine=RunningEngine::start(&bin,&config).await.unwrap();
+        let mut wrong=connect(port).await;let reply=authenticate(&mut wrong,b"wrong").await;assert_ne!(reply[1],0);drop(wrong);
+        let (target,task)=target().await;relay(port,target,true).await;task.await.unwrap();engine.stop().await.unwrap();
+    }).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore="requires a verified external Xray core"]
+async fn real_vless_loopback_traffic(){
+    timeout(Duration::from_secs(20),async{
+        let bin=binary();let server_port=free_port();let mut client_port=free_port();while client_port==server_port{client_port=free_port();}
+        let id="93640058-3f65-43d9-820f-668c361d3055";let config=configuration(server_port,Protocol::Vless,json!({"id":id}));
+        let mut server=RunningEngine::start(&bin,&config).await.unwrap();
+        let client_config=json!({"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":client_port,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"127.0.0.1","port":server_port,"users":[{"id":id,"encryption":"none"}]}]}}]});
+        let mut client=RunningEngine::start(&bin,&client_config).await.unwrap();let(target,task)=target().await;relay(client_port,target,false).await;task.await.unwrap();client.stop().await.unwrap();server.stop().await.unwrap();
+    }).await.unwrap();
+}

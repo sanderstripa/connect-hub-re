@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use connect_hub_server::{auth, data, http, inspect};
+use connect_hub_server::{auth, data, http, inspect, xray};
 use std::{net::SocketAddr, path::PathBuf};
 
 #[derive(Parser)]
@@ -23,6 +23,10 @@ enum Command {
         ui_dir: PathBuf,
         #[arg(long)] api_only: bool,
     },
+    /// Validate enabled loopback SOCKS/VLESS records using an explicitly provided Xray core.
+    CheckXray { #[arg(long)] binary: PathBuf },
+    /// Run supported local-only network records until interrupted.
+    RunXrayLocal { #[arg(long)] binary: PathBuf },
     /// Inspect a supplied existing SQLite database without modifying it or exporting credentials.
     InspectData { #[arg(long)] source: PathBuf },
 }
@@ -42,6 +46,23 @@ async fn main() -> anyhow::Result<()> {
         Command::InspectData { source } => {
             let inv=inspect::inventory(&source).await?;
             println!("{}", serde_json::to_string_pretty(&inv)?);
+        }
+        Command::CheckXray { binary } => {
+            anyhow::ensure!(cli.database.is_file(), "configuration database does not exist");
+            let db = data::open(&cli.database).await?;
+            let config = xray::render_local(&xray::stored_records(&db).await?, connect_hub_server::now())?;
+            xray::verify(&binary, &config).await?;
+            println!("Engine accepted the local candidate configuration.");
+        }
+        Command::RunXrayLocal { binary } => {
+            anyhow::ensure!(cli.database.is_file(), "configuration database does not exist");
+            let db = data::open(&cli.database).await?;
+            let config = xray::render_local(&xray::stored_records(&db).await?, connect_hub_server::now())?;
+            let mut process=xray::RunningEngine::start(&binary,&config).await?;
+            tracing::info!("Local Xray child process started; protocol traffic is not implied by process liveness");
+            let exit=tokio::select! { result=process.wait()=>Some(result?), _=shutdown()=>None };
+            if let Some(status)=exit { anyhow::bail!("Xray process exited: {status}"); }
+            process.stop().await?;
         }
         Command::Serve{bind,origin,ui_dir,api_only} => {
             anyhow::ensure!(bind.ip().is_loopback(),"this development milestone accepts only loopback bind addresses; use an authenticated TLS reverse proxy for remote access");
