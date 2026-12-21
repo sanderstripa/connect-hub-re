@@ -68,7 +68,7 @@ async fn real_vless_loopback_traffic(){
         // The real core rejects private destinations by default for VLESS.
         // Permit ONLY this CI echo listener in the synthetic test config.
         // The production candidate generator retains the engine safety policy.
-        config["outbounds"][0]["settings"]=json!({"firewall":[{"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":target.port()}]});
+        config["outbounds"][0]["settings"]=json!({"finalRules":[{"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":target.port()}]});
         config["log"]=json!({"loglevel":"debug","error":server_log.display().to_string()});
         let mut server=start_fixture(&bin,&config).await;
         let client_config=json!({"log":{"loglevel":"debug","error":client_log.display().to_string()},"inbounds":[{"listen":"127.0.0.1","port":client_port,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[{"protocol":"vless","settings":{"address":"127.0.0.1","port":server_port,"id":id,"encryption":"none"},"streamSettings":{"network":"raw","security":"none"}}]});
