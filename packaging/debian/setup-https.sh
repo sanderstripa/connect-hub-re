@@ -23,12 +23,14 @@ else
     install -m 0755 "$work/caddy-files/usr/bin/caddy" "$app/caddy"
 fi
 install -d -m 0700 -o connect-hub-re -g connect-hub-re "$tls"
+trusted=0
 if [[ -s /etc/letsencrypt/live/$host/fullchain.pem && -s /etc/letsencrypt/live/$host/privkey.pem ]]; then
     existing_fullchain=/etc/letsencrypt/live/$host/fullchain.pem
     existing_key=/etc/letsencrypt/live/$host/privkey.pem
-    if [[ $host =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then match_ip=(-checkip "$host"); else match_ip=(-checkhost "$host"); fi
+    if [[ $host =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then match_name=(-verify_ip "$host"); else match_name=(-verify_hostname "$host"); fi
     if openssl x509 -in "$existing_fullchain" -noout -checkend 3600 &&
-        openssl x509 -in "$existing_fullchain" -noout "${match_ip[@]}" | grep -q 'does match certificate'; then
+        openssl verify -purpose sslserver "${match_name[@]}" -untrusted "$existing_fullchain" "$existing_fullchain"; then
+        trusted=1
         install -m 0600 -o connect-hub-re -g connect-hub-re "$existing_fullchain" "$tls/cert.pem"
         install -m 0600 -o connect-hub-re -g connect-hub-re "$existing_key" "$tls/key.pem"
     fi
@@ -42,15 +44,29 @@ if [[ ! -s $tls/cert.pem ]]; then
     install -m 0600 -o connect-hub-re -g connect-hub-re "$work/key.pem" "$tls/key.pem"
     : >"$work/self-signed"
 fi
-cat >"$work/https.caddy" <<CADDY
+{
+    cat <<CADDY
 {
     admin off
     auto_https disable_redirects
 }
 https://$host:$external_port {
     tls $tls/cert.pem $tls/key.pem
-    reverse_proxy 127.0.0.1:$local_port
+CADDY
+    if ((trusted)); then
+        bash "$app/setup-vless-engine.sh" "$work" >&2
+        cat <<'CADDY'
+    handle /connect-re/vless {
+        reverse_proxy 127.0.0.1:19090
+    }
+CADDY
+    fi
+    cat <<CADDY
+    handle {
+        reverse_proxy 127.0.0.1:$local_port
+    }
 }
 CADDY
+} >"$work/https.caddy"
 install -m 0644 "$work/https.caddy" "$config/https.caddy"
 runuser -u connect-hub-re -- "$app/caddy" validate --config "$config/https.caddy" --adapter caddyfile

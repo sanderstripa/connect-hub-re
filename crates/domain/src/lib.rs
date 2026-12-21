@@ -460,3 +460,21 @@ pub struct NetworkNode {
     pub host: String,
     pub port: u16,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublishedVlessEntry {
+    pub connection_id: String,
+    pub client_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublishedVlessState {
+    pub available: bool,
+    pub phase: RuntimePhase,
+    pub entry: Option<PublishedVlessEntry>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PublishedVlessProfile {
+    pub uri: String,
+}

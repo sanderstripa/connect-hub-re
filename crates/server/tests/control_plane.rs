@@ -491,3 +491,36 @@ async fn published_profile_requires_an_authenticated_same_origin_session_and_opt
         StatusCode::CONFLICT
     );
 }
+
+#[tokio::test]
+async fn first_published_connection_is_created_once_with_an_independent_client_key() {
+    use connect_hub_domain::{PublishedVlessEntry, PublishedVlessState};
+    const PUBLIC_ORIGIN: &str = "https://panel.fixture.invalid:18443";
+    let dir = tempfile::tempdir().unwrap();
+    let db = data::open(&dir.path().join("published.sqlite")).await.unwrap();
+    auth::create_admin(&db, "admin", PASSWORD.into()).await.unwrap();
+    let dummy = auth::hash("dummy fixture password".into()).await.unwrap();
+    let token = auth::authenticate(&db, "admin", PASSWORD.into(), &dummy).await.unwrap();
+    let cookie = format!("{}={token}", auth::COOKIE);
+    let state = http::AppState::with_xray(db.clone(), PUBLIC_ORIGIN.into(), Some("/nonexecuted/fixture/xray".into())).await.unwrap();
+    state.enable_xray_publication().await.unwrap();
+    let app = http::router(state, None);
+    let path = "/api/v1/network/vless";
+    let status: PublishedVlessState = body(call(&app, "GET", path, Some(&cookie), None, None).await).await;
+    assert!(status.available && status.entry.is_none());
+    assert_eq!(call(&app, "POST", path, Some(&cookie), Some(ORIGIN), None).await.status(), StatusCode::FORBIDDEN);
+    let response = call(&app, "POST", path, Some(&cookie), Some(PUBLIC_ORIGIN), None).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let entry: PublishedVlessEntry = body(response).await;
+    assert_eq!(call(&app, "POST", path, Some(&cookie), Some(PUBLIC_ORIGIN), None).await.status(), StatusCode::CONFLICT);
+    let snapshot = data::runtime_snapshot(&db).await.unwrap();
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot[0].0.id, entry.connection_id);
+    assert_eq!(snapshot[0].1.len(), 1);
+    assert_eq!(snapshot[0].1[0].id, entry.client_id);
+    let key = snapshot[0].1[0].config.credentials["id"].as_str().unwrap();
+    assert_eq!(uuid::Uuid::parse_str(key).unwrap().get_version_num(), 4);
+    let profile = format!("/api/v1/connections/{}/clients/{}/published-vless", entry.connection_id, entry.client_id);
+    let response: Value = body(call(&app, "POST", &profile, Some(&cookie), Some(PUBLIC_ORIGIN), None).await).await;
+    assert!(response["uri"].as_str().unwrap().starts_with(&format!("vless://{key}@panel.fixture.invalid:18443")));
+}

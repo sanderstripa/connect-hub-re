@@ -2,6 +2,7 @@ mod api;
 mod settings;
 mod network;
 mod nodes;
+mod published_vless;
 use network::LocalNetwork;
 use settings::{Settings, Theme};
 use connect_hub_domain::{

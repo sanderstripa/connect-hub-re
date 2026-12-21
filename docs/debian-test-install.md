@@ -98,3 +98,16 @@ is only for the loopback test service; do not use it to update the guided
 HTTPS instance until that path has been verified too.
 
 The top-level launcher builds locally without redistributing the binary or changing the project license.
+
+### First VLESS connection with an already trusted certificate
+
+If Debian trusts the matching certificate available during guided setup, the
+installer can enable the isolated VLESS/TCP-over-WebSocket path behind the
+HTTPS frontend. The engine is hash-verified and remains on loopback; clients
+connect to the HTTPS address. On the Network page, create the first connection
+and client, then start VLESS before copying the private link. Accept or import
+the link only in clients that verify TLS against a trusted root.
+
+The self-signed demo mode does **not** make this path available. Automated
+issuance and renewal, other public protocols, and the Windows path are not
+established by this feature. See the [release gates](release-acceptance.md).

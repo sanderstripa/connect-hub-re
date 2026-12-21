@@ -10,6 +10,7 @@ import select
 import ssl
 import time
 import urllib.request
+import urllib.error
 
 assert os.getenv("CONNECT_HUB_RE_DISPOSABLE_CI") == "1"
 assert os.geteuid() == 0
@@ -27,12 +28,14 @@ original.write_text("original installation")
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp("bash", command)
+host = os.getenv("CONNECT_HUB_RE_CI_HOST", "127.0.0.1")
+publication = os.getenv("CONNECT_HUB_RE_CI_PUBLICATION") == "1"
 transcript = b""
 status = None
 try:
     for label, reply in [
         ("Включить BBR", b"n"), ("Подкачка в ГиБ", b"0"), ("Установить Fail2ban", b"n"),
-        ("Публичный IPv4 или домен", b"127.0.0.1"), ("Порт HTTPS панели", b"18443"),
+        ("Публичный IPv4 или домен", host.encode()), ("Порт HTTPS панели", b"18443"),
     ]:
         until = time.monotonic() + (900 if bootstrap and label == "Включить BBR" else 30)
         while label.encode() not in transcript:
@@ -73,13 +76,13 @@ decoded = transcript.decode(errors="replace")
 assert status == 0, re.sub(r"Пароль: [^\s]+", "Пароль: [redacted]", decoded)
 username = re.search(r"Логин: (hub-re-[0-9a-f]+)", decoded)[1]
 password = re.search(r"Пароль: ([0-9a-f]{48})", decoded)[1]
-assert "Адрес панели: https://127.0.0.1:18443" in decoded
+assert f"Адрес панели: https://{host}:18443" in decoded
 assert original.read_text() == "original installation"
-context = ssl.create_default_context(cafile="/var/lib/connect-hub-re/tls/cert.pem")
+context = ssl.create_default_context(cafile=os.getenv("CONNECT_HUB_RE_CI_CA", "/var/lib/connect-hub-re/tls/cert.pem"))
 opener = urllib.request.build_opener(
     urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context),
     urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-origin = "https://127.0.0.1:18443"
+origin = f"https://{host}:18443"
 request = urllib.request.Request(origin + "/api/v1/auth/login",
     data=json.dumps({"username": username, "password": password}).encode(),
     headers={"Origin": origin, "Content-Type": "application/json"})
@@ -88,3 +91,27 @@ with opener.open(request, timeout=5) as response:
     assert "Secure" in response.headers["Set-Cookie"]
 assert json.load(opener.open(origin + "/api/v1/auth/session", timeout=5))["username"] == username
 print("Guided Debian install: menus, generated credentials, verified HTTPS, real login and preserved older instance")
+
+state = json.load(opener.open(origin + "/api/v1/network/vless", timeout=5))
+assert state["available"] == publication
+
+def post(path, payload):
+    req = urllib.request.Request(origin + path, data=json.dumps(payload).encode(),
+        headers={"Origin": origin, "Content-Type": "application/json"})
+    return json.load(opener.open(req, timeout=8))
+
+if publication:
+    assert state["entry"] is None
+    ids = post("/api/v1/network/vless", None)
+    try:
+        post("/api/v1/network/vless", None)
+    except urllib.error.HTTPError as error:
+        assert error.code == 409
+    else:
+        raise AssertionError("a second first connection was unexpectedly created")
+    assert post("/api/v1/runtime/xray", "start")["phase"] == "running"
+    profile = post("/api/v1/connections/{connection_id}/clients/{client_id}/published-vless".format(**ids), None)
+    output = Path("/var/tmp/re-ci-published-profile")
+    fd = os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        stream.write(profile["uri"])

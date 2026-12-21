@@ -456,3 +456,52 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
     write.commit().await.map_err(|_|anyhow::anyhow!("copy commit failed; inspect destination before retrying"))?;
     Ok(CopyReport{administrators:admins.len(),connections:connections.len(),clients:clients.len(),network_nodes:nodes.len(),sessions_not_copied:sessions})
 }
+
+/// Atomically create the first testable published VLESS record and its first
+/// independently generated client. Existing enabled records are never replaced.
+pub(crate) async fn seed_published_vless(
+    db: &Store,
+    port: u16,
+    path: &str,
+) -> Result<connect_hub_domain::PublishedVlessEntry, StoreError> {
+    let connection_id = Uuid::new_v4().to_string();
+    let client_id = Uuid::new_v4().to_string();
+    let settings = serde_json::json!({"transport":{"network":"websocket","path":path}}).to_string();
+    let credentials = serde_json::json!({"id":Uuid::new_v4().to_string()}).to_string();
+    let now = crate::now();
+    let inserted = with_pool!(db, |pool| {
+        let mut tx = pool.begin().await?;
+        if db.is_postgres() {
+            sqlx::query("LOCK TABLE connections IN SHARE ROW EXCLUSIVE MODE")
+                .execute(&mut *tx).await?;
+        }
+        let rows = sqlx::query(
+            "INSERT INTO connections(id,name,protocol,listen,port,enabled,settings,created_at,updated_at)
+             SELECT $1,$2,'vless','127.0.0.1',$3,$4,$5,$6,$6
+             WHERE NOT EXISTS (SELECT 1 FROM connections WHERE enabled = $4)",
+        )
+        .bind(&connection_id).bind("VLESS · HTTPS").bind(i64::from(port)).bind(true)
+        .bind(&settings).bind(now).execute(&mut *tx).await?.rows_affected();
+        if rows != 1 {
+            tx.rollback().await?;
+            Ok::<_, sqlx::Error>(false)
+        } else {
+            sqlx::query(
+                "INSERT INTO clients(id,connection_id,name,enabled,credentials,created_at,updated_at)
+                 VALUES($1,$2,$3,$4,$5,$6,$6)",
+            )
+            .bind(&client_id).bind(&connection_id).bind("Первый клиент").bind(true)
+            .bind(&credentials).bind(now).execute(&mut *tx).await?;
+            tx.commit().await?;
+            Ok::<_, sqlx::Error>(true)
+        }
+    })
+    .map_err(|e| match e {
+        sqlx::Error::Database(ref cause) if cause.is_unique_violation() => StoreError::Conflict,
+        e => StoreError::Sql(e),
+    })?;
+    if !inserted {
+        return Err(StoreError::Conflict);
+    }
+    Ok(connect_hub_domain::PublishedVlessEntry { connection_id, client_id })
+}

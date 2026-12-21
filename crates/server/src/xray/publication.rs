@@ -1,8 +1,9 @@
 //! Exactly one authenticated VLESS/WebSocket listener behind an HTTPS edge.
 //! It never turns a raw listener or a local test fixture into a public proxy.
 use super::{EngineError, Security, Settings, Transport, VlessCredential, render_local};
-use connect_hub_domain::{Client, Connection, Protocol};
-use serde::Serialize;
+use connect_hub_domain::{
+    Client, Connection, Protocol, PublishedVlessEntry, PublishedVlessProfile,
+};
 use serde_json::{Value, json};
 use std::net::Ipv4Addr;
 use uuid::Uuid;
@@ -14,11 +15,6 @@ pub const PUBLISHED_WS_PORT: u16 = 19090;
 pub struct Publication {
     host: String,
     port: u16,
-}
-
-#[derive(Serialize)]
-pub struct PublishedProfile {
-    pub uri: String,
 }
 
 impl Publication {
@@ -75,13 +71,29 @@ impl Publication {
         Ok(config)
     }
 
+    pub fn first_client(
+        &self,
+        records: &[(Connection, Vec<Client>)],
+        now: i64,
+    ) -> Option<PublishedVlessEntry> {
+        self.render(records, now).ok()?;
+        let (record, clients) = candidate(records).ok()?;
+        let client = clients.iter().find(|row| {
+            row.config.enabled && row.config.expires_at.is_none_or(|expires| expires > now)
+        })?;
+        Some(PublishedVlessEntry {
+            connection_id: record.id.clone(),
+            client_id: client.id.clone(),
+        })
+    }
+
     pub fn profile(
         &self,
         records: &[(Connection, Vec<Client>)],
         connection_id: &str,
         client_id: &str,
         now: i64,
-    ) -> Result<PublishedProfile, EngineError> {
+    ) -> Result<PublishedVlessProfile, EngineError> {
         self.render(records, now)?;
         let (record, clients) = candidate(records)?;
         if record.id != connection_id {
@@ -100,7 +112,7 @@ impl Publication {
         let id = Uuid::parse_str(&credential.id)
             .map_err(|_| EngineError::Credentials(record.id.clone()))?;
         // Only validated DNS/IPv4, a normalized UUID and fixed ASCII literals enter this URI.
-        Ok(PublishedProfile {
+        Ok(PublishedVlessProfile {
             uri: format!(
                 "vless://{id}@{}:{}?encryption=none&security=tls&type=ws&host={}&sni={}&path=%2Fconnect-re%2Fvless#Connect-Hub-RE",
                 self.host, self.port, self.host, self.host,
