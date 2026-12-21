@@ -41,7 +41,7 @@ jobs:
         run: |
           docker build -t connect-hub-re-test - <<'DOCKER'
           FROM debian:13-slim
-          RUN apt-get update && apt-get install -y --no-install-recommends python3 systemd-sysv libgcc-s1 passwd iproute2 curl util-linux openssl caddy && rm -rf /var/lib/apt/lists/*
+          RUN apt-get update && apt-get install -y --no-install-recommends python3 systemd-sysv libgcc-s1 passwd iproute2 curl util-linux openssl caddy ca-certificates && rm -rf /var/lib/apt/lists/*
           DOCKER
           docker run --rm --network none -v "$PWD/out:/package:ro"             -v "$PWD/packaging/debian/smoke.py:/smoke.py:ro" connect-hub-re-test             bash -euc '
               dpkg -i /package/connect-hub-re_amd64.deb
