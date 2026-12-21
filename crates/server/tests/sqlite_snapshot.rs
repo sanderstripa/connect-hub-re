@@ -1,0 +1,150 @@
+use connect_hub_domain::{ClientDraft, ConnectionDraft, Protocol};
+use connect_hub_server::{auth, data};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::process::Output;
+use tokio::process::Command;
+
+const PASSWORD: &str = "snapshot-fixture-password";
+
+async fn command(db: &Path, operation: &str, flag: &str, file: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_connect-hub"))
+        .arg("--database")
+        .arg(db)
+        .arg(operation)
+        .arg(flag)
+        .arg(file)
+        .output()
+        .await
+        .unwrap()
+}
+
+fn successful(output: Output) -> Value {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[tokio::test]
+async fn backup_online_wal_and_restore_with_login_but_without_prior_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = dir.path().join("live.sqlite");
+    let backup = dir.path().join("backup.sqlite");
+    let recovered = dir.path().join("recovered.sqlite");
+    let source = data::open(&live).await.unwrap();
+    auth::create_admin(&source, "admin", PASSWORD.into())
+        .await
+        .unwrap();
+    let dummy = auth::hash("dummy-fixture-password".into()).await.unwrap();
+    let session = auth::authenticate(&source, "admin", PASSWORD.into(), &dummy)
+        .await
+        .unwrap();
+    let connection = data::create_connection(
+        &source,
+        ConnectionDraft {
+            name: "fixture".into(),
+            protocol: Protocol::Vless,
+            listen: "127.0.0.1".parse().unwrap(),
+            port: 18800,
+            enabled: false,
+            settings: json!({"fixture": "preserve"}),
+        },
+    )
+    .await
+    .unwrap();
+    let client = data::create_client(
+        &source,
+        &connection.id,
+        ClientDraft {
+            name: "initial client".into(),
+            enabled: true,
+            quota_bytes: None,
+            expires_at: None,
+            credentials: json!({"value": "synthetic-only"}),
+        },
+    )
+    .await
+    .unwrap();
+    let node_id = uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO network_nodes(id,name,host,port) VALUES(?1,'fixture node','host.invalid',18443)")
+        .bind(&node_id).execute(source.sqlite().unwrap()).await.unwrap();
+    assert!(dir.path().join("live.sqlite-wal").metadata().unwrap().len() > 0);
+
+    let report = successful(command(&live, "backup-db", "--destination", &backup).await);
+    assert_eq!(
+        report,
+        json!({"administrators": 1, "connections": 1, "clients": 1, "network_nodes": 1})
+    );
+    assert_eq!(auth::identity(&source, &session).await.unwrap(), "admin");
+    let hash_before = std::fs::read(&backup).unwrap();
+    assert!(
+        !command(&live, "backup-db", "--destination", &backup)
+            .await
+            .status
+            .success()
+    );
+    assert_eq!(std::fs::read(&backup).unwrap(), hash_before);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(backup.metadata().unwrap().permissions().mode() & 0o077, 0);
+        let link = dir.path().join("destination-link");
+        std::os::unix::fs::symlink(&backup, &link).unwrap();
+        assert!(
+            !command(&live, "backup-db", "--destination", &link)
+                .await
+                .status
+                .success()
+        );
+        assert_eq!(std::fs::read(&backup).unwrap(), hash_before);
+    }
+    data::delete_client(&source, &connection.id, &client.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        successful(command(&recovered, "restore-db", "--source", &backup).await),
+        report
+    );
+    assert_eq!(std::fs::read(&backup).unwrap(), hash_before);
+    let restored = data::open(&recovered).await.unwrap();
+    assert_eq!(
+        data::get_client(&restored, &connection.id, &client.id)
+            .await
+            .unwrap()
+            .config
+            .credentials,
+        client.config.credentials
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT id FROM network_nodes")
+            .fetch_one(restored.sqlite().unwrap())
+            .await
+            .unwrap(),
+        node_id
+    );
+    assert!(auth::identity(&restored, &session).await.is_err());
+    let fresh = auth::authenticate(&restored, "admin", PASSWORD.into(), &dummy)
+        .await
+        .unwrap();
+    assert_eq!(auth::identity(&restored, &fresh).await.unwrap(), "admin");
+}
+
+#[tokio::test]
+async fn unsupported_source_leaves_no_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = dir.path().join("unsupported.sqlite");
+    let out = dir.path().join("never-created.sqlite");
+    let db = data::open(&live).await.unwrap();
+    sqlx::query("CREATE VIEW unsupported AS SELECT 1")
+        .execute(db.sqlite().unwrap())
+        .await
+        .unwrap();
+    let result = command(&out, "restore-db", "--source", &live).await;
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("unsupported triggers or views"));
+    assert!(!out.exists());
+}

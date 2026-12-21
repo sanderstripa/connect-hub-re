@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use connect_hub_server::{auth, data, http, inspect, xray};
+use connect_hub_server::{auth, data, http, inspect, snapshot, xray};
 use std::{net::SocketAddr, path::PathBuf};
 
 #[derive(Parser)]
@@ -113,6 +113,16 @@ enum Command {
         #[arg(long)]
         source:PathBuf,
     },
+    /// Back up a Rust Edition SQLite database to a new private file. No sessions are copied.
+    BackupDb {
+        #[arg(long)]
+        destination: PathBuf,
+    },
+    /// Restore a Rust Edition SQLite backup to a new --database path, never in place.
+    RestoreDb {
+        #[arg(long)]
+        source: PathBuf,
+    },
     /// Inspect a supplied existing SQLite database without modifying it or exporting credentials.
     InspectData {
         #[arg(long)]
@@ -147,6 +157,20 @@ async fn main() -> anyhow::Result<()> {
             let db=storage.open(false).await?;
             let report=data::copy_sqlite_to_postgres(&source,&db).await?;
             println!("{}",serde_json::to_string_pretty(&report)?);
+        }
+        Command::BackupDb { destination } => {
+            let Storage::Sqlite(source) = storage else {
+                anyhow::bail!("backup-db only supports the SQLite storage backend");
+            };
+            let report = snapshot::copy_private(&source, &destination).await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::RestoreDb { source } => {
+            let Storage::Sqlite(destination) = storage else {
+                anyhow::bail!("restore-db only supports the SQLite storage backend");
+            };
+            let report = snapshot::copy_private(&source, &destination).await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::InspectData { source } => {
             let inv = inspect::inventory(&source).await?;
