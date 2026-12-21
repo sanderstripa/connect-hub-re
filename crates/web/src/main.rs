@@ -1,6 +1,6 @@
 mod api;
 use connect_hub_domain::{
-    Client, ClientDraft, Connection, ConnectionDraft, Dashboard, Identity, LoginRequest, Protocol, RuntimeAction, RuntimeStatus, RuntimePhase, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats,
+    Client, ClientDraft, Connection, ConnectionDraft, Dashboard, Identity, LoginRequest, Protocol, RuntimeAction, RuntimeStatus, RuntimePhase, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKey, SudokuDeviceKeyRequest,
 };
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
@@ -232,7 +232,11 @@ fn Connections() -> impl IntoView {
       {move||clients.get().into_iter().map(|c|{let edit=c.clone();let profile=c.clone();let is_sudoku=list.get_untracked().iter().any(|r|r.id==c.connection_id&&r.config.protocol==Protocol::Sudoku);let path=format!("/connections/{}/clients/{}",c.connection_id,c.id);view!{<div class="client-row"><div><strong>{c.config.name}</strong><p class="muted">{if c.config.enabled{"Включён"}else{"Выключен"}}</p></div><button on:click=move|_|client_editor.set(Some(ClientEdit::Existing(edit.clone())))>"Изменить"</button>{if is_sudoku{Some(view!{<button on:click=move|_|profile_editor.set(Some(profile.clone()))>"Профиль"</button>})}else{None}}<button class="danger" on:click=move|_|{if confirm("Удалить запись клиента?"){let p=path.clone();spawn_local(async move{match api::delete(&p).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div>}}).collect_view()}
       </div></div>
       {move||editor.get().map(|value|view!{<ConnectionEditor value editor reload/>})}
-      {move||client_editor.get().map(|value|view!{<ClientEditor value editor=client_editor reload/>})}
+      {move||client_editor.get().map(|value|{
+          let id=match &value{ClientEdit::New(id)=>id,ClientEdit::Existing(c)=>&c.connection_id};
+          let is_sudoku=list.get_untracked().iter().any(|r|&r.id==id&&r.config.protocol==Protocol::Sudoku);
+          view!{<ClientEditor value editor=client_editor reload is_sudoku/>}
+      })}
       {move||profile_editor.get().map(|client|view!{<ProfileEditor client editor=profile_editor/>})}
     }
 }
@@ -303,6 +307,7 @@ fn ClientEditor(
     value: ClientEdit,
     editor: RwSignal<Option<ClientEdit>>,
     reload: RwSignal<u64>,
+    is_sudoku:bool,
 ) -> impl IntoView {
     let (connection, id, initial) = match value {
         ClientEdit::New(c) => (
@@ -318,6 +323,8 @@ fn ClientEditor(
         ),
         ClientEdit::Existing(c) => (c.connection_id, Some(c.id), c.config),
     };
+    let key_path=format!("/connections/{connection}/sudoku-device-key");
+    let master=RwSignal::new(String::new());
     let name = RwSignal::new(initial.name);
     let enabled = RwSignal::new(initial.enabled);
     let quota = RwSignal::new(
@@ -339,6 +346,24 @@ fn ClientEditor(
     view! {<div class="overlay"><form class="card modal" on:submit=move|event|{event.prevent_default();if busy.get_untracked(){return;}let draft=(||->Result<ClientDraft,String>{fn number(s:String)->Result<Option<i64>,String>{if s.trim().is_empty(){Ok(None)}else{s.parse::<i64>().map(Some).map_err(|_|"Некорректное число".into())}}let draft=ClientDraft{name:name.get_untracked(),enabled:enabled.get_untracked(),quota_bytes:number(quota.get_untracked())?,expires_at:number(expires.get_untracked())?,credentials:serde_json::from_str(&credentials.get_untracked()).map_err(|e|e.to_string())?};draft.validate().map_err(|e|e.to_string())?;Ok(draft)})();match draft{Err(e)=>error.set(e),Ok(draft)=>{let path=format!("/connections/{connection}/clients");let id=id.clone();busy.set(true);spawn_local(async move{let result:Result<Client,String>=if let Some(id)=id{api::put(&format!("{path}/{id}"),&draft).await}else{api::post(&path,&draft).await};match result{Ok(_)=>{editor.set(None);reload.update(|n|*n+=1);},Err(e)=>error.set(e)}busy.set(false);});}}}>
       <h2>"Конфигурация клиента"</h2><label>"Название"<input required prop:value=move||name.get() on:input=move|e|name.set(event_target_value(&e))/></label><label class="check"><input type="checkbox" prop:checked=move||enabled.get() on:change=move|e|enabled.set(event_target_checked(&e))/>"Включён"</label>
       <label>"Лимит, байт (необязательно)"<input type="number" min="0" prop:value=move||quota.get() on:input=move|e|quota.set(event_target_value(&e))/></label><label>"Истечение, Unix-время (необязательно)"<input type="number" min="0" prop:value=move||expires.get() on:input=move|e|expires.set(event_target_value(&e))/></label>
+      {if is_sudoku{Some(view!{
+        <label>"Приватный мастер-ключ для создания нового устройства"<input type="password" autocomplete="off" prop:value=move||master.get() on:input=move|e|master.set(event_target_value(&e))/></label>
+        <button type="button" disabled=move||busy.get()||master.get().is_empty() on:click=move|_|{
+            if busy.get_untracked(){return;}
+            let Ok(mut config)=serde_json::from_str::<serde_json::Value>(&credentials.get_untracked())else{error.set("Исправьте JSON учетных данных".into());return;};
+            if !config.is_object(){error.set("Учетные данные должны быть JSON-объектом".into());return;}
+            if config.get("key").is_some()&&!confirm("Заменить ключ этого устройства?"){return;}
+            let request=SudokuDeviceKeyRequest{master_private_key:master.get_untracked()};master.set(String::new());
+            let path=key_path.clone();busy.set(true);
+            spawn_local(async move{
+                match api::post::<SudokuDeviceKey,_>(&path,&request).await{
+                    Ok(key)=>{config["key"]=serde_json::json!(key.client_private_key);credentials.set(serde_json::to_string_pretty(&config).unwrap_or_default());error.set(String::new());},
+                    Err(e)=>error.set(e)
+                }
+                busy.set(false);
+            });
+        }>"Создать ключ устройства"</button>
+      })}else{None}}
       <label>"Учетные данные (JSON)"<textarea rows="5" prop:value=move||credentials.get() on:input=move|e|credentials.set(event_target_value(&e))></textarea></label><p class="error" role="alert">{move||error.get()}</p>
       <div class="actions"><button type="button" disabled=move||busy.get() on:click=move|_|editor.set(None)>"Отмена"</button><button class="primary" disabled=move||busy.get()>"Сохранить"</button></div>
     </form></div>}

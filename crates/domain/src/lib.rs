@@ -293,3 +293,13 @@ pub struct SudokuUserStats {
     pub used: u64,
     pub limit: u64,
 }
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SudokuDeviceKeyRequest {
+    pub master_private_key: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SudokuDeviceKey {
+    pub client_private_key: String,
+}

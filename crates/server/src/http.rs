@@ -8,7 +8,7 @@ use axum::{
 };
 use connect_hub_domain::{
     Client, ClientDraft, Connection, ConnectionDraft, Dashboard, ErrorBody, Health, Identity,
-    LoginRequest, RuntimeAction, RuntimeStatus, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats,
+    LoginRequest, RuntimeAction, RuntimeStatus, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKeyRequest, SudokuDeviceKey,
 };
 use sqlx::SqlitePool;
 use std::{
@@ -175,6 +175,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/runtime/sudoku", get(sudoku_status).post(sudoku_action))
         .route("/runtime/sudoku/users", get(sudoku_stats))
         .route("/runtime/sudoku/keys", post(sudoku_keys))
+        .route("/connections/{id}/sudoku-device-key", post(sudoku_device_key))
         .route("/connections/{id}/clients/{client}/sudoku-profile", post(sudoku_profile))
         .route("/connections", get(connections).post(connection_create))
         .route(
@@ -439,9 +440,7 @@ async fn sudoku_stats(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<J
 }
 async fn sudoku_keys(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<SudokuKeys>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let runtime=s.runtime.lock().await;
-    let bin=runtime.sudoku.binary().map_err(|e|ApiError(StatusCode::CONFLICT,e))?;
-    Ok(Json(sudoku::generate_keys(&bin).await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
+    Ok(Json(sudoku::generate_keys().map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
 }
 async fn sudoku_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,client)):Path<(String,String)>,Json(request):Json<SudokuProfileRequest>)->Result<Json<SudokuProfile>,ApiError>{
     authorize_write(&s,&headers).await?;
@@ -451,4 +450,12 @@ async fn sudoku_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id
     let client=data::get_client(&s.db,&id,&client).await?;
     let config=sudoku::render_client(&record,&client,&request,crate::now()).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?;
     Ok(Json(sudoku::export_profile(&bin,config).await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
+}
+
+async fn sudoku_device_key(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>,Json(request):Json<SudokuDeviceKeyRequest>)->Result<Json<SudokuDeviceKey>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    let _runtime=s.runtime.lock().await;
+    let record=data::get_connection(&s.db,&id).await?;
+    let client_private_key=sudoku::generate_device_key(&record,request.master_private_key).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?;
+    Ok(Json(SudokuDeviceKey{client_private_key}))
 }

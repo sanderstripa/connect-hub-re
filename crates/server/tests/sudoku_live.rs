@@ -1,6 +1,6 @@
 //! Exercises the real pinned core in a disposable network namespace.
 use axum::{Router,body::{Body,to_bytes},http::{Request,StatusCode,header}};
-use connect_hub_domain::{Client,Connection,RuntimePhase,RuntimeStatus,SudokuKeys,SudokuProfile,SudokuStats};
+use connect_hub_domain::{Client,Connection,RuntimePhase,RuntimeStatus,SudokuKeys,SudokuProfile,SudokuStats,SudokuDeviceKey};
 use connect_hub_server::{auth,data,http};
 use serde_json::{Value,json};
 use std::{net::SocketAddr,path::{Path,PathBuf},process::Stdio,time::Duration};
@@ -110,7 +110,7 @@ async fn sudoku_routes_are_authorized_even_without_core(){
     }
     let cookie=login(&app).await;
     assert_eq!(call(&app,"POST","/api/v1/runtime/sudoku/keys",Some(&cookie),None,None).await.status(),StatusCode::FORBIDDEN);
-    assert_eq!(write(&app,"/api/v1/runtime/sudoku/keys",&cookie,json!(null)).await.status(),StatusCode::CONFLICT);
+    assert_eq!(write(&app,"/api/v1/runtime/sudoku/keys",&cookie,json!(null)).await.status(),StatusCode::OK);
     let status:RuntimeStatus=parse(call(&app,"GET","/api/v1/runtime/sudoku",Some(&cookie),None,None).await,StatusCode::OK).await;
     assert_eq!(status.phase,RuntimePhase::NotConfigured);
 }
@@ -124,7 +124,7 @@ async fn real_sudoku_keys_profiles_whitelist_stats_and_process_lifecycle(){
         auth::create_admin(&db,"admin",PASSWORD.into()).await.unwrap();
         let restricted=http::router(http::AppState::with_engines(db.clone(),ORIGIN.into(),None,Some(binary.clone()),false).await.unwrap(),None);
         let cookie=login(&restricted).await;
-        eprintln!("Generating genuine core keys");
+        eprintln!("Generating native Rust master and device keys");
         let keys:SudokuKeys=parse(write(&restricted,"/api/v1/runtime/sudoku/keys",&cookie,json!(null)).await,StatusCode::OK).await;
         let server_port=free_port();
         let record:Connection=parse(write(&restricted,"/api/v1/connections",&cookie,json!({"name":"fixture","protocol":"sudoku","listen":"::","port":server_port,"enabled":true,"settings":{"master_public_key":keys.master_public_key,"httpmask":{"mode":"off"}}})).await,StatusCode::CREATED).await;
@@ -153,8 +153,8 @@ async fn real_sudoku_keys_profiles_whitelist_stats_and_process_lifecycle(){
             assert_eq!(call(&app,"DELETE",&format!("{clients_path}/{}",client.id),Some(&cookie),Some(ORIGIN),None).await.status(),StatusCode::CONFLICT);
             let mut config=profile.config;
             // Do not download the default upstream rules. Serve an isolated
-            // synthetic reject rule list instead; global mode still uses Sudoku.
-            config["rule_urls"]=json!(["global",format!("!http://{rule_addr}/fixture.list")]);
+            // synthetic reject rule only: PAC with no direct manager proxies all other targets.
+            config["rule_urls"]=json!([format!("!http://{rule_addr}/fixture.list")]);
             let mut core=run_client(&binary,&config,&directory,&format!("client-{mask}.json")).await;
             timeout(Duration::from_secs(15),relay(port,target)).await.expect("Sudoku relay timed out").expect("Sudoku relay rejected valid key");
             let mut measured=false;
@@ -162,21 +162,17 @@ async fn real_sudoku_keys_profiles_whitelist_stats_and_process_lifecycle(){
                 let stats:SudokuStats=parse(call(&app,"GET","/api/v1/runtime/sudoku/users",Some(&cookie),None,None).await,StatusCode::OK).await;
                 assert_eq!(stats.count,1);assert_eq!(stats.users[0].name,client.id);
                 assert_eq!(stats.users[0].display_name.as_deref(),Some("Allowed device"));
+                eprintln!("observed wire counters: {} / {}",stats.users[0].up_total,stats.users[0].down_total);
                 if stats.users[0].up_total>0&&stats.users[0].down_total>0{measured=true;break;}
                 sleep(Duration::from_millis(250)).await;
             }
             assert!(measured,"no observed user traffic; direct routing would not count");
             core.kill().await.unwrap();
-            // The test key belongs to the same master, but was never whitelisted.
-            // Test-only synthetic master is passed to the documented upstream CLI.
-            let more=Command::new(&binary).arg("-keygen").arg("-more").arg(&keys.master_private_key).output().await.unwrap();
-            assert!(more.status.success());
-            let text=format!("{}\n{}",String::from_utf8_lossy(&more.stdout),String::from_utf8_lossy(&more.stderr));
-            let bad=text.lines().find_map(|line|{
-                let (_,rest)=line.split_once("Split Private Key:")?;
-                let key:String=rest.trim_start().chars().take_while(|c|c.is_ascii_hexdigit()).collect();
-                (key.len()==128).then_some(key)
-            }).expect("split test key");
+            // A second native key uses the same master and is never registered.
+            let new_path=format!("/api/v1/connections/{}/sudoku-device-key",record.id);
+            let extra:SudokuDeviceKey=parse(write(&app,&new_path,&cookie,json!({"master_private_key":keys.master_private_key})).await,StatusCode::OK).await;
+            let bad=extra.client_private_key;
+            assert_ne!(bad,client.config.credentials["key"].as_str().unwrap());
             let bad_port=free_port();config["key"]=json!(bad);config["local_port"]=json!(bad_port);
             let mut bad_core=run_client(&binary,&config,&directory,&format!("rejected-{mask}.json")).await;
             let result=timeout(Duration::from_secs(5),relay(bad_port,target)).await;

@@ -13,6 +13,7 @@ use tempfile::TempDir;
 use tokio::{io::{AsyncReadExt,AsyncWriteExt},net::{TcpListener,TcpStream},process::{Child,Command},time::{sleep,timeout}};
 
 type Result<T> = std::result::Result<T,String>;
+mod keys;
 const MAX_RESPONSE:usize=512*1024;
 #[derive(Clone,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -127,6 +128,7 @@ pub fn render_server(record:&Connection,clients:&[Client],now:i64)->Result<Value
             return Err("generic quotas and future expiry are not implemented for Sudoku".into());
         }
         let c=Credential::parse(client)?;
+        keys::validate_device(&c.key,&opts.master_public_key)?;
         let hash=c.hash()?;
         if !seen.insert(hash.clone()){return Err("duplicate Sudoku device hash".into());}
         let mut user=json!({"alias":client.id,"key":hash});
@@ -152,6 +154,8 @@ pub fn render_client(record:&Connection,client:&Client,request:&SudokuProfileReq
     let opts=Settings::parse(record)?;
     let c=Credential::parse(client)?;
     if c.key.len()==16{return Err("a device hash cannot be exported as a private client key".into());}
+    keys::validate_device(&c.key,&opts.master_public_key)?;
+    if client.config.quota_bytes.is_some()||client.config.expires_at.is_some(){return Err("generic quotas and future expiry are not implemented for Sudoku".into());}
     let mut config=opts.base();
     config["mode"]=json!("client");config["name"]=json!(record.config.name);
     config["local_port"]=json!(request.local_port);
@@ -186,21 +190,12 @@ async fn output(mut cmd:Command)->Result<String>{
     if out.stdout.len()+out.stderr.len()>MAX_RESPONSE{return Err("Sudoku command output exceeded limit".into());}
     Ok(format!("{}\n{}",String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr)))
 }
-fn key_field(text:&str,label:&str,n:usize)->Result<String>{
-    let value=text.lines().find_map(|line|{
-        let (_,v)=line.split_once(label)?;
-        let key:String=v.trim_start().chars().take_while(|c|c.is_ascii_hexdigit()).collect();
-        hex_len(&key,n).then_some(key)
-    }).ok_or("Sudoku key generator returned an unexpected format")?;
-    Ok(value.to_ascii_lowercase())
-}
-pub async fn generate_keys(bin:&Path)->Result<SudokuKeys>{
-    let bin=binary(bin)?;
-    let mut cmd=command(&bin);cmd.arg("-keygen");
-    let out=output(cmd).await?;
-    Ok(SudokuKeys{master_public_key:key_field(&out,"Master Public Key:",64)?,
-        master_private_key:key_field(&out,"Master Private Key:",64)?,
-        client_private_key:key_field(&out,"Available Private Key:",128)?})
+pub fn generate_keys()->Result<SudokuKeys>{keys::generate()}
+pub fn generate_device_key(record:&Connection,master_private_key:String)->Result<String>{
+    if record.config.protocol!=Protocol::Sudoku{return Err("not a Sudoku connection".into());}
+    let opts=Settings::parse(record)?;
+    let secret=zeroize::Zeroizing::new(master_private_key);
+    keys::device(&secret,&opts.master_public_key)
 }
 pub async fn export_profile(bin:&Path,config:Value)->Result<SudokuProfile>{
     let bin=binary(bin)?;
@@ -379,10 +374,11 @@ mod tests{
     use super::*;
     use connect_hub_domain::{ConnectionDraft,ClientDraft};
     fn fixture()->(Connection,Client){
+        let keys=generate_keys().unwrap();
         let connection=Connection{id:"node".into(),created_at:0,updated_at:0,config:ConnectionDraft{name:"Test".into(),protocol:Protocol::Sudoku,
-            listen:"::".parse().unwrap(),port:12345,enabled:true,settings:json!({"master_public_key":"ab".repeat(32)})}};
+            listen:"::".parse().unwrap(),port:12345,enabled:true,settings:json!({"master_public_key":keys.master_public_key})}};
         let client=Client{id:"device".into(),connection_id:connection.id.clone(),created_at:0,updated_at:0,config:ClientDraft{name:"Test".into(),enabled:true,
-            quota_bytes:None,expires_at:None,credentials:json!({"key":"cd".repeat(64),"bandwidth_mbps":[20.0,5.0]})}};
+            quota_bytes:None,expires_at:None,credentials:json!({"key":keys.client_private_key,"bandwidth_mbps":[20.0,5.0]})}};
         (connection,client)
     }
     #[test]
@@ -391,7 +387,7 @@ mod tests{
         let output=render_server(&c,&[k.clone()],0).unwrap();
         assert_eq!(output["users"][0]["key"],Credential::parse(&k).unwrap().hash().unwrap());
         assert_eq!(output["users"][0]["bandwidth"],json!([20.0,5.0]));
-        assert!(!output.to_string().contains(&"cd".repeat(64)));
+        assert!(!output.to_string().contains(k.config.credentials["key"].as_str().unwrap()));
         assert!(render_server(&c,&[k.clone(),k],0).is_err());
     }
     #[test]
