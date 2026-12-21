@@ -273,6 +273,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.100.1
+      - name: Temporarily resolve PostgreSQL feature lock
+        run: cargo metadata --format-version 1 > /dev/null
       - name: Run real PostgreSQL in a private temporary Unix socket
         run: |
           pg_bin=$(pg_config --bindir 2>/dev/null || true)
@@ -290,3 +292,14 @@ jobs:
           "$pg_bin/psql" -h "$root/socket" -p 55439 -d postgres -v ON_ERROR_STOP=1 -c 'CREATE ROLE ch_fixture LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS'
           "$pg_bin/createdb" -h "$root/socket" -p 55439 -O ch_fixture ch_fixture_db
           CONNECT_HUB_PG_TEST_SOCKET="$root/socket" CONNECT_HUB_PG_TEST_PORT=55439 cargo test --locked -p connect-hub-server --test postgres_live -- --ignored --exact postgres_copy_api_runtime_and_reopen --test-threads=1
+  resolve-postgres-lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      - name: Print Cargo-generated lock diff
+        run: |
+          cargo metadata --format-version 1 > /dev/null
+          git diff -- Cargo.lock
