@@ -87,7 +87,10 @@ if [[ -n $file ]]; then
 elif [[ -n $url ]]; then
     curl "${curl_options[@]}" --location "$url" -o "$pkg"
 else
-    command -v unzip >/dev/null || die "для артефакта GitHub Actions нужен unzip"
+    if ! command -v unzip >/dev/null && ! command -v python3 >/dev/null; then
+        apt-get update
+        apt-get install -y --no-install-recommends unzip
+    fi
     # Never store a token in the configuration, log, process arguments or archive.
     token=${GH_TOKEN:-}
     if [[ -z $token ]] && command -v gh >/dev/null; then token=$(gh auth token 2>/dev/null || true); fi
@@ -102,7 +105,22 @@ else
     unset token GH_TOKEN
     [[ $archive == https://* ]] || die "GitHub не предоставил ссылку на артефакт"
     curl "${curl_options[@]}" --location "$archive" -o "$work/artifact.zip"
-    unzip -p "$work/artifact.zip" connect-hub-re_amd64.deb >"$pkg"
+    if command -v unzip >/dev/null; then
+        unzip -p "$work/artifact.zip" connect-hub-re_amd64.deb >"$pkg"
+    else
+        python3 - "$work/artifact.zip" "$pkg" <<'PYZIP'
+import shutil
+import sys
+import zipfile
+name = "connect-hub-re_amd64.deb"
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    entries = [item for item in archive.infolist() if item.filename == name]
+    if len(entries) != 1 or entries[0].file_size > 100 * 1024 * 1024:
+        raise SystemExit("Expected one bounded package in the GitHub artifact")
+    with archive.open(entries[0]) as source, open(sys.argv[2], "xb") as target:
+        shutil.copyfileobj(source, target)
+PYZIP
+    fi
 fi
 printf '%s  %s\n' "${checksum,,}" "$pkg" | sha256sum -c --status || die "контрольная сумма пакета не совпала"
 [[ $(dpkg-deb -f "$pkg" Package) == "$name" && $(dpkg-deb -f "$pkg" Architecture) == amd64 ]] || die "скачан не тот пакет"

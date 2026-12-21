@@ -8,8 +8,9 @@ User=connect-hub-re
 Group=connect-hub-re
 StateDirectory=connect-hub-re
 StateDirectoryMode=0700
+Environment=CONNECT_HUB_DATABASE=/var/lib/connect-hub-re/connect-hub.sqlite
 EnvironmentFile=/etc/connect-hub-re/environment
-ExecStart=/usr/lib/connect-hub-re/connect-hub --database /var/lib/connect-hub-re/connect-hub.sqlite serve --ui-dir /usr/share/connect-hub-re/web
+ExecStart=/usr/lib/connect-hub-re/connect-hub serve --ui-dir /usr/share/connect-hub-re/web
 Restart=on-failure
 RestartSec=3s
 TimeoutStopSec=15s

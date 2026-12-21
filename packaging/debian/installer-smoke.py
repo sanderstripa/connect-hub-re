@@ -14,7 +14,7 @@ assert os.getenv("CONNECT_HUB_RE_DISPOSABLE_CI") == "1"
 assert os.geteuid() == 0
 assert Path("/proc/1/comm").read_text().strip() == "systemd"
 installer = "/packaging/install.sh"
-package = "/package/connect-hub-re_amd64.deb"
+package = os.getenv("CONNECT_HUB_RE_CI_PACKAGE", "/package/connect-hub-re_amd64.deb")
 digest = hashlib.sha256(Path(package).read_bytes()).hexdigest()
 original = Path("/etc/connect-hub/fixture")
 original.parent.mkdir(exist_ok=True)

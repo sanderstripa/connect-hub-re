@@ -33,7 +33,8 @@ jobs:
       - name: Build Debian package from verified assets
         run: |
           bash -n packaging/debian/install.sh
-          bash packaging/debian/build.sh target/release/connect-hub crates/web/dist             "0.1.0~alpha1+git${GITHUB_SHA:0:12}" out
+          bash -n packaging/debian/update.sh
+          bash packaging/debian/build.sh target/release/connect-hub crates/web/dist             "0.1.0~alpha1+run${GITHUB_RUN_NUMBER}.git${GITHUB_SHA:0:12}" out
           (cd out && sha256sum -c SHA256SUMS)
       - name: Verify install, login and restart in a fresh Debian 13 container
         run: |
@@ -63,6 +64,32 @@ jobs:
           done
           if ! docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 re-systemd-test python3 /packaging/installer-smoke.py; then
             docker exec re-systemd-test journalctl -u connect-hub-re.service --no-pager || true
+            exit 1
+          fi
+      - name: Verify safe upgrade and rollback on a disposable Debian 13 service
+        run: |
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"; docker logs re-update-test || true; docker rm -f re-update-test || true' EXIT
+          dpkg-deb -R out/connect-hub-re_amd64.deb "$stage/before"
+          sed -i 's/^Version:.*/Version: 0.1.0~alpha1+git000000000000/' "$stage/before/DEBIAN/control"
+          sed -i -e '/^Environment=CONNECT_HUB_DATABASE=/d' -e 's@connect-hub serve@connect-hub --database /var/lib/connect-hub-re/connect-hub.sqlite serve@' \
+            "$stage/before/usr/lib/systemd/system/connect-hub-re.service"
+          dpkg-deb --root-owner-group --build "$stage/before" out/fixture-before.deb
+          dpkg-deb -R out/connect-hub-re_amd64.deb "$stage/broken"
+          sed -i 's/^Version:.*/Version: 0.1.0~alpha1+testfailed/' "$stage/broken/DEBIAN/control"
+          rm -- "$stage/broken/usr/share/connect-hub-re/web/index.html"
+          dpkg-deb --root-owner-group --build "$stage/broken" out/fixture-broken.deb
+          docker run -d --name re-update-test --privileged --cgroupns=private --network none \
+            --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" \
+            -v "$PWD/packaging/debian:/packaging:ro" connect-hub-re-test /sbin/init
+          for i in {1..20}; do
+            docker exec re-update-test systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_PACKAGE=/package/fixture-before.deb \
+            re-update-test python3 /packaging/installer-smoke.py
+          if ! docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 re-update-test python3 /packaging/update-smoke.py; then
+            docker exec re-update-test journalctl -u connect-hub-re.service --no-pager || true
             exit 1
           fi
       - name: Upload private test build

@@ -41,5 +41,37 @@ If the setup stops, read `journalctl -u connect-hub-re`. The installer never
 overwrites an existing RE database or starts the old panel's services. It
 keeps files created before a failure for inspection. To stop the new test
 panel, use `systemctl disable --now connect-hub-re`; this does not remove its
-data or undo separately approved host-wide options. Upgrades and package
-removal are not part of this test installer.
+data or undo separately approved host-wide options. Package removal is not part of this test installer. Upgrades use the separate procedure below.
+
+## Upgrade a running test instance
+
+Upgrades support only the managed Debian 13 amd64 RE service shown above and
+the currently compatible SQLite schema. They are intentionally separate from
+the first-install command. Download the new package and the exact installed
+package from their verified workflow runs. Keep their two published SHA-256
+values. The previous package is required for rollback even if the new
+package's startup checks fail. The original test build used
+[workflow run 50900100446](https://github.com/sanderstripa/connect-hub-re/actions/runs/50900100446).
+
+Run the pinned copy of `packaging/debian/update.sh` as root after verifying
+its source and the two package digests:
+
+```bash
+bash update.sh --package ./next.deb --sha256 NEW_SHA256 \
+  --rollback-package ./installed.deb --rollback-sha256 INSTALLED_SHA256
+```
+
+The check rejects a missing, mismatched or older target before stopping anything.
+It stops only the test service, makes a dedicated SQLite snapshot with no
+active sessions, starts the new version on the copy, and checks its local
+health endpoint. If the startup fails it installs the previous package,
+restores the original service environment and checks that the original
+instance comes back. It never replaces the earlier database or changes BBR,
+swap, SSH, Fail2ban or the old Connect Hub service. Sign in again after
+successful upgrades.
+
+The transaction's two packages, previous environment and old database path
+are retained in a root-only recovery directory; the old database remains in
+the private service data directory. This is automatic rollback for failures
+observed during the update, not crash-proof rollback after host power loss
+or a manual downgrade of changes made later.
