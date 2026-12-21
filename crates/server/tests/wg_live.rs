@@ -71,8 +71,8 @@ async fn peer_ip(ip:&Path,args:&[&str]){
     assert!(o.status.success(),"fixture ip command failed: {}",String::from_utf8_lossy(&o.stderr));
 }
 
-async fn kernel_peer(ip:&Path,wg:&Path,dir:&Path,p:&AwgProfile,wrong:bool){
-    use std::{io::Write,os::unix::fs::OpenOptionsExt};
+async fn kernel_peer(ip:&Path,wg:&Path,p:&AwgProfile,wrong:bool){
+    use std::process::Stdio;
     let mut address=String::new();let mut route=String::new();let mut config=String::new();
     for line in p.config.lines(){
         if let Some(v)=line.strip_prefix("Address = "){address=v.into();continue;}
@@ -83,12 +83,20 @@ async fn kernel_peer(ip:&Path,wg:&Path,dir:&Path,p:&AwgProfile,wrong:bool){
             config.push_str(&format!("PrivateKey = {}\n",STANDARD.encode([42u8;32])));
         }else{config.push_str(line);config.push('\n');}
     }
-    let file=dir.join("peer.conf");
-    let mut f=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file).unwrap();f.write_all(config.as_bytes()).unwrap();drop(f);
     peer_ip(ip,&["link","add","ch-wgc","type","wireguard"]).await;
-    let o=Command::new(ip).args(["netns","exec","wg-peer"]).arg(wg).args(["setconf","ch-wgc"]).arg(&file).output().await.unwrap();
-    std::fs::remove_file(file).unwrap();
-    assert!(o.status.success(),"reference kernel WireGuard config failed");
+    // Feed the reference tool directly through stdin, so fixture private keys
+    // are never copied to files or process arguments across namespaces.
+    let mut child=Command::new(ip).args(["netns","exec","wg-peer"]).arg(wg).args(["setconf","ch-wgc","/dev/stdin"])
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+    let mut input=child.stdin.take().unwrap();input.write_all(config.as_bytes()).await.unwrap();drop(input);
+    let output=timeout(Duration::from_secs(8),child.wait_with_output()).await.unwrap().unwrap();
+    let mut diagnostic=String::from_utf8_lossy(&output.stderr).into_owned();
+    for line in config.lines(){
+        if let Some((name,value))=line.split_once(" = "){
+            if matches!(name,"PrivateKey"|"PublicKey"|"PresharedKey"){diagnostic=diagnostic.replace(value,"[fixture key]");}
+        }
+    }
+    assert!(output.status.success(),"reference kernel WireGuard config failed: {}",diagnostic.trim());
     peer_ip(ip,&["link","set","dev","ch-wgc","mtu","1280"]).await;
     peer_ip(ip,&["address","add",&address,"dev","ch-wgc"]).await;
     peer_ip(ip,&["link","set","dev","ch-wgc","up"]).await;
@@ -126,7 +134,7 @@ async fn real_wg_tunnel(){
     let ip=PathBuf::from(std::env::var("CONNECT_HUB_WG_IP_BINARY").unwrap());
     assert_ne!(std::fs::read_link("/proc/self/ns/net").unwrap(),std::fs::read_link("/proc/1/ns/net").unwrap());
     let wg=PathBuf::from(std::env::var("CONNECT_HUB_WG_REFERENCE_BINARY").unwrap());
-    let (temp,app,cookie)=fixture(Some(AwgOptions{binary:binary.clone(),ip_binary:ip.clone()})).await;
+    let (_temp,app,cookie)=fixture(Some(AwgOptions{binary:binary.clone(),ip_binary:ip.clone()})).await;
     let port=std::net::UdpSocket::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
     let (record,peers)=records(&app,&cookie,port).await;
     let status:RuntimeStatus=post(&app,"/api/v1/runtime/wg",&cookie,json!("validate")).await;
@@ -139,12 +147,12 @@ async fn real_wg_tunnel(){
     let udp_task=tokio::spawn(async move{let mut buf=[0;1024];loop{let (n,from)=udp.recv_from(&mut buf).await.unwrap();udp.send_to(&buf[..n],from).await.unwrap();}});
     for peer in &peers[..2]{
         let p=profile(&app,&cookie,&record,peer).await;
-        kernel_peer(&ip,&wg,temp.path(),&p,false).await;
+        kernel_peer(&ip,&wg,&p,false).await;
         probe(&ip,echo_port,true).await;
         peer_ip(&ip,&["link","delete","ch-wgc"]).await;
     }
     let p=profile(&app,&cookie,&record,&peers[0]).await;
-    kernel_peer(&ip,&wg,temp.path(),&p,true).await;
+    kernel_peer(&ip,&wg,&p,true).await;
     probe(&ip,echo_port,false).await;peer_ip(&ip,&["link","delete","ch-wgc"]).await;
     // Disabled configured identity is omitted from the server's actual readback.
     let stats:Vec<AwgPeerStats>=parse(call(&app,"GET","/api/v1/runtime/wg/peers",Some(&cookie),None,None).await).await;
