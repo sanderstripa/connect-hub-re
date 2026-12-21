@@ -1,0 +1,46 @@
+name: Windows installer verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packaging/windows/**'
+      - '.github/workflows/windows-installer.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      - name: Verify the embedded Debian bootstrap
+        shell: pwsh
+        run: |
+          $parts = (Get-Content 'packaging/windows/bootstrap.txt' -Raw).Trim().Split()
+          if ($parts.Length -ne 2 -or $parts[0] -cnotmatch '^[0-9a-f]{40}$' -or $parts[1] -cnotmatch '^[0-9a-f]{64}$') {
+            throw 'Invalid installer pin'
+          }
+          $bootstrap = Join-Path $env:RUNNER_TEMP 'connect-hub-install.sh'
+          $url = "https://raw.githubusercontent.com/sanderstripa/connect-hub-re/$($parts[0])/install.sh"
+          Invoke-WebRequest -Uri $url -OutFile $bootstrap
+          if ((Get-FileHash $bootstrap -Algorithm SHA256).Hash -ne $parts[1]) {
+            throw 'Installer digest mismatch'
+          }
+      - name: Run native tests and build the executable
+        shell: pwsh
+        run: |
+          $env:RUSTUP_TOOLCHAIN = '1.100.1'
+          $tests = Join-Path $env:RUNNER_TEMP 'installer-tests.exe'
+          $installer = Join-Path $env:RUNNER_TEMP 'Connect-Hub-RE-Installer.exe'
+          rustc --edition=2024 --test packaging/windows/installer.rs -o $tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc --edition=2024 -D warnings -O packaging/windows/installer.rs -o $installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $installer --version
+          exit $LASTEXITCODE
