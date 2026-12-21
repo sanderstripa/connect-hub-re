@@ -59,6 +59,10 @@ See [TUIC integration](docs/tuic.md) for the independent Rust TUIC v5 interface,
 
 See [Hysteria2 integration](docs/hy2.md) for the independent Rust Shoes adapter, secure profiles, separate local listener processes and explicit destination allowlist. The native reference client is used only in interoperability tests. No public activation or production installer is included.
 
+## WireGuard and DokodemoDoor development
+
+See [WireGuard](docs/wg.md) and [native fixed forwarding](docs/forward.md). Standard WireGuard uses the pinned Rust awgtun CLI without obfuscation fields and is validated against an independent kernel peer. DokodemoDoor fixed forwarding uses Rust/Tokio directly, not Xray. Both are explicitly local development adapters, not public deployment instructions.
+
 ## AmneziaWG development
 
 See [AmneziaWG integration](docs/awg.md). Rust awgtun is an independent externally supplied engine. Key/profile generation and the private UAPI adapter support a single isolated Linux IPv4 tunnel. No Internet forwarding, host NAT, public server deployment or automatic activation is implemented.

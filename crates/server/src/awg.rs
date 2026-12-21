@@ -1,4 +1,4 @@
-//! Independent AmneziaWG control plane, using the external Rust awgtun CLI.
+//! Independent AmneziaWG and standard WireGuard control plane, using Rust awgtun CLI.
 //! The initial datapath is restricted to a dedicated Linux test network.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use connect_hub_domain::{AwgCredentials,AwgPeerStats,AwgProfile,AwgProfileRequest,Client,Connection,Protocol,RuntimeAction,RuntimePhase,RuntimeStatus};
@@ -45,6 +45,10 @@ pub fn generate_settings()->Result<serde_json::Value>{
         "s1":20+random[19]%32,"s2":20+random[20]%32,"s3":12+random[21]%16,"s4":12+random[22]%16,
         "h1":headers[0],"h2":headers[1],"h3":headers[2],"h4":headers[3],
         "header_protection_key":keys.preshared_key,"random_trailers":true}}))
+}
+pub fn generate_wireguard_settings()->Result<serde_json::Value>{
+    let keys=generate_credentials()?;
+    Ok(serde_json::json!({"server_private_key":keys.private_key,"subnet":"10.78.0.0/24","mtu":1280}))
 }
 fn range(s:&str,max:u32)->Result<(u32,u32)>{
     let (a,b)=s.split_once('-').unwrap_or((s,s));
@@ -142,7 +146,8 @@ fn subnet(s:&str)->Result<(Ipv4Addr,u8,u32,u32)>{
 }
 impl Settings {
     fn parse(record:&Connection)->Result<Self>{
-        if record.config.protocol!=Protocol::Amneziawg{return Err("not an AmneziaWG connection".into());}
+        if !matches!(record.config.protocol,Protocol::Amneziawg|Protocol::Wireguard){return Err("not a WireGuard or AmneziaWG connection".into());}
+        if record.config.protocol==Protocol::Wireguard&&record.config.settings.get("obfuscation").is_some(){return Err("standard WireGuard does not accept obfuscation parameters".into());}
         let s:Self=serde_json::from_value(record.config.settings.clone()).map_err(|_|"invalid or unsupported AmneziaWG settings")?;
         key(&s.server_private_key)?;subnet(&s.subnet)?;s.obfuscation.fields()?;
         if !(1280..=1420).contains(&s.mtu)||s.dns.len()>2||s.dns.iter().any(|a|a.is_unspecified()||a.is_multicast()){return Err("invalid local AWG MTU or DNS".into());}
@@ -180,20 +185,33 @@ fn endpoint(s:&str,port:u16)->Result<String>{
     Ok(format!("{s}:{port}"))
 }
 pub fn profile(record:&Connection,c:&Client,request:&AwgProfileRequest,now:i64)->Result<AwgProfile>{
+    if record.config.protocol!=Protocol::Amneziawg{return Err("not an AmneziaWG connection".into());}
+    tunnel_profile(record,c,request,now)
+}
+pub fn wireguard_profile(record:&Connection,c:&Client,request:&AwgProfileRequest,now:i64)->Result<AwgProfile>{
+    if record.config.protocol!=Protocol::Wireguard{return Err("not a WireGuard connection".into());}
+    tunnel_profile(record,c,request,now)
+}
+fn wireguard_peer_policy(p:&Peer)->Result<()>{
+    if p.keepalive.as_ref().is_some_and(|s|s.contains('-')){return Err("standard WireGuard requires scalar keepalive".into());}Ok(())
+}
+fn tunnel_profile(record:&Connection,c:&Client,request:&AwgProfileRequest,now:i64)->Result<AwgProfile>{
     if !record.config.enabled||c.connection_id!=record.id||!eligible(c,now){return Err("inactive AWG connection or client".into());}
     policy(c)?;let s=Settings::parse(record)?;let p=Peer::parse(c,&s)?;
+    if record.config.protocol==Protocol::Wireguard{wireguard_peer_policy(&p)?;}
     let address=endpoint(&request.server_host,record.config.port)?;
     let server_key=STANDARD.encode(public(&*key(&s.server_private_key)?));
     if server_key==p.public_key{return Err("AWG server and peer identities must differ".into());}
     // Split tunnel only: do not advertise Internet routing before it exists.
     let mut config=format!("[Interface]\nPrivateKey = {}\nAddress = {}/32\nMTU = {}\n",p.private_key,p.address,s.mtu);
     if !s.dns.is_empty(){let _=writeln!(config,"DNS = {}",s.dns.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "));}
-    for (_,name,value) in s.obfuscation.fields()?{let _=writeln!(config,"{name} = {value}");}
+    if record.config.protocol==Protocol::Amneziawg{for (_,name,value) in s.obfuscation.fields()?{let _=writeln!(config,"{name} = {value}");}}
     let _=write!(config,"\n[Peer]\nPublicKey = {server_key}\nPresharedKey = {}\nEndpoint = {address}\nAllowedIPs = {}\n",p.preshared_key,s.subnet);
     if let Some(v)=p.keepalive{let _=writeln!(config,"PersistentKeepalive = {v}");}
     Ok(AwgProfile{config})
 }
 struct Candidate{
+    plain:bool,
     settings:Settings,
     port:u16,
     peers:BTreeMap<String,(String,String,Peer)>,
@@ -203,22 +221,24 @@ impl Candidate{
         if r.config.listen!=IpAddr::V4(Ipv4Addr::UNSPECIFIED)||r.config.port==0{return Err("AWG engine requires an acknowledged wildcard IPv4 record in an isolated namespace".into());}
         if clients.len()>512{return Err("AWG local peer limit exceeded".into());}
         let settings=Settings::parse(r)?;
+        let plain=r.config.protocol==Protocol::Wireguard;
         let server=STANDARD.encode(public(&*key(&settings.server_private_key)?));
         let mut peers=BTreeMap::new();let mut addresses=HashSet::new();
         for c in clients.iter().filter(|c|eligible(c,now)){
             if c.connection_id!=r.id{return Err("invalid AWG peer ownership".into());}
             policy(c)?;let p=Peer::parse(c,&settings)?;
+            if plain{wireguard_peer_policy(&p)?;}
             if server==p.public_key||!addresses.insert(p.address)||peers.insert(hex::encode(*key(&p.public_key)?),(c.id.clone(),c.config.name.clone(),p)).is_some(){return Err("duplicate AWG key or address".into());}
         }
         if peers.is_empty(){return Err("no enabled AWG peers".into());}
-        Ok(Self{settings,port:r.config.port,peers})
+        Ok(Self{plain,settings,port:r.config.port,peers})
     }
     fn render(&self)->Result<Zeroizing<String>>{
         let mut out=Zeroizing::new(format!("set=1\nprivate_key={}\nlisten_port={}\nreplace_peers=true\n",hex::encode(*key(&self.settings.server_private_key)?),self.port));
-        for (name,_,value) in self.settings.obfuscation.fields()?{
+        if !self.plain{for (name,_,value) in self.settings.obfuscation.fields()?{
             let value=if name=="header_protection_key"{hex::encode(*key(&value)?)}else{value};
             let _=writeln!(out,"{name}={value}");
-        }
+        }}
         for (pubkey,(_,_,p)) in &self.peers{
             let _=write!(out,"public_key={pubkey}\npreshared_key={}\nreplace_allowed_ips=true\nallowed_ip={}/32\n",hex::encode(*key(&p.preshared_key)?),p.address);
             // The server does not send persistent keepalives; the profile preserves the client's choice.
@@ -232,7 +252,6 @@ mod linux{
     use super::*;
     use std::{os::fd::OwnedFd,os::unix::fs::PermissionsExt,process::Stdio,time::Duration};
     use tokio::{io::{AsyncBufReadExt,AsyncWriteExt,BufStream},net::UnixStream,process::{Child,Command},time::timeout};
-    const IFACE:&str="ch-awg0";
     pub(super) struct Running{
         child:Child,
         control:BufStream<UnixStream>,
@@ -269,8 +288,8 @@ mod linux{
         }
         Ok(AwgOptions{binary,ip_binary})
     }
-    async fn exists(ip_binary:&PathBuf)->Result<bool>{
-        Ok(ip_json(ip_binary,&["-j","link","show"]).await?.iter().any(|v|v["ifname"]==IFACE))
+    async fn exists(ip_binary:&PathBuf,iface:&str)->Result<bool>{
+        Ok(ip_json(ip_binary,&["-j","link","show"]).await?.iter().any(|v|v["ifname"]==iface))
     }
     async fn exchange(stream:&mut BufStream<UnixStream>,request:&str)->Result<Zeroizing<String>>{
         timeout(Duration::from_secs(8),async{
@@ -291,7 +310,8 @@ mod linux{
     }
     impl Running{
         pub(super) async fn start(options:&AwgOptions,candidate:Candidate)->Result<Self>{
-            if exists(&options.ip_binary).await?{return Err("reserved AWG interface already exists; refusing to attach or replace it".into());}
+            let iface=if candidate.plain{"ch-wg0"}else{"ch-awg0"};
+            if exists(&options.ip_binary,iface).await?{return Err("reserved AWG interface already exists; refusing to attach or replace it".into());}
             let server_key=hex::encode(public(&*key(&candidate.settings.server_private_key)?));
             let (server_address,prefix,_,_)=subnet(&candidate.settings.subnet)?;
             let address=format!("{server_address}/{prefix}");
@@ -305,7 +325,7 @@ mod linux{
             let control=BufStream::new(UnixStream::from_std(parent).map_err(|_|"cannot initialize AWG control channel")?);
             let fd:OwnedFd=child.into();
             drop(probe);
-            let child=Command::new(&options.binary).args(["--foreground","--threads","1","--disable-drop-privileges","--disable-connected-udp","--uapi-fd","0",IFACE])
+            let child=Command::new(&options.binary).args(["--foreground","--threads","1","--disable-drop-privileges","--disable-connected-udp","--uapi-fd","0",iface])
                 .env_clear().stdin(Stdio::from(fd)).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn().map_err(|_|"cannot launch AWG engine")?;
             let peers=candidate.peers.into_iter().map(|(key,(id,name,p))|(key,(id,name,p.address))).collect();
             let mut r=Self{child,control,peers,server_key,port:candidate.port};
@@ -313,9 +333,9 @@ mod linux{
                 exchange(&mut r.control,&config).await?;
                 // Configure only the newly created transient TUN. No host NAT,
                 // external egress, firewall rules or forwarding changes.
-                ip(&options.ip_binary,&["link","set","dev",IFACE,"mtu",&mtu]).await?;
-                ip(&options.ip_binary,&["address","add",&address,"dev",IFACE]).await?;
-                ip(&options.ip_binary,&["link","set","dev",IFACE,"up"]).await?;
+                ip(&options.ip_binary,&["link","set","dev",iface,"mtu",&mtu]).await?;
+                ip(&options.ip_binary,&["address","add",&address,"dev",iface]).await?;
+                ip(&options.ip_binary,&["link","set","dev",iface,"up"]).await?;
                 r.stats().await?;
                 Ok(())
             }.await;
@@ -359,14 +379,17 @@ mod linux{
     }
 }
 pub struct AwgRuntime{
+    protocol:Protocol,
     options:Option<AwgOptions>,
     #[cfg(target_os="linux")]active:Option<linux::Running>,
     status:RuntimeStatus,
 }
 impl AwgRuntime{
-    pub fn new(options:Option<AwgOptions>)->Self{
+    pub fn new(options:Option<AwgOptions>)->Self{Self::for_protocol(options,Protocol::Amneziawg)}
+    pub fn new_wireguard(options:Option<AwgOptions>)->Self{Self::for_protocol(options,Protocol::Wireguard)}
+    fn for_protocol(options:Option<AwgOptions>,protocol:Protocol)->Self{
         let phase=if options.is_some(){RuntimePhase::Stopped}else{RuntimePhase::NotConfigured};
-        Self{options,#[cfg(target_os="linux")]active:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
+        Self{protocol,options,#[cfg(target_os="linux")]active:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
     }
     fn clear(&mut self,phase:RuntimePhase,message:Option<String>){self.status=RuntimeStatus{phase,active_connections:0,started_at:None,message};}
     pub fn status(&mut self)->RuntimeStatus{
@@ -401,18 +424,24 @@ impl AwgRuntime{
             if matches!(action,RuntimeAction::Start)&&self.running(){return Err("AWG already running".into());}
             let options=linux::check(&options).await?;
             let rows=crate::data::runtime_snapshot(db).await.map_err(|_|"could not read AWG configuration")?;
-            let mut selected=rows.iter().filter(|(r,_)|r.config.enabled&&r.config.protocol==Protocol::Amneziawg);
-            let (record,clients)=selected.next().ok_or("no enabled AWG connection")?;
-            if selected.next().is_some(){return Err("local AWG milestone supports one enabled connection".into());}
+            let mut selected=rows.iter().filter(|(r,_)|r.config.enabled&&r.config.protocol==self.protocol);
+            let (record,clients)=selected.next().ok_or("no enabled tunnel connection")?;
+            if selected.next().is_some(){return Err("local tunnel milestone supports one enabled connection per protocol".into());}
             if rows.iter().any(|(r,_)|r.id!=record.id&&r.config.enabled&&r.config.port==record.config.port){return Err("AWG port conflicts with another enabled connection".into());}
             let candidate=Candidate::new(record,clients,crate::now())?;
+            let (_,_,lo,hi)=subnet(&candidate.settings.subnet)?;
+            for (other,_) in rows.iter().filter(|(r,_)|r.config.enabled&&r.config.protocol!=self.protocol&&matches!(r.config.protocol,Protocol::Wireguard|Protocol::Amneziawg)){
+                let settings=Settings::parse(other)?;
+                let (_,_,a,b)=subnet(&settings.subnet)?;
+                if lo<=b&&a<=hi{return Err("WireGuard and AmneziaWG tunnel subnets overlap".into());}
+            }
             if matches!(action,RuntimeAction::Validate){
                 let mut s=self.status();s.message=Some("AWG configuration and isolation checks passed; engine acceptance requires startup".into());return Ok(s);
             }
             if let Some(r)=self.active.as_mut(){r.stop().await?;}
             self.active=None;self.clear(RuntimePhase::Stopped,None);
             match linux::Running::start(&options,candidate).await{
-                Ok(r)=>{self.active=Some(r);self.status=RuntimeStatus{phase:RuntimePhase::Running,active_connections:1,started_at:Some(crate::now()),message:Some("AWG local TUN and peer readback verified; Internet routing not configured".into())};Ok(self.status())}
+                Ok(r)=>{self.active=Some(r);self.status=RuntimeStatus{phase:RuntimePhase::Running,active_connections:1,started_at:Some(crate::now()),message:Some(format!("{} local TUN and peer readback verified; Internet routing not configured",self.protocol.name()))};Ok(self.status())}
                 Err(e)=>{self.clear(RuntimePhase::Failed,Some(e.clone()));Err(e)}
             }
         }
@@ -449,6 +478,22 @@ mod tests{
         r.config.settings["obfuscation"]["h2"]=json!("150-250");assert!(Candidate::new(&r,&[c.clone()],0).is_err());
         r.config.settings["obfuscation"]["h2"]=json!("200-299");
         r.config.settings["obfuscation"]["i1"]=json!("<r 5>\nprivate_key=abc");
+        assert!(Candidate::new(&r,&[c],0).is_err());
+    }
+    #[test]fn standard_wireguard_profile_and_uapi_do_not_include_obfuscation(){
+        let (mut r,mut c)=fixture();
+        r.config.protocol=Protocol::Wireguard;
+        r.config.settings.as_object_mut().unwrap().remove("obfuscation");
+        c.config.credentials["keepalive"]=json!("25");
+        let p=wireguard_profile(&r,&c,&AwgProfileRequest{server_host:"example.test".into()},0).unwrap();
+        assert!(p.config.contains("PersistentKeepalive = 25"));
+        assert!(!p.config.contains("H1 =")&&!p.config.contains("RandomTrailers"));
+        let raw=Candidate::new(&r,&[c.clone()],0).unwrap().render().unwrap();
+        assert!(!raw.contains("h1=")&&!raw.contains("jc=")&&raw.contains("allowed_ip=10.77.0.2/32"));
+        assert!(profile(&r,&c,&AwgProfileRequest{server_host:"example.test".into()},0).is_err());
+        c.config.credentials["keepalive"]=json!("15-25");
+        assert!(Candidate::new(&r,&[c.clone()],0).is_err());
+        r.config.settings["obfuscation"]=json!({});
         assert!(Candidate::new(&r,&[c],0).is_err());
     }
     #[test]fn validates_obfuscation_bounds_and_key_material(){

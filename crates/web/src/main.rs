@@ -1,6 +1,6 @@
 mod api;
 use connect_hub_domain::{
-    Hy2Credentials, Hy2Profile, Hy2ProfileRequest, Hy2UserStats, AwgCredentials, AwgPeerStats, AwgProfile, AwgProfileRequest, Client, ClientDraft, Connection, ConnectionDraft, Dashboard, Identity, LoginRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, Protocol, RuntimeAction, RuntimeStatus, RuntimePhase, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKey, SudokuDeviceKeyRequest, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
+    ForwardStats, Hy2Credentials, Hy2Profile, Hy2ProfileRequest, Hy2UserStats, AwgCredentials, AwgPeerStats, AwgProfile, AwgProfileRequest, Client, ClientDraft, Connection, ConnectionDraft, Dashboard, Identity, LoginRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, Protocol, RuntimeAction, RuntimeStatus, RuntimePhase, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKey, SudokuDeviceKeyRequest, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
 };
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
@@ -89,6 +89,8 @@ fn Overview() -> impl IntoView {
         <EngineControl name="MTProto · Telemt" endpoint="/runtime/mtproto" sudoku=false/>
         <EngineControl name="Hysteria2 · Shoes" endpoint="/runtime/hy2" sudoku=false/>
         <EngineControl name="TUIC Core" endpoint="/runtime/tuic" sudoku=false/>
+        <EngineControl name="WireGuard Core" endpoint="/runtime/wg" sudoku=false/>
+        <EngineControl name="DokodemoDoor" endpoint="/runtime/forward" sudoku=false/>
         <EngineControl name="AmneziaWG Core" endpoint="/runtime/awg" sudoku=false/>
     }
 }
@@ -147,6 +149,8 @@ fn EngineControl(name: &'static str, endpoint: &'static str, sudoku:bool) -> imp
         {move||if endpoint=="/runtime/mtproto"&&running(){Some(view!{<MtprotoTraffic/>})}else{None}}
         {move||if endpoint=="/runtime/tuic"&&running(){Some(view!{<TuicTraffic/>})}else{None}}
         {move||if endpoint=="/runtime/hy2"&&running(){Some(view!{<Hy2Traffic/>})}else{None}}
+        {move||if endpoint=="/runtime/wg"&&running(){Some(view!{<WgTraffic/>})}else{None}}
+        {move||if endpoint=="/runtime/forward"&&running(){Some(view!{<ForwardTraffic/>})}else{None}}
         {move||if endpoint=="/runtime/awg"&&running(){Some(view!{<AwgTraffic/>})}else{None}}
     </div>}
 }
@@ -236,8 +240,8 @@ fn Connections() -> impl IntoView {
         {move||if list.get().is_empty(){Some(view!{<p class="muted">"Нет конфигураций подключений."</p>})}else{None}}
         {move||list.get().into_iter().map(|c|{let id=c.id.clone();let highlight=id.clone();let edit=c.clone();view!{<div class="connection-row" class:selected=move||selected.get().as_deref()==Some(highlight.as_str())><button class="connection-select" on:click=move|_|{clients.set(vec![]);selected.set(Some(id.clone()));refresh_clients(selected,clients,error);}><strong>{c.config.name}</strong><span>{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</span></button><button aria-label="Изменить подключение" on:click=move|_|editor.set(Some(ConnectionEdit::Existing(edit.clone())))>"Изменить"</button></div>}}).collect_view()}
       </div><div class="card detail">
-      {move||{let id=selected.get();let row=list.get().into_iter().find(|c|Some(&c.id)==id.as_ref());row.map(|c|{let add=c.id.clone();let remove=c.id.clone();view!{<div class="section-heading"><div><h2>{c.config.name}</h2><p class="muted">{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</p></div><button class="danger" on:click=move|_|{if confirm("Удалить подключение и все его записи клиентов?"){let path=format!("/connections/{remove}");spawn_local(async move{match api::delete(&path).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div><p class="muted">"Запрошенное состояние: "{if c.config.enabled{"включено"}else{"выключено"}}" · Фактический статус ядра — на главной"</p><div class="section-heading"><h2>"Клиенты"</h2><button class="primary" on:click=move|_|client_editor.set(Some(ClientEdit::New(add.clone())))>"Создать клиента"</button></div>}})}}
-      {move||clients.get().into_iter().map(|c|{let edit=c.clone();let profile=c.clone();let has_profile=list.get_untracked().iter().any(|r|r.id==c.connection_id&&matches!(r.config.protocol,Protocol::Sudoku|Protocol::Mtproto|Protocol::Tuic|Protocol::Amneziawg|Protocol::Hysteria2));let path=format!("/connections/{}/clients/{}",c.connection_id,c.id);view!{<div class="client-row"><div><strong>{c.config.name}</strong><p class="muted">{if c.config.enabled{"Включён"}else{"Выключен"}}</p></div><button on:click=move|_|client_editor.set(Some(ClientEdit::Existing(edit.clone())))>"Изменить"</button>{if has_profile{Some(view!{<button on:click=move|_|profile_editor.set(Some(profile.clone()))>"Профиль"</button>})}else{None}}<button class="danger" on:click=move|_|{if confirm("Удалить запись клиента?"){let p=path.clone();spawn_local(async move{match api::delete(&p).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div>}}).collect_view()}
+      {move||{let id=selected.get();let row=list.get().into_iter().find(|c|Some(&c.id)==id.as_ref());row.map(|c|{let add=c.id.clone();let remove=c.id.clone();view!{<div class="section-heading"><div><h2>{c.config.name}</h2><p class="muted">{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</p></div><button class="danger" on:click=move|_|{if confirm("Удалить подключение и все его записи клиентов?"){let path=format!("/connections/{remove}");spawn_local(async move{match api::delete(&path).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div><p class="muted">"Запрошенное состояние: "{if c.config.enabled{"включено"}else{"выключено"}}" · Фактический статус ядра — на главной"</p><div class="section-heading"><h2>"Клиенты"</h2>{if c.config.protocol==Protocol::DokodemoDoor{None}else{Some(view!{<button class="primary" on:click=move|_|client_editor.set(Some(ClientEdit::New(add.clone())))>"Создать клиента"</button>})}}</div>}})}}
+      {move||clients.get().into_iter().map(|c|{let edit=c.clone();let profile=c.clone();let has_profile=list.get_untracked().iter().any(|r|r.id==c.connection_id&&matches!(r.config.protocol,Protocol::Sudoku|Protocol::Mtproto|Protocol::Tuic|Protocol::Amneziawg|Protocol::Hysteria2|Protocol::Wireguard));let path=format!("/connections/{}/clients/{}",c.connection_id,c.id);view!{<div class="client-row"><div><strong>{c.config.name}</strong><p class="muted">{if c.config.enabled{"Включён"}else{"Выключен"}}</p></div><button on:click=move|_|client_editor.set(Some(ClientEdit::Existing(edit.clone())))>"Изменить"</button>{if has_profile{Some(view!{<button on:click=move|_|profile_editor.set(Some(profile.clone()))>"Профиль"</button>})}else{None}}<button class="danger" on:click=move|_|{if confirm("Удалить запись клиента?"){let p=path.clone();spawn_local(async move{match api::delete(&p).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div>}}).collect_view()}
       </div></div>
       {move||editor.get().map(|value|view!{<ConnectionEditor value editor reload/>})}
       {move||client_editor.get().map(|value|{
@@ -247,9 +251,10 @@ fn Connections() -> impl IntoView {
           let is_tuic=list.get_untracked().iter().any(|r|&r.id==id&&r.config.protocol==Protocol::Tuic);
           let is_awg=list.get_untracked().iter().any(|r|&r.id==id&&r.config.protocol==Protocol::Amneziawg);
           let is_hy2=list.get_untracked().iter().any(|r|&r.id==id&&r.config.protocol==Protocol::Hysteria2);
-          view!{<ClientEditor value editor=client_editor reload is_sudoku is_mtproto is_tuic is_awg is_hy2/>}
+          let is_wg=list.get_untracked().iter().any(|r|&r.id==id&&r.config.protocol==Protocol::Wireguard);
+          view!{<ClientEditor value editor=client_editor reload is_sudoku is_mtproto is_tuic is_awg is_hy2 is_wg/>}
       })}
-      {move||profile_editor.get().map(|client|{let proto=list.get_untracked().iter().find(|r|r.id==client.connection_id).map(|r|r.config.protocol);match proto{Some(Protocol::Hysteria2)=>view!{<Hy2ProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Amneziawg)=>view!{<AwgProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Tuic)=>view!{<TuicProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Mtproto)=>view!{<MtprotoProfileEditor client editor=profile_editor/>}.into_any(),_=>view!{<ProfileEditor client editor=profile_editor/>}.into_any()}})}
+      {move||profile_editor.get().map(|client|{let proto=list.get_untracked().iter().find(|r|r.id==client.connection_id).map(|r|r.config.protocol);match proto{Some(Protocol::Wireguard)=>view!{<WgProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Hysteria2)=>view!{<Hy2ProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Amneziawg)=>view!{<AwgProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Tuic)=>view!{<TuicProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Mtproto)=>view!{<MtprotoProfileEditor client editor=profile_editor/>}.into_any(),_=>view!{<ProfileEditor client editor=profile_editor/>}.into_any()}})}
     }
 }
 #[component]
@@ -303,6 +308,25 @@ fn ConnectionEditor(
             });
         }>"Создать настройки AmneziaWG"</button>
       })}else{None}}
+      {move||if protocol.get()=="wireguard"{Some(view!{
+        <p class="muted">"WireGuard: только изолированная сеть Linux. Генератор создаёт стандартный ключ сервера без обфускации. Установите адрес 0.0.0.0. Клиенты используют отдельные адреса из заданной подсети; внешний интернет-маршрут пока не поддерживается."</p>
+        <button type="button" disabled=move||busy.get() on:click=move|_|{
+            if busy.get_untracked(){return;}
+            if settings.get_untracked().trim()!="{}"&&!confirm("Заменить настройки и ключи WireGuard? Существующие профили перестанут работать."){return;}
+            busy.set(true);
+            spawn_local(async move{
+                match api::post::<serde_json::Value,_>("/runtime/wg/settings",&()).await{
+                    Ok(v)=>{settings.set(serde_json::to_string_pretty(&v).unwrap_or_default());listen.set("0.0.0.0".into());error.set(String::new());},
+                    Err(e)=>error.set(e)
+                }
+                busy.set(false);
+            });
+        }>"Создать настройки WireGuard"</button>
+      })}else{None}}
+      {move||if protocol.get()=="dokodemo-door"{Some(view!{
+        <p class="muted">"Фиксированная переадресация TCP/UDP только на явно разрешённый локальный адрес и порт. Нет аутентификации клиентов; не добавляйте записи клиентов к этому подключению."</p>
+        <button type="button" on:click=move|_|{if settings.get_untracked().trim()=="{}"||confirm("Заменить JSON настроек шаблоном DokodemoDoor?"){settings.set(serde_json::to_string_pretty(&serde_json::json!({"address":"127.0.0.1","port":8081,"network":"tcp,udp","max_flows":16})).unwrap_or_default());}}>"Шаблон DokodemoDoor"</button>
+      })}else{None}}
       {move||if protocol.get()=="hysteria2"{Some(view!{
         <p class="muted">"Hysteria2: локальный UDP-порт, один включённый клиент на порт, обязательная проверка TLS. Укажите SNI сертификата."</p>
         <button type="button" on:click=move|_|{if settings.get_untracked().trim()=="{}"||confirm("Заменить JSON настроек шаблоном Hysteria2?"){settings.set(serde_json::to_string_pretty(&serde_json::json!({"sni":"example.com","udp_enabled":true,"max_connections":64})).unwrap_or_default());}}>"Шаблон Hysteria2"</button>
@@ -351,6 +375,7 @@ fn ClientEditor(
     is_tuic:bool,
     is_awg:bool,
     is_hy2:bool,
+    is_wg:bool,
 ) -> impl IntoView {
     let (connection, id, initial) = match value {
         ClientEdit::New(c) => (
@@ -443,6 +468,27 @@ fn ClientEditor(
                 busy.set(false);
             });
         }>"Создать ключи AmneziaWG"</button>
+      })}else{None}}
+      {if is_wg{Some(view!{
+        <p class="muted">"Назначьте уникальный IPv4-адрес клиента в подсети подключения; адрес сервера и широковещательный адрес исключены."</p>
+        <button type="button" disabled=move||busy.get() on:click=move|_|{
+            if busy.get_untracked(){return;}
+            let Ok(mut config)=serde_json::from_str::<serde_json::Value>(&credentials.get_untracked())else{error.set("Исправьте JSON учетных данных".into());return;};
+            if !config.is_object(){error.set("Учетные данные должны быть JSON-объектом".into());return;}
+            if config.get("private_key").is_some()&&!confirm("Заменить ключи WireGuard этого клиента?"){return;}
+            busy.set(true);
+            spawn_local(async move{
+                match api::post::<AwgCredentials,_>("/runtime/wg/credentials",&()).await{
+                    Ok(key)=>{
+                        config["private_key"]=serde_json::json!(key.private_key);config["public_key"]=serde_json::json!(key.public_key);config["preshared_key"]=serde_json::json!(key.preshared_key);
+                        if config.get("address").is_none(){config["address"]=serde_json::json!("10.78.0.2");}
+                        credentials.set(serde_json::to_string_pretty(&config).unwrap_or_default());error.set(String::new());
+                    },
+                    Err(e)=>error.set(e)
+                }
+                busy.set(false);
+            });
+        }>"Создать ключи WireGuard"</button>
       })}else{None}}
       {if is_hy2{Some(view!{
         <button type="button" disabled=move||busy.get() on:click=move|_|{
@@ -738,4 +784,79 @@ fn AwgProfileEditor(client:Client,editor:RwSignal<Option<Client>>)->impl IntoVie
       })}
       <div class="actions"><button type="button" disabled=move||busy.get() on:click=move|_|editor.set(None)>"Закрыть"</button><button class="primary" disabled=move||busy.get()>"Сформировать профиль"</button></div>
     </form></div>}
+}
+
+#[component]
+fn WgTraffic()->impl IntoView{
+    let rows=RwSignal::new(None::<Vec<AwgPeerStats>>);
+    let error=RwSignal::new(String::new());
+    let busy=RwSignal::new(false);
+    let refresh=move||{
+        if busy.get_untracked(){return;}busy.set(true);
+        spawn_local(async move{
+            match api::get("/runtime/wg/peers").await{
+                Ok(data)=>{rows.set(Some(data));error.set(String::new());},
+                Err(e)=>{rows.set(None);error.set(e);}
+            }
+            busy.set(false);
+        });
+    };
+    refresh();
+    view!{
+        <div class="section-heading"><h3>"Статистика WireGuard"</h3><button disabled=move||busy.get() on:click=move|_|refresh()>"Обновить статистику"</button></div>
+        <p class="muted">"Счётчики текущего процесса; не накопительный лимит."</p>
+        <p class="error" role="alert">{move||error.get()}</p>
+        {move||rows.get().map(|rows|rows.into_iter().map(|r|view!{<div class="client-row"><strong>{r.display_name}</strong><span>{format!("↑ {} Б / ↓ {} Б",r.upload_bytes,r.download_bytes)}</span></div>}).collect_view())}
+    }
+}
+#[component]
+fn WgProfileEditor(client:Client,editor:RwSignal<Option<Client>>)->impl IntoView{
+    let path=format!("/connections/{}/clients/{}/wg-profile",client.connection_id,client.id);
+    let host=RwSignal::new(String::new());
+    let output=RwSignal::new(None::<AwgProfile>);
+    let busy=RwSignal::new(false);
+    let error=RwSignal::new(String::new());
+    view!{<div class="overlay"><form class="card modal" on:submit=move|event|{
+        event.prevent_default();if busy.get_untracked(){return;}
+        let request=AwgProfileRequest{server_host:host.get_untracked()};
+        let path=path.clone();output.set(None);busy.set(true);
+        spawn_local(async move{
+            match api::post::<AwgProfile,_>(&path,&request).await{
+                Ok(profile)=>{output.set(Some(profile));error.set(String::new());},
+                Err(e)=>error.set(e)
+            }
+            busy.set(false);
+        });
+    }><h2>"Профиль WireGuard — "{client.config.name}</h2>
+      <label>"Адрес сервера (без порта)"<input required placeholder="example.com" prop:value=move||host.get() on:input=move|e|host.set(event_target_value(&e))/></label>
+      <p class="error" role="alert">{move||error.get()}</p>
+      {move||output.get().map(|p|view!{
+        <p class="muted">"Приватная конфигурация .conf содержит ключи и параметры протокола. Разрешена только туннельная подсеть."</p>
+        <label>"Конфигурация WireGuard"<textarea readonly rows="12" prop:value=p.config></textarea></label>
+      })}
+      <div class="actions"><button type="button" disabled=move||busy.get() on:click=move|_|editor.set(None)>"Закрыть"</button><button class="primary" disabled=move||busy.get()>"Сформировать профиль"</button></div>
+    </form></div>}
+}
+
+#[component]
+fn ForwardTraffic()->impl IntoView{
+    let rows=RwSignal::new(None::<Vec<ForwardStats>>);
+    let error=RwSignal::new(String::new());let busy=RwSignal::new(false);
+    let refresh=move||{
+        if busy.get_untracked(){return;}busy.set(true);
+        spawn_local(async move{
+            match api::get("/runtime/forward/stats").await{
+                Ok(data)=>{rows.set(Some(data));error.set(String::new());},
+                Err(e)=>{rows.set(None);error.set(e);}
+            }
+            busy.set(false);
+        });
+    };
+    refresh();
+    view!{
+        <div class="section-heading"><h3>"Статистика DokodemoDoor"</h3><button disabled=move||busy.get() on:click=move|_|refresh()>"Обновить статистику"</button></div>
+        <p class="muted">"Счётчики локального слушателя, без учёта по клиентам."</p>
+        <p class="error" role="alert">{move||error.get()}</p>
+        {move||rows.get().map(|rows|rows.into_iter().map(|r|view!{<div class="client-row"><strong>{r.display_name}</strong><span>{format!("TCP: {} · UDP: {} · ↑ {} Б / ↓ {} Б",r.active_tcp,r.active_udp,r.upload_bytes,r.download_bytes)}</span></div>}).collect_view())}
+    }
 }

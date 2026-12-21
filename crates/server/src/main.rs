@@ -78,6 +78,16 @@ enum Command {
         #[arg(long, requires="hy2_binary")]
         hy2_local_target: Vec<SocketAddr>,
 
+        /// Trusted Rust CLI for standard WireGuard, with isolated-network acknowledgement.
+        #[arg(long, requires_all=["wg_ip_binary","allow_wg_isolated_network"])]
+        wg_binary: Option<PathBuf>,
+        #[arg(long, requires="wg_binary")]
+        wg_ip_binary: Option<PathBuf>,
+        #[arg(long, requires="wg_binary")]
+        allow_wg_isolated_network: bool,
+        /// Explicit local test destination(s) for native TCP/UDP forwarding.
+        #[arg(long)]
+        forward_local_target: Vec<SocketAddr>,
     },
     /// Validate enabled loopback SOCKS/VLESS records using an explicitly provided Xray core.
     CheckXray {
@@ -158,6 +168,7 @@ async fn main() -> anyhow::Result<()> {
             tuic_binary,tuic_cert,tuic_key,allow_tuic_local_destinations,
             awg_binary,awg_ip_binary,allow_awg_isolated_network,
             hy2_binary,hy2_cert,hy2_key,hy2_local_target,
+            wg_binary,wg_ip_binary,allow_wg_isolated_network,forward_local_target,
         } => {
             anyhow::ensure!(
                 bind.ip().is_loopback(),
@@ -190,7 +201,13 @@ async fn main() -> anyhow::Result<()> {
                 (None,None,None) if hy2_local_target.is_empty()=>None,
                 _=>anyhow::bail!("Hysteria2 requires a trusted binary, TLS files and explicit local targets"),
             };
-            let state = http::AppState::with_hy2(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard, telemt_binary,tuic,awg,hy2).await?;
+            let wg=match (wg_binary,wg_ip_binary,allow_wg_isolated_network){
+                (Some(binary),Some(ip_binary),true)=>Some(connect_hub_server::awg::AwgOptions{binary,ip_binary}),
+                (None,None,false)=>None,
+                _=>anyhow::bail!("WireGuard requires trusted executable paths and explicit isolated-network permission"),
+            };
+            let forward=(!forward_local_target.is_empty()).then_some(connect_hub_server::forward::ForwardOptions{local_targets:forward_local_target});
+            let state = http::AppState::with_networks(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard, telemt_binary,tuic,awg,hy2,wg,forward).await?;
             let app = http::router(state, if api_only { None } else { Some(ui_dir) });
             let listener = tokio::net::TcpListener::bind(bind).await?;
             tracing::info!(address=%listener.local_addr()?,"Connect Hub Rust Edition listening");

@@ -391,3 +391,14 @@ pub struct Hy2UserStats {
     pub upload_bytes: u64,
     pub download_bytes: u64,
 }
+
+/// Process-scoped counters for a fixed-destination forwarder (not per-user).
+#[derive(Debug,Clone,Serialize,Deserialize)]
+pub struct ForwardStats{
+    pub connection_id:String,
+    pub display_name:String,
+    pub active_tcp:usize,
+    pub active_udp:usize,
+    pub upload_bytes:u64,
+    pub download_bytes:u64,
+}

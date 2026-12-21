@@ -152,7 +152,7 @@ impl Browser {
 #[tokio::test]
 #[ignore = "requires built WASM assets, Chrome and WebDriver"]
 async fn login_create_connection_and_client_logout_in_real_browser() {
-    timeout(Duration::from_secs(120), async {
+    timeout(Duration::from_secs(150), async {
         let dir = tempfile::tempdir().unwrap();
         let db = data::open(&dir.path().join("browser.sqlite"))
             .await
@@ -351,6 +351,52 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         let value=browser.request("GET",&format!("/element/{config}/property/value"),None).await.unwrap();
         assert!(value.as_str().is_some_and(|s|s.contains("Endpoint = 198.18.0.1:443")&&s.contains("AllowedIPs = 10.77.0.0/24")&&s.contains("RandomTrailers = true")));
         browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
+        // Independent WG key/config generation and profile in a real browser.
+        browser.click("xpath","//button[normalize-space(.)='Создать подключение']").await;
+        browser.type_text(".modal input[required]","Browser WG").await;
+        browser.click("css selector",".modal select option[value=wireguard]").await;
+        browser.click("xpath","//button[normalize-space(.)='Создать настройки WireGuard']").await;
+        let settings=browser.element("css selector",".modal textarea").await;
+        let mut generated=false;
+        for _ in 0..80{
+            let value=browser.request("GET",&format!("/element/{settings}/property/value"),None).await.unwrap();
+            if value.as_str().and_then(|v|serde_json::from_str::<Value>(v).ok()).is_some_and(|v|v["server_private_key"].as_str().is_some_and(|s|s.len()==44)&&v.get("obfuscation").is_none()){generated=true;break;}
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert!(generated,"WG server configuration was not generated");
+        browser.click("css selector",".modal input[type=checkbox]").await;
+        browser.click("css selector",".modal button.primary").await;
+        browser.click("xpath","//button[contains(@class,'connection-select')][strong[normalize-space(.)='Browser WG']]").await;
+        browser.click("xpath","//button[normalize-space(.)='Создать клиента']").await;
+        browser.type_text(".modal input[required]","WG browser device").await;
+        browser.click("xpath","//button[normalize-space(.)='Создать ключи WireGuard']").await;
+        let keys=browser.element("css selector",".modal textarea").await;
+        let mut generated=false;
+        for _ in 0..80{
+            let value=browser.request("GET",&format!("/element/{keys}/property/value"),None).await.unwrap();
+            if value.as_str().and_then(|v|serde_json::from_str::<Value>(v).ok()).is_some_and(|v|v["private_key"].as_str().is_some_and(|s|s.len()==44)&&v["address"]=="10.78.0.2"){generated=true;break;}
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert!(generated,"WG peer credentials were not generated");
+        browser.click("css selector",".modal button.primary").await;
+        browser.element("xpath","//strong[normalize-space(.)='WG browser device']").await;
+        browser.click("xpath","//button[normalize-space(.)='Профиль']").await;
+        browser.type_text(".modal input[required]","198.18.0.1").await;
+        browser.click("xpath","//button[normalize-space(.)='Сформировать профиль']").await;
+        let config=browser.element("css selector",".modal textarea[readonly]").await;
+        let value=browser.request("GET",&format!("/element/{config}/property/value"),None).await.unwrap();
+        assert!(value.as_str().is_some_and(|s|s.contains("Endpoint = 198.18.0.1:443")&&s.contains("AllowedIPs = 10.78.0.0/24")&&!s.contains("RandomTrailers")&&!s.contains("H1 =")));
+        browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
+        // Native fixed forwarding template and stored configuration.
+        browser.click("xpath","//button[normalize-space(.)='Создать подключение']").await;
+        browser.type_text(".modal input[required]","Browser DokodemoDoor").await;
+        browser.click("css selector",".modal select option[value=dokodemo-door]").await;
+        browser.click("xpath","//button[normalize-space(.)='Шаблон DokodemoDoor']").await;
+        browser.click("css selector",".modal button.primary").await;
+        browser.element("xpath","//strong[normalize-space(.)='Browser DokodemoDoor']").await;
+        let connections=data::list_connections(&db).await.unwrap();
+        let f=connections.iter().find(|r|r.config.name=="Browser DokodemoDoor").unwrap();
+        assert_eq!(f.config.settings["network"],"tcp,udp");assert_eq!(f.config.settings["address"],"127.0.0.1");
         browser
             .click("xpath", "//button[normalize-space(.)='Выйти']")
             .await;
