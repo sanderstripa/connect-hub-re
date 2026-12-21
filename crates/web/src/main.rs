@@ -1,4 +1,6 @@
 mod api;
+mod settings;
+use settings::{Settings, Theme};
 use connect_hub_domain::{
     ForwardStats, Hy2Credentials, Hy2Profile, Hy2ProfileRequest, Hy2UserStats, AwgCredentials, AwgPeerStats, AwgProfile, AwgProfileRequest, Client, ClientDraft, Connection, ConnectionDraft, Dashboard, Identity, LoginRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, Protocol, RuntimeAction, RuntimeStatus, RuntimePhase, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKey, SudokuDeviceKeyRequest, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
 };
@@ -13,27 +15,19 @@ fn confirm(message: &str) -> bool {
         .and_then(|w| w.confirm_with_message(message).ok())
         .unwrap_or(false)
 }
-fn saved_dark() -> bool {
-    web_sys::window()
-        .and_then(|w| w.local_storage().ok().flatten())
-        .and_then(|s| s.get_item("connect-hub-theme").ok().flatten())
-        .as_deref()
-        != Some("light")
-}
-
 #[component]
 fn App() -> impl IntoView {
     let session = RwSignal::new(None::<Identity>);
     let pending = RwSignal::new(true);
-    let dark = RwSignal::new(saved_dark());
+    let theme = RwSignal::new(Theme::load());
     spawn_local(async move {
         session.set(api::get("/auth/session").await.ok());
         pending.set(false);
     });
     view! {
-        <main class="app" class:dark=move||dark.get()>
+        <main class="app" class:dark=move||theme.get().is_dark()>
             {move||if pending.get(){view!{<div class="center"><p>"Подключение…"</p></div>}.into_any()}
-            else if let Some(identity)=session.get(){view!{<Panel identity session dark/>}.into_any()}
+            else if let Some(identity)=session.get(){view!{<Panel identity session theme/>}.into_any()}
             else {view!{<Login session/>}.into_any()}}
         </main>
     }
@@ -58,18 +52,24 @@ fn Login(session: RwSignal<Option<Identity>>) -> impl IntoView {
 fn Panel(
     identity: Identity,
     session: RwSignal<Option<Identity>>,
-    dark: RwSignal<bool>,
+    theme: RwSignal<Theme>,
 ) -> impl IntoView {
     let page = RwSignal::new("dashboard");
+    let username = StoredValue::new(identity.username.clone());
     let error = RwSignal::new(String::new());
     view! {<div class="shell"><aside class="rail"><div class="brand">"C."</div>
         <button class:active=move||page.get()=="dashboard" on:click=move|_|page.set("dashboard")>"Главная"</button>
         <button class:active=move||page.get()=="connections" on:click=move|_|page.set("connections")>"Подключения"</button>
-        <div class="rail-end"></div><button on:click=move|_|{dark.update(|d|*d=!*d);if let Some(storage)=web_sys::window().and_then(|w|w.local_storage().ok().flatten()){let _=storage.set_item("connect-hub-theme",if dark.get_untracked(){"dark"}else{"light"});}}>{move||if dark.get(){"Светлая тема"}else{"Тёмная тема"}}</button>
+        <button class:active=move||page.get()=="settings" on:click=move|_|page.set("settings")>"Настройки"</button>
+        <div class="rail-end"></div>
         <button on:click=move|_|spawn_local(async move{match api::logout().await{Ok(())=>session.set(None),Err(e)=>error.set(e)}})>"Выйти"</button>
     </aside><section class="workspace"><header><div class="wordmark">"Connect. Hub"</div><div class="muted">{identity.username}</div></header>
         <p class="error" role="alert">{move||error.get()}</p>
-        {move||if page.get()=="dashboard"{view!{<Overview/>}.into_any()}else{view!{<Connections/>}.into_any()}}
+        {move||match page.get(){
+            "settings"=>view!{<Settings username=username.get_value() theme/>}.into_any(),
+            "connections"=>view!{<Connections/>}.into_any(),
+            _=>view!{<Overview/>}.into_any(),
+        }}
     </section></div>}
 }
 #[component]

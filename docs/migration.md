@@ -22,7 +22,7 @@ Functional baseline: Connect Hub 1.3.1. This document distinguishes implemented 
 | Nodes, tunnels, routing, DNS, geodata | Pending | Real routing, health, statistics and multi-node behavior |
 | Dashboard | Configuration counts only | Actual CPU/RAM/disk/network/traffic metrics |
 | Security and system management | Pending | Fail2ban, SSH guard, certificates, system updates, compatibility with existing host services |
-| Settings | Pending | Current account, panel, network, appearance, data, integration and maintenance flows |
+| Settings | Initial browser settings: persistent local appearance and current account display | Complete account, panel, network, appearance, data, integration and maintenance flows; verify the settings UI in-browser |
 | Component updates | Pending | Independent Rust release channel, version comparisons, checksum verification, failure and rollback behavior |
 | Migration | Read-only SQLite inventory implemented | Independently specified field mapping, import into new schema, preserve IDs/keys/settings/certificates/statistics, transactional rollback, exact parity reports |
 | Web UI | Initial login, dashboard and configuration workspace | Full route and feature parity, current visual design, localization, both themes, responsive layouts, browser validation |

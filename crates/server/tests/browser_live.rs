@@ -193,6 +193,19 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser
             .click("css selector", "form.login button.primary")
             .await;
+        browser.click("xpath", "//button[normalize-space(.)='Настройки']").await;
+        browser.element("xpath", "//h1[normalize-space(.)='Настройки']").await;
+        browser.element("xpath", "//section[@aria-labelledby='account-heading']//strong[normalize-space(.)='admin']").await;
+        browser.click("xpath", "//button[normalize-space(.)='Светлая тема']").await;
+        browser.element("xpath", "//button[normalize-space(.)='Светлая тема' and @aria-pressed='true']").await;
+        browser.element("css selector", "main.app:not(.dark)").await;
+        browser.request("POST", "/refresh", Some(json!({}))).await.unwrap();
+        browser.click("xpath", "//button[normalize-space(.)='Настройки']").await;
+        browser.element("xpath", "//button[normalize-space(.)='Светлая тема' and @aria-pressed='true']").await;
+        browser.element("css selector", "main.app:not(.dark)").await;
+        browser.click("xpath", "//button[normalize-space(.)='Тёмная тема']").await;
+        browser.element("css selector", "main.app.dark").await;
+        browser.click("xpath", "//button[normalize-space(.)='Главная']").await;
         browser.element("xpath","//strong[normalize-space(.)='Исполняемый файл не задан']").await;
         browser.element("xpath","//h2[normalize-space(.)='Sudoku Core']").await;
         browser.element("xpath","//h2[normalize-space(.)='MTProto · Telemt']").await;
