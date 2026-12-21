@@ -1,0 +1,140 @@
+use crate::{auth, data};
+use axum::{Json, Router, extract::{DefaultBodyLimit, Path, State}, http::{HeaderMap, HeaderValue, StatusCode, header}, response::{IntoResponse, Response}, routing::{get, post}};
+use connect_hub_domain::{Client, ClientDraft, Connection, ConnectionDraft, Dashboard, ErrorBody, Health, Identity, LoginRequest};
+use sqlx::SqlitePool;
+use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::{Duration, Instant}};
+use tokio::sync::{Mutex, Semaphore};
+use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer, trace::TraceLayer};
+
+pub struct AppState {
+    pub db: SqlitePool,
+    origin: String,
+    secure_cookie: bool,
+    dummy_hash: String,
+    login_attempts: Mutex<VecDeque<Instant>>,
+    login_slots: Semaphore,
+}
+impl AppState {
+    pub async fn new(db: SqlitePool, origin: String) -> anyhow::Result<Arc<Self>> {
+        let uri: axum::http::Uri = origin.parse()?;
+        let scheme = uri.scheme_str().unwrap_or("");
+        anyhow::ensure!(uri.authority().is_some() && !origin.ends_with('/') && uri.query().is_none() && uri.path() == "/", "origin must be an exact HTTP(S) origin with no path or trailing slash");
+        let host = uri.host().unwrap_or("");
+        anyhow::ensure!(scheme == "https" || scheme == "http" && matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1"), "insecure HTTP is allowed only for a loopback origin");
+        let secure_cookie = scheme == "https";
+        let dummy_hash = auth::hash(uuid::Uuid::new_v4().to_string()).await?;
+        Ok(Arc::new(Self { db, origin, secure_cookie, dummy_hash, login_attempts: Mutex::new(VecDeque::new()), login_slots: Semaphore::new(2) }))
+    }
+}
+
+#[derive(Debug)]
+struct ApiError(StatusCode, String);
+impl ApiError {
+    fn unauthorized() -> Self { Self(StatusCode::UNAUTHORIZED, "authentication required or invalid credentials".into()) }
+    fn forbidden() -> Self { Self(StatusCode::FORBIDDEN, "request origin is not allowed".into()) }
+    fn busy() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "too many login attempts; try again later".into()) }
+    fn internal() -> Self { Self(StatusCode::INTERNAL_SERVER_ERROR, "internal error".into()) }
+}
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response { (self.0, Json(ErrorBody { error: self.1 })).into_response() }
+}
+impl From<data::StoreError> for ApiError {
+    fn from(error: data::StoreError) -> Self {
+        match error {
+            data::StoreError::Validation(e) => Self(StatusCode::BAD_REQUEST, e.to_string()),
+            data::StoreError::NotFound => Self(StatusCode::NOT_FOUND, "record not found".into()),
+            data::StoreError::Conflict => Self(StatusCode::CONFLICT, "record already exists".into()),
+            _ => { tracing::error!("database or storage operation failed"); Self::internal() }
+        }
+    }
+}
+impl From<auth::AuthError> for ApiError {
+    fn from(error: auth::AuthError) -> Self {
+        match error {
+            auth::AuthError::Invalid => Self::unauthorized(),
+            _ => { tracing::error!("authentication storage or processing failed"); Self::internal() }
+        }
+    }
+}
+fn require_origin(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) == Some(state.origin.as_str()) { Ok(()) } else { Err(ApiError::forbidden()) }
+}
+fn session_token(headers: &HeaderMap) -> Result<&str, ApiError> {
+    let mut found = None;
+    for value in headers.get_all(header::COOKIE) {
+        for pair in value.to_str().unwrap_or("").split(';') {
+            if let Some((name, value))=pair.trim().split_once('=') {
+                if name == auth::COOKIE {
+                    if found.is_some() { return Err(ApiError::unauthorized()); }
+                    found = Some(value);
+                }
+            }
+        }
+    }
+    found.ok_or_else(ApiError::unauthorized)
+}
+async fn identity(state: &AppState, headers: &HeaderMap) -> Result<String, ApiError> {
+    Ok(auth::identity(&state.db, session_token(headers)?).await?)
+}
+async fn authorize_write(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    require_origin(state, headers)?; identity(state, headers).await?; Ok(())
+}
+fn cookie_header(token: &str, secure: bool, expired: bool) -> Result<HeaderValue, ApiError> {
+    HeaderValue::from_str(&auth::cookie(token, secure, expired)).map_err(|_| ApiError::internal())
+}
+
+pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
+    let api = Router::new()
+        .route("/health", get(health)).route("/auth/login", post(login))
+        .route("/auth/session", get(session)).route("/auth/logout", post(logout))
+        .route("/dashboard", get(dashboard))
+        .route("/connections", get(connections).post(connection_create))
+        .route("/connections/{id}", get(connection_get).put(connection_update).delete(connection_delete))
+        .route("/connections/{id}/clients", get(clients).post(client_create))
+        .route("/connections/{id}/clients/{client}", get(client_get).put(client_update).delete(client_delete))
+        .fallback(|| async { ApiError(StatusCode::NOT_FOUND,"endpoint not found".into()) });
+    let app = Router::new().nest("/api/v1", api).with_state(state);
+    let app = if let Some(dir) = ui_dir { app.fallback_service(ServeDir::new(dir)) } else { app };
+    app.layer(DefaultBodyLimit::max(128 * 1024))
+        .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
+        .layer(SetResponseHeaderLayer::overriding(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
+        .layer(SetResponseHeaderLayer::overriding(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer")))
+        .layer(SetResponseHeaderLayer::overriding(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY")))
+        .layer(TraceLayer::new_for_http())
+}
+async fn health(State(s): State<Arc<AppState>>) -> Result<Json<Health>,ApiError> {
+    sqlx::query("SELECT 1").execute(&s.db).await.map_err(data::StoreError::Sql)?;
+    Ok(Json(Health{ product:"Connect Hub Rust Edition".into(), version:env!("CARGO_PKG_VERSION").into(), storage:"ready".into(), runtime:"not_connected".into() }))
+}
+async fn login(State(s): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<LoginRequest>) -> Result<Response,ApiError> {
+    require_origin(&s,&headers)?;
+    let _slot=s.login_slots.try_acquire().map_err(|_|ApiError::busy())?;
+    {
+        let mut attempts=s.login_attempts.lock().await;
+        let now=Instant::now();
+        while attempts.front().is_some_and(|t| now.duration_since(*t)>=Duration::from_secs(60)) { attempts.pop_front(); }
+        if attempts.len()>=12 {return Err(ApiError::busy());}
+        attempts.push_back(now);
+    }
+    let token=auth::authenticate(&s.db,&body.username,body.password,&s.dummy_hash).await?;
+    let mut response=Json(Identity{username:body.username}).into_response();
+    response.headers_mut().insert(header::SET_COOKIE,cookie_header(&token,s.secure_cookie,false)?);
+    Ok(response)
+}
+async fn session(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Identity>,ApiError>{ Ok(Json(Identity{username:identity(&s,&headers).await?})) }
+async fn logout(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Response,ApiError>{
+    authorize_write(&s,&headers).await?; auth::revoke(&s.db,session_token(&headers)?).await?;
+    let mut response=StatusCode::NO_CONTENT.into_response();
+    response.headers_mut().insert(header::SET_COOKIE,cookie_header("",s.secure_cookie,true)?); Ok(response)
+}
+async fn dashboard(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Dashboard>,ApiError>{identity(&s,&headers).await?;Ok(Json(data::dashboard(&s.db).await?))}
+async fn connections(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Vec<Connection>>,ApiError>{identity(&s,&headers).await?;Ok(Json(data::list_connections(&s.db).await?))}
+async fn connection_get(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>)->Result<Json<Connection>,ApiError>{identity(&s,&headers).await?;Ok(Json(data::get_connection(&s.db,&id).await?))}
+async fn connection_create(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(input):Json<ConnectionDraft>)->Result<(StatusCode,Json<Connection>),ApiError>{authorize_write(&s,&headers).await?;Ok((StatusCode::CREATED,Json(data::create_connection(&s.db,input).await?)))}
+async fn connection_update(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>,Json(input):Json<ConnectionDraft>)->Result<Json<Connection>,ApiError>{authorize_write(&s,&headers).await?;Ok(Json(data::update_connection(&s.db,&id,input).await?))}
+async fn connection_delete(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>)->Result<StatusCode,ApiError>{authorize_write(&s,&headers).await?;data::delete_connection(&s.db,&id).await?;Ok(StatusCode::NO_CONTENT)}
+async fn clients(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>)->Result<Json<Vec<Client>>,ApiError>{identity(&s,&headers).await?;Ok(Json(data::list_clients(&s.db,&id).await?))}
+async fn client_get(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,client)):Path<(String,String)>)->Result<Json<Client>,ApiError>{identity(&s,&headers).await?;Ok(Json(data::get_client(&s.db,&id,&client).await?))}
+async fn client_create(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>,Json(input):Json<ClientDraft>)->Result<(StatusCode,Json<Client>),ApiError>{authorize_write(&s,&headers).await?;Ok((StatusCode::CREATED,Json(data::create_client(&s.db,&id,input).await?)))}
+async fn client_update(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,client)):Path<(String,String)>,Json(input):Json<ClientDraft>)->Result<Json<Client>,ApiError>{authorize_write(&s,&headers).await?;Ok(Json(data::update_client(&s.db,&id,&client,input).await?))}
+async fn client_delete(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,client)):Path<(String,String)>)->Result<StatusCode,ApiError>{authorize_write(&s,&headers).await?;data::delete_client(&s.db,&id,&client).await?;Ok(StatusCode::NO_CONTENT)}

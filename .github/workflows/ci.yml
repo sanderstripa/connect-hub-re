@@ -1,0 +1,42 @@
+name: Rust verification
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  control-plane:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Resolve workspace
+        run: cargo generate-lockfile
+      - name: Test domain and server
+        run: cargo test --locked -p connect-hub-domain -p connect-hub-server
+      - name: Build server
+        run: cargo build --locked --release -p connect-hub-server
+      - name: Preserve resolved dependency graph
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock
+          path: Cargo.lock
+          if-no-files-found: error
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Check browser target
+        run: cargo check -p connect-hub-web --target wasm32-unknown-unknown
+      - name: Install Trunk
+        run: cargo install trunk --locked
+      - name: Build Rust browser UI
+        working-directory: crates/web
+        run: trunk build --release
+      - name: Verify browser assets
+        run: test -s crates/web/dist/index.html && find crates/web/dist -name '*.wasm' -size +0c | grep -q .

@@ -1,0 +1,34 @@
+# Migration to Connect Hub Rust Edition
+
+Functional baseline: Connect Hub 1.3.1. This document distinguishes implemented code from unimplemented behavior. A configuration record does not count as a working network connection.
+
+| Area | Stage | Required verification before production |
+|---|---|---|
+| Rust workspace, versioned control plane | Initial implementation | Build Linux amd64/arm64; graceful shutdown |
+| Authentication | Initial implementation | Verify session revocation, origin checks, brute-force limits, TLS and credential recovery |
+| SQLite | Initial implementation | Persistence, backup/recovery, migration/restart tests |
+| PostgreSQL | Pending | Schema parity, transactions and database portability |
+| Connections and clients | Metadata and CRUD implemented | Preserve real protocol parameters and secret values; quota, expiry, statistics, link generation and enforcement |
+| VLESS, VMess, Trojan, Shadowsocks, WireGuard and other Xray protocols | Pending adapter | Configuration validation, actual engine launch, client traffic, reload and rollback |
+| Sudoku | Pending adapter | Key compatibility, device whitelist, native transport and profile export |
+| MTProto, TUIC, AmneziaWG, additional integrations | Pending adapter | Independent engine and protocol-specific acceptance tests |
+| Subscriptions, QR, API integration | Pending | Exact observable behavior and credential preservation |
+| Nodes, tunnels, routing, DNS, geodata | Pending | Real routing, health, statistics and multi-node behavior |
+| Dashboard | Configuration counts only | Actual CPU/RAM/disk/network/traffic metrics |
+| Security and system management | Pending | Fail2ban, SSH guard, certificates, system updates, compatibility with existing host services |
+| Settings | Pending | Current account, panel, network, appearance, data, integration and maintenance flows |
+| Component updates | Pending | Independent Rust release channel, version comparisons, checksum verification, failure and rollback behavior |
+| Migration | Read-only SQLite inventory implemented | Independently specified field mapping, import into new schema, preserve IDs/keys/settings/certificates/statistics, transactional rollback, exact parity reports |
+| Web UI | Initial login, dashboard and configuration workspace | Full route and feature parity, current visual design, localization, both themes, responsive layouts, browser validation |
+| Linux installer and service | Pending | Debian 13 clean install, simultaneous isolated installations, update and rollback, opt-in BBR/swap |
+| Windows installer | Pending | Native Rust GUI, SSH fingerprint verification, install/update/uninstall, password handling, real Windows and server testing |
+
+## Data migration policy
+
+Use disposable backups, never a user's active database, during development. The inventory command only reads schema and counts; it does not migrate data. Before implementing mapping, specify each source field's independent meaning, destination field, validation, conversion and recovery strategy. Preserve unknown valid data or explicitly report unsupported fields rather than silently dropping them.
+
+Before a real cutover: make and verify a restorable backup, run a dry-run inventory, build a second isolated database, compare record counts and key fingerprints, verify actual client interoperability, then switch services only with operator approval. If any migration or health check fails, leave the original installation unchanged. No production installer may select an older product's update channel.
+
+## Delivery approach
+
+Commit independently working slices with tests. No production release or migration instruction for a live server until the entire matrix has observable acceptance evidence. The first stage provides configuration APIs and a browser workspace, not a working full VPN control plane.
