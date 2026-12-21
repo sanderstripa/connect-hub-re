@@ -87,27 +87,32 @@ a fresh SQLite database and prints the address and randomly generated
 administrator credentials once, over the operator's SSH session. There is no
 token, no published package required, and no manual compilation.
 
-The Rust panel remains bound to loopback. A separate managed HTTPS process
-serves the selected port and does not replace existing sites or use ports
-80/443. A matching existing certificate may be copied from the usual
-Let's Encrypt path; otherwise the wizard supplies a temporary self-signed
-certificate and displays its SHA-256 fingerprint. Verify the fingerprint
-before entering a password. It does not open firewall ports automatically
-or configure certificate renewals. The currently verified upgrade procedure
-is only for the loopback test service; do not use it to update the guided
-HTTPS instance until that path has been verified too.
+The Rust panel remains bound to loopback. On a domain the guided installer
+offers Caddy-managed Let's Encrypt issuance and renewal using HTTP-01.
+Before choosing it, point public DNS at the server, make sure inbound TCP/80
+is reachable and free, and make the selected panel HTTPS port reachable.
+The installer will not stop an existing listener or change firewall rules.
+Expect the domain to appear in public certificate transparency logs.
+The installer waits for successful HTTPS validation and does not fall back
+to a self-signed certificate for a domain. A matching existing certificate
+may be supplied instead, and must be renewed outside this installer.
+
+For isolated IPv4 development without a matching trusted certificate, the
+wizard temporarily uses a self-signed certificate and displays its SHA-256
+fingerprint. This is not a production certificate or a public protocol mode.
+The guided HTTPS upgrade and real-domain certificate lifecycle still need
+end-to-end verification.
 
 The top-level launcher builds locally without redistributing the binary or changing the project license.
 
 ### First VLESS connection with an already trusted certificate
 
-If Debian trusts the matching certificate available during guided setup, the
+If Debian trusts the matching certificate, or automatic HTTPS succeeds, the
 installer can enable the isolated VLESS/TCP-over-WebSocket path behind the
 HTTPS frontend. The engine is hash-verified and remains on loopback; clients
 connect to the HTTPS address. On the Network page, create the first connection
 and client, then start VLESS before copying the private link. Accept or import
 the link only in clients that verify TLS against a trusted root.
 
-The self-signed demo mode does **not** make this path available. Automated
-issuance and renewal, other public protocols, and the Windows path are not
-established by this feature. See the [release gates](release-acceptance.md).
+The self-signed demo mode does **not** make this path available. End-to-end issuance and renewal, other public protocols, and the Windows
+installation path are separate acceptance checks. See the [release gates](release-acceptance.md).

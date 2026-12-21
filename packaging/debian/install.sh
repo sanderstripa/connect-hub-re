@@ -8,7 +8,7 @@ config=/etc/$name
 port=18080
 admin=admin
 bbr=0 fail2ban=0 swap=0 guided=0
-public_host= public_port=18443 password= ready=0
+public_host= public_port=18443 password= ready=0 acme=0
 file= url= artifact= checksum=
 usage() {
     cat <<'HELP'
@@ -83,6 +83,16 @@ if ((guided)); then
     read -r -p "Порт HTTPS панели [$public_port]: " answer </dev/tty
     public_port=${answer:-$public_port}
     [[ $public_port =~ ^[1-9][0-9]{3,4}$ ]] && ((public_port >= 1024 && public_port <= 65535 && public_port != port)) || die "укажи отдельный порт HTTPS от 1024 до 65535"
+    if [[ ! $public_host =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+        printf '%s\n' 'Для автоматического сертификата домен должен указывать на этот сервер, TCP/80 должен быть свободен и доступен извне.'
+        printf '%s\n' "Let's Encrypt запишет имя домена в публичный журнал сертификатов."
+        read -r -p "Получать и продлевать сертификат через Let's Encrypt? [д/Н]: " answer </dev/tty
+        case ${answer,,} in y|yes|д|да) acme=1;; esac
+        if ((acme == 0)) && [[ ! -s /etc/letsencrypt/live/$public_host/fullchain.pem ||
+                               ! -s /etc/letsencrypt/live/$public_host/privkey.pem ]]; then
+            die 'для домена нужен доверенный сертификат. Выбери автоматическую выдачу или укажи тестовый IPv4.'
+        fi
+    fi
     admin=hub-re-$(openssl rand -hex 4)
     password=$(openssl rand -hex 24)
 fi
@@ -102,6 +112,14 @@ port_users=$(ss -H -ltn "sport = :$port")
 if ((guided)); then
     port_users=$(ss -H -ltn "sport = :$public_port")
     [[ -z $port_users ]] || die "порт HTTPS $public_port уже занят"
+    if ((acme)); then
+        [[ -z $(ss -H -ltn 'sport = :80') ]] || die 'TCP/80 уже занят. Не изменяю существующую службу.'
+        getent ahosts "$public_host" >/dev/null || die 'домен ещё не разрешается в DNS'
+        [[ ! -e /etc/systemd/system/connect-hub-re-https.service.d/30-acme.conf &&
+           ! -L /etc/systemd/system/connect-hub-re-https.service.d/30-acme.conf ]] ||
+            die 'найдена прежняя настройка HTTPS; ничего не перезаписываю'
+    fi
+
 fi
 
 work=$(mktemp -d)
@@ -171,7 +189,7 @@ install -d -m 0755 "$config"
 printf 'CONNECT_HUB_BIND=127.0.0.1:%s\nCONNECT_HUB_ORIGIN=%s\n' "$port" "$origin" >"$config/environment"
 if ((guided)); then
     printf '%s\n' "$password" | runuser -u "$name" -- /usr/lib/connect-hub-re/connect-hub --database "$state/connect-hub.sqlite" create-admin --username "$admin" --password-stdin
-    if ! bash /usr/lib/connect-hub-re/setup-https.sh "$public_host" "$public_port" "$port" "$work" >"$config/https-setup.log" 2>&1; then
+    if ! bash /usr/lib/connect-hub-re/setup-https.sh "$public_host" "$public_port" "$port" "$work" "$acme" >"$config/https-setup.log" 2>&1; then
         die "не настроился HTTPS. Подробности: $config/https-setup.log"
     fi
 else
@@ -196,7 +214,12 @@ if ((guided)); then
     ca=()
     [[ ! -e $work/self-signed ]] || ca=(--cacert "$state/tls/cert.pem")
     tls_ready=0
-    for ((attempt=0; attempt<15; attempt++)); do
+    tls_attempts=15
+    if ((acme)); then
+        tls_attempts=75
+        printf '\nЗапрашиваю доверенный сертификат. Дождись проверки HTTPS.\n'
+    fi
+    for ((attempt=0; attempt<tls_attempts; attempt++)); do
         if curl --noproxy '*' -fsS --max-time 2 "${ca[@]}" \
             --connect-to "$public_host:$public_port:127.0.0.1:$public_port" "$origin/api/v1/health" |
             grep -q '"product":"Connect Hub Rust Edition"'; then tls_ready=1; break; fi

@@ -53,6 +53,15 @@ jobs:
               useradd --system --user-group --no-create-home --shell /usr/sbin/nologin re-fixture
               runuser -u re-fixture -- env CONNECT_HUB_RE_DISPOSABLE_CI=1 python3 /smoke.py
             '
+      - name: Validate the production ACME configuration with Debian Caddy
+        run: |
+          docker run --rm --network none \
+            -v "$PWD/packaging/debian:/packaging:ro" connect-hub-re-test bash -euc '
+            bash /packaging/render-https.sh panel.example.com 18443 18080 /var/lib/connect-hub-re/tls 1 0 > /tmp/https.caddy
+            caddy validate --config /tmp/https.caddy --adapter caddyfile
+            caddy adapt --config /tmp/https.caddy --adapter caddyfile |
+              python3 -c "import json, sys; cfg = json.load(sys.stdin); issuer = cfg[\"apps\"][\"tls\"][\"automation\"][\"policies\"][0][\"issuers\"][0]; assert issuer[\"ca\"] == \"https://acme-v02.api.letsencrypt.org/directory\"; assert issuer[\"challenges\"][\"tls-alpn\"][\"disabled\"] is True"
+          '
       - name: Exercise the actual first-install command on Debian 13 systemd
         run: |
           docker run -d --name re-systemd-test --privileged --cgroupns=private --network none \

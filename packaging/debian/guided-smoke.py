@@ -33,10 +33,13 @@ publication = os.getenv("CONNECT_HUB_RE_CI_PUBLICATION") == "1"
 transcript = b""
 status = None
 try:
-    for label, reply in [
+    prompts = [
         ("Включить BBR", b"n"), ("Подкачка в ГиБ", b"0"), ("Установить Fail2ban", b"n"),
         ("Публичный IPv4 или домен", host.encode()), ("Порт HTTPS панели", b"18443"),
-    ]:
+    ]
+    if publication:
+        prompts.append(("Получать и продлевать", b"n"))
+    for label, reply in prompts:
         until = time.monotonic() + (900 if bootstrap and label == "Включить BBR" else 30)
         while label.encode() not in transcript:
             if time.monotonic() > until:

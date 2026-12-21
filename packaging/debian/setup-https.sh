@@ -3,7 +3,8 @@
 set -Eeuo pipefail
 umask 077
 host=$1 external_port=$2 local_port=$3
-work=$4
+work=$4 acme=${5:-0}
+[[ $acme == 0 || $acme == 1 ]] || exit 64
 [[ $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || exit 64
 [[ $external_port =~ ^[0-9]{4,5}$ && $local_port =~ ^[0-9]{4,5}$ ]] || exit 64
 config=/etc/connect-hub-re
@@ -24,19 +25,20 @@ else
 fi
 install -d -m 0700 -o connect-hub-re -g connect-hub-re "$tls"
 trusted=0
-if [[ -s /etc/letsencrypt/live/$host/fullchain.pem && -s /etc/letsencrypt/live/$host/privkey.pem ]]; then
+if ((acme == 0)) && [[ -s /etc/letsencrypt/live/$host/fullchain.pem && -s /etc/letsencrypt/live/$host/privkey.pem ]]; then
     existing_fullchain=/etc/letsencrypt/live/$host/fullchain.pem
     existing_key=/etc/letsencrypt/live/$host/privkey.pem
     if [[ $host =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then match_name=(-verify_ip "$host"); else match_name=(-verify_hostname "$host"); fi
     if openssl x509 -in "$existing_fullchain" -noout -checkend 3600 &&
-        openssl verify -purpose sslserver "${match_name[@]}" -untrusted "$existing_fullchain" "$existing_fullchain"; then
+        openssl verify -x509_strict -purpose sslserver "${match_name[@]}" -untrusted "$existing_fullchain" "$existing_fullchain"; then
         trusted=1
         install -m 0600 -o connect-hub-re -g connect-hub-re "$existing_fullchain" "$tls/cert.pem"
         install -m 0600 -o connect-hub-re -g connect-hub-re "$existing_key" "$tls/key.pem"
     fi
 fi
-if [[ ! -s $tls/cert.pem ]]; then
-    if [[ $host =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then san="IP:$host"; else san="DNS:$host"; fi
+if ((acme == 0)) && [[ ! -s $tls/cert.pem ]]; then
+    [[ $host =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { printf '%s\n' 'Refusing self-signed HTTPS for a DNS name.' >&2; exit 65; }
+    san="IP:$host"
     openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 90 \
         -subj "/CN=$host" -addext "subjectAltName=$san" \
         -keyout "$work/key.pem" -out "$work/cert.pem"
@@ -44,29 +46,21 @@ if [[ ! -s $tls/cert.pem ]]; then
     install -m 0600 -o connect-hub-re -g connect-hub-re "$work/key.pem" "$tls/key.pem"
     : >"$work/self-signed"
 fi
-{
-    cat <<CADDY
-{
-    admin off
-    auto_https disable_redirects
-}
-https://$host:$external_port {
-    tls $tls/cert.pem $tls/key.pem
-CADDY
-    if ((trusted)); then
-        bash "$app/setup-vless-engine.sh" "$work" >&2
-        cat <<'CADDY'
-    handle /connect-re/vless {
-        reverse_proxy 127.0.0.1:19090
-    }
-CADDY
-    fi
-    cat <<CADDY
-    handle {
-        reverse_proxy 127.0.0.1:$local_port
-    }
-}
-CADDY
-} >"$work/https.caddy"
+if ((trusted || acme)); then
+    bash "$app/setup-vless-engine.sh" "$work"
+fi
+bash "$app/render-https.sh" "$host" "$external_port" "$local_port" "$tls" "$acme" "$trusted" >"$work/https.caddy"
 install -m 0644 "$work/https.caddy" "$config/https.caddy"
 runuser -u connect-hub-re -- "$app/caddy" validate --config "$config/https.caddy" --adapter caddyfile
+
+if ((acme)); then
+    dropin=/etc/systemd/system/connect-hub-re-https.service.d/30-acme.conf
+    [[ ! -e $dropin && ! -L $dropin ]]
+    cat >"$work/30-acme.conf" <<'UNIT'
+[Service]
+# HTTP-01 needs port 80. The HTTPS process still runs as the service user.
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+UNIT
+    install -D -m 0644 "$work/30-acme.conf" "$dropin"
+fi
