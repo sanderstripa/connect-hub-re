@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'packaging/debian/**'
+      - 'packaging/tests/**'
       - '.github/workflows/debian-alpha.yml'
       - 'install.sh'
   workflow_dispatch:
@@ -41,7 +42,7 @@ jobs:
         run: |
           docker build -t connect-hub-re-test - <<'DOCKER'
           FROM debian:13-slim
-          RUN apt-get update && apt-get install -y --no-install-recommends python3 systemd-sysv libgcc-s1 passwd iproute2 curl util-linux openssl caddy ca-certificates && rm -rf /var/lib/apt/lists/*
+          RUN apt-get update && apt-get install -y --no-install-recommends python3 systemd-sysv libgcc-s1 passwd iproute2 curl util-linux openssl caddy pebble ca-certificates && rm -rf /var/lib/apt/lists/*
           DOCKER
           docker run --rm --network none -v "$PWD/out:/package:ro"             -v "$PWD/packaging/debian/smoke.py:/smoke.py:ro" connect-hub-re-test             bash -euc '
               dpkg -i /package/connect-hub-re_amd64.deb
@@ -62,6 +63,11 @@ jobs:
             caddy adapt --config /tmp/https.caddy --adapter caddyfile |
               python3 -c "import json, sys; cfg = json.load(sys.stdin); issuer = cfg[\"apps\"][\"tls\"][\"automation\"][\"policies\"][0][\"issuers\"][0]; assert issuer[\"ca\"] == \"https://acme-v02.api.letsencrypt.org/directory\"; assert issuer[\"challenges\"][\"tls-alpn\"][\"disabled\"] is True"
           '
+      - name: Prove HTTP-01 issuance and renewal using an isolated test CA
+        run: |
+          docker run --rm --network none \
+            -v "$PWD/packaging:/packaging:ro" connect-hub-re-test \
+            bash /packaging/tests/acme-lifecycle.sh
       - name: Exercise the actual first-install command on Debian 13 systemd
         run: |
           docker run -d --name re-systemd-test --privileged --cgroupns=private --network none \

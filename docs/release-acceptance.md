@@ -19,3 +19,9 @@ exactly `/connect-re/vless` to `127.0.0.1:19090`. The app and Xray
 remain loopback-bound. With `--xray-published-ws` explicitly enabled, one
 VLESS/WS listener with authenticated clients is allowed; its app API can return
 a TLS client link. The Debian guided installer can set up this one edge when it verifies an already trusted certificate; a self-signed demo does not publish the protocol. The installed-package acceptance test must also prove authentication and traffic from a separate container. This is not a declaration that certificate issuance/renewal, other protocol deployment, or the Windows path is finished.
+
+Managed HTTPS has a separate local lifecycle test with Caddy and Pebble.
+That test validates HTTP-01, observes delivery of a new leaf certificate
+during renewal, and verifies the trust root and hostname on client requests.
+It does not exercise public DNS, firewall reachability, a production CA, or
+Windows-to-Debian installation.
