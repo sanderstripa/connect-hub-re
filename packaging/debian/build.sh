@@ -20,6 +20,8 @@ install -m 0755 "$script_dir/render-https-v1.sh" "$root/usr/lib/connect-hub-re/r
 install -m 0755 "$script_dir/render-https-v2.sh" "$root/usr/lib/connect-hub-re/render-https-v2.sh"
 install -m 0755 "$script_dir/setup-vless-engine.sh" "$root/usr/lib/connect-hub-re/setup-vless-engine.sh"
 install -m 0755 "$script_dir/setup-hy2-engine.sh" "$root/usr/lib/connect-hub-re/setup-hy2-engine.sh"
+install -m 0755 "$script_dir/setup-hy2-worker.sh" "$root/usr/lib/connect-hub-re/setup-hy2-worker.sh"
+install -m 0644 "$script_dir/connect-hub-re-hy2.service" "$root/usr/lib/connect-hub-re/connect-hub-re-hy2.service"
 install -m 0755 "$script_dir/update.sh" "$root/usr/lib/connect-hub-re/update.sh"
 while IFS= read -r -d '' asset; do
     relative=${asset#"$web"/}

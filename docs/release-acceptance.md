@@ -125,4 +125,10 @@ worker endpoint to be partitioned from published Xray records, while
 mismatched and unrelated enabled protocols still fail closed. It must
 prove concurrent real traffic from distinct native clients, separate
 counters and unaffected Xray traffic after stopping Hysteria2. This
-does not establish automated worker deployment or package upgrade.
+does not establish public deployment. The packaged worker setup fixture
+must additionally prove cancellation and certificate/key refusal preserve
+the existing panel, installation creates the exact separate unit and
+account, and a fresh panel start activates the worker through its
+dependency without manually prestarting it. The original Caddy/Xray
+policies and trust must remain unchanged. Dedicated-worker package
+upgrade and rollback remain separate required acceptance gates.

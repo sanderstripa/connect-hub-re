@@ -109,12 +109,38 @@ worker remains responsible for complete candidate validation and traffic.
 The disposable coexistence fixture runs trusted VLESS/gRPC and Hysteria2
 in distinct service cgroups and requires simultaneous native client
 traffic, separate byte counters, and independent shutdown. Existing
-published Xray network policy is not widened. Packaged worker
-account/unit provisioning and package upgrade integration remain
-unimplemented; this is a manually provisioned development stage.
+published Xray network policy is not widened.
+
+## Packaged worker setup (candidate)
+
+For a fresh, fixed-certificate, system-trusted HTTPS installation with
+the exact current managed Xray and Caddy templates, the package includes
+`/usr/lib/connect-hub-re/setup-hy2-worker.sh`. This is a separate root
+terminal workflow, not an administrative HTTP endpoint. The operator
+must stop the network engines, supply the existing explicit policy,
+dedicated full chain and private key, and the pinned Shoes archive,
+then confirm ENABLE. Existing worker identities, files and overrides
+are refused. No certificate, DNS, CA trust or firewall is changed.
+The private worker key is separate from the HTTPS identity. The
+installed worker has a dedicated UID/group, no capabilities, fixed
+private IPC and default-deny network policy with the validated /32
+allowlist. The panel retains its exact Xray network drop-in. A separate
+Wants/After dependency starts the worker before the panel, including
+after boot; the panel still verifies peer credentials and the endpoint.
+No engine starts automatically. Failed initial checks retain the
+original panel configuration; the setup rolls back the service change
+if the newly configured panel fails to start.
+
+The installed coexistence fixture now calls this exact packaged command,
+tests cancellation, untrusted certificate and mismatched key, then
+starts the panel without prestarting the worker and tests independent
+real traffic. Package upgrades with a dedicated worker are still
+refused pending an exact upgrade/rollback acceptance fixture. Do not
+attempt to bypass that refusal. ACME-worker combination and public host
+acceptance remain outside this bounded candidate.
 
 ## Unimplemented
 
-Automatic public exposure, packaged simultaneous trusted HTTPS/Xray provisioning, and certificate lifecycle, multiple accounts per port, server obfuscation and Brutal congestion parity, full routing and certificate automation, durable traffic counters, quotas, scheduled expiry and full external client matrix. The pinned server implements CUBIC; settings not supported by this adapter are rejected. The controller counts proxied flows rather than devices; byte counts are per running process.
+Automatic public exposure, dedicated-worker package upgrades, ACME coexistence, and certificate lifecycle, multiple accounts per port, server obfuscation and Brutal congestion parity, full routing and certificate automation, durable traffic counters, quotas, scheduled expiry and full external client matrix. The pinned server implements CUBIC; settings not supported by this adapter are rejected. The controller counts proxied flows rather than devices; byte counts are per running process.
 
 CI pins the server and independent native reference-client checksums, generates a disposable TLS CA, exercises TCP/UDP echo, denies unspecified targets, rejects wrong token/CA/SNI and cross-listener credentials, checks per-listener counters and process lifecycle within a loopback-only network namespace. A successful test is evidence for this limited contract, not production readiness.

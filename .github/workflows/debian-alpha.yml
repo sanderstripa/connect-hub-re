@@ -160,7 +160,7 @@ jobs:
           fixture=$(mktemp -d)
           net=re-package-vless-test
           box=re-package-vless-host
-          trap 'docker exec "$box" journalctl -u connect-hub-re -u re-ci-hy2-worker.service --no-pager || true; docker rm -f "$box" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
+          trap 'docker exec "$box" journalctl -u connect-hub-re -u connect-hub-re-hy2.service --no-pager || true; docker rm -f "$box" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
           curl -fsSL https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o "$fixture/xray.zip"
           echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $fixture/xray.zip" | sha256sum --check
           unzip -q "$fixture/xray.zip" xray -d "$fixture"
