@@ -257,7 +257,7 @@ fn Connections() -> impl IntoView {
         {move||list.get().into_iter().map(|c|{let id=c.id.clone();let highlight=id.clone();let edit=c.clone();view!{<div class="connection-row" class:selected=move||selected.get().as_deref()==Some(highlight.as_str())><button class="connection-select" on:click=move|_|{clients.set(vec![]);selected.set(Some(id.clone()));refresh_clients(selected,clients,error);}><strong>{c.config.name}</strong><span>{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</span></button><button aria-label="Изменить подключение" on:click=move|_|editor.set(Some(ConnectionEdit::Existing(edit.clone())))>"Изменить"</button></div>}}).collect_view()}
       </div><div class="card detail">
       {move||{let id=selected.get();let row=list.get().into_iter().find(|c|Some(&c.id)==id.as_ref());row.map(|c|{let add=c.id.clone();let remove=c.id.clone();view!{<div class="section-heading"><div><h2>{c.config.name}</h2><p class="muted">{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</p></div><button class="danger" on:click=move|_|{if confirm("Удалить подключение и все его записи клиентов?"){let path=format!("/connections/{remove}");spawn_local(async move{match api::delete(&path).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div><p class="muted">"Запрошенное состояние: "{if c.config.enabled{"включено"}else{"выключено"}}" · Фактический статус ядра — на главной"</p><div class="section-heading"><h2>"Клиенты"</h2>{if c.config.protocol==Protocol::DokodemoDoor{None}else{Some(view!{<button class="primary" on:click=move|_|client_editor.set(Some(ClientEdit::New(add.clone())))>"Создать клиента"</button>})}}</div>}})}}
-      {move||clients.get().into_iter().map(|c|{let edit=c.clone();let profile=c.clone();let export=c.clone();let export_proto=list.get_untracked().iter().find(|r|r.id==c.connection_id).map(|r|r.config.protocol).filter(|p|*p!=Protocol::DokodemoDoor);let has_profile=list.get_untracked().iter().any(|r|r.id==c.connection_id&&matches!(r.config.protocol,Protocol::Sudoku|Protocol::Mtproto|Protocol::Tuic|Protocol::Amneziawg|Protocol::Hysteria2|Protocol::Wireguard));let path=format!("/connections/{}/clients/{}",c.connection_id,c.id);view!{<div class="client-row"><div><strong>{c.config.name}</strong><p class="muted">{if c.config.enabled{"Включён"}else{"Выключен"}}</p></div><button on:click=move|_|client_editor.set(Some(ClientEdit::Existing(edit.clone())))>"Изменить"</button>{if has_profile{Some(view!{<button on:click=move|_|profile_editor.set(Some(profile.clone()))>"Профиль"</button>})}else{None}}{export_proto.map(|proto|view!{<button on:click=move|_|export_editor.set(Some((export.clone(),proto)))>"Экспорт"</button>})}<button class="danger" on:click=move|_|{if confirm("Удалить запись клиента?"){let p=path.clone();spawn_local(async move{match api::delete(&p).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div>}}).collect_view()}
+      {move||clients.get().into_iter().map(|c|{let edit=c.clone();let profile=c.clone();let export=c.clone();let proto=list.get_untracked().iter().find(|r|r.id==c.connection_id).map(|r|r.config.protocol);let parameters_only=proto==Some(Protocol::Wireguard)&&!c.config.credentials["private_key"].is_string();let export_proto=proto.filter(|p|*p!=Protocol::DokodemoDoor&&!parameters_only);let has_profile=list.get_untracked().iter().any(|r|r.id==c.connection_id&&matches!(r.config.protocol,Protocol::Sudoku|Protocol::Mtproto|Protocol::Tuic|Protocol::Amneziawg|Protocol::Hysteria2|Protocol::Wireguard));let path=format!("/connections/{}/clients/{}",c.connection_id,c.id);view!{<div class="client-row"><div><strong>{c.config.name}</strong><p class="muted">{if c.config.enabled{"Включён"}else{"Выключен"}}</p></div><button on:click=move|_|client_editor.set(Some(ClientEdit::Existing(edit.clone())))>"Изменить"</button>{if has_profile{Some(view!{<button on:click=move|_|profile_editor.set(Some(profile.clone()))>{if parameters_only{"Параметры"}else{"Профиль"}}</button>})}else{None}}{export_proto.map(|proto|view!{<button on:click=move|_|export_editor.set(Some((export.clone(),proto)))>"Экспорт"</button>})}<button class="danger" on:click=move|_|{if confirm("Удалить запись клиента?"){let p=path.clone();spawn_local(async move{match api::delete(&p).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div>}}).collect_view()}
       </div></div>
       {move||editor.get().map(|value|view!{<ConnectionEditor value editor reload/>})}
       {move||client_editor.get().map(|value|{
@@ -488,11 +488,12 @@ fn ClientEditor(
       })}else{None}}
       {if is_wg{Some(view!{
         <p class="muted">"Назначьте уникальный IPv4-адрес клиента в подсети подключения; адрес сервера и широковещательный адрес исключены."</p>
+        <p class="muted">"Для ключа, созданного на устройстве, укажите в JSON только public_key и address; private_key не передавайте панели. preshared_key необязателен. Полный профиль доступен только при сохранённом private_key."</p>
         <button type="button" disabled=move||busy.get() on:click=move|_|{
             if busy.get_untracked(){return;}
             let Ok(mut config)=serde_json::from_str::<serde_json::Value>(&credentials.get_untracked())else{error.set("Исправьте JSON учетных данных".into());return;};
             if !config.is_object(){error.set("Учетные данные должны быть JSON-объектом".into());return;}
-            if config.get("private_key").is_some()&&!confirm("Заменить ключи WireGuard этого клиента?"){return;}
+            if config.get("public_key").is_some()&&!confirm("Заменить ключи WireGuard этого клиента?"){return;}
             busy.set(true);
             spawn_local(async move{
                 match api::post::<AwgCredentials,_>("/runtime/wg/credentials",&()).await{
@@ -828,7 +829,9 @@ fn WgTraffic()->impl IntoView{
 }
 #[component]
 fn WgProfileEditor(client:Client,editor:RwSignal<Option<Client>>)->impl IntoView{
-    let path=format!("/connections/{}/clients/{}/wg-profile",client.connection_id,client.id);
+    let parameters_only=!client.config.credentials["private_key"].is_string();
+    let endpoint=if parameters_only{"wg-parameters"}else{"wg-profile"};
+    let path=format!("/connections/{}/clients/{}/{}",client.connection_id,client.id,endpoint);
     let host=RwSignal::new(String::new());
     let output=RwSignal::new(None::<AwgProfile>);
     let busy=RwSignal::new(false);
@@ -848,10 +851,10 @@ fn WgProfileEditor(client:Client,editor:RwSignal<Option<Client>>)->impl IntoView
       <label>"Адрес сервера (без порта)"<input required placeholder="example.com" prop:value=move||host.get() on:input=move|e|host.set(event_target_value(&e))/></label>
       <p class="error" role="alert">{move||error.get()}</p>
       {move||output.get().map(|p|view!{
-        <p class="muted">"Приватная конфигурация .conf содержит ключи и параметры протокола. Разрешена только туннельная подсеть."</p>
-        <label>"Конфигурация WireGuard"<textarea readonly rows="12" prop:value=p.config></textarea></label>
+        <p class="muted">{if parameters_only{"Это параметры, а не готовый профиль. Добавьте их на клиентском устройстве, где остаётся его приватный ключ. Разрешена только туннельная подсеть."}else{"Приватная конфигурация .conf содержит ключи и параметры протокола. Разрешена только туннельная подсеть."}}</p>
+        <label>{if parameters_only{"Параметры WireGuard без приватного ключа"}else{"Конфигурация WireGuard"}}<textarea readonly rows="12" prop:value=p.config></textarea></label>
       })}
-      <div class="actions"><button type="button" disabled=move||busy.get() on:click=move|_|editor.set(None)>"Закрыть"</button><button class="primary" disabled=move||busy.get()>"Сформировать профиль"</button></div>
+      <div class="actions"><button type="button" disabled=move||busy.get() on:click=move|_|editor.set(None)>"Закрыть"</button><button class="primary" disabled=move||busy.get()>{if parameters_only{"Получить параметры"}else{"Сформировать профиль"}}</button></div>
     </form></div>}
 }
 

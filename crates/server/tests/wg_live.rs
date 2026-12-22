@@ -64,6 +64,13 @@ async fn authenticated_wg_api_without_engine(){
     assert!(p.config.contains("Endpoint = 198.18.0.1:51820"));assert!(!p.config.contains("RandomTrailers")&&!p.config.contains("H1 ="));
     let path=format!("/api/v1/connections/{}/clients/{}/wg-profile",r.id,peers[2].id);
     assert_eq!(call(&app,"POST",&path,Some(&cookie),Some(ORIGIN),Some(json!({"server_host":"198.18.0.1"}))).await.status(),StatusCode::BAD_REQUEST);
+    let p=format!("/api/v1/connections/{}/clients/{}/wg-parameters",r.id,peers[0].id);
+    let request=json!({"server_host":"198.18.0.1"});
+    assert_eq!(call(&app,"POST",&p,None,Some(ORIGIN),Some(request.clone())).await.status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&app,"POST",&p,Some(&cookie),Some("http://bad.test"),Some(request.clone())).await.status(),StatusCode::FORBIDDEN);
+    let fragment:AwgProfile=post(&app,&p,&cookie,request).await;
+    assert!(!fragment.config.contains("PrivateKey")&&fragment.config.contains("PresharedKey"));
+
     assert_eq!(call(&app,"POST","/api/v1/runtime/wg",Some(&cookie),Some(ORIGIN),Some(json!("start"))).await.status(),StatusCode::CONFLICT);
 }
 async fn peer_ip(ip:&Path,args:&[&str]){
@@ -137,6 +144,30 @@ async fn real_wg_tunnel(){
     let (_temp,app,cookie)=fixture(Some(AwgOptions{binary:binary.clone(),ip_binary:ip.clone()})).await;
     let port=std::net::UdpSocket::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
     let (record,peers)=records(&app,&cookie,port).await;
+    // The independent standard WireGuard tool creates this key on the
+    // fixture peer side. The panel only receives the public key and address.
+    let output=Command::new(&wg).arg("genkey").output().await.unwrap();
+    assert!(output.status.success());
+    let private=zeroize::Zeroizing::new(String::from_utf8(output.stdout).unwrap().trim().to_owned());
+    let mut child=Command::new(&wg).arg("pubkey").stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let mut input=child.stdin.take().unwrap();
+    input.write_all(private.as_bytes()).await.unwrap();input.write_all(b"\n").await.unwrap();drop(input);
+    let output=timeout(Duration::from_secs(8),child.wait_with_output()).await.unwrap().unwrap();
+    assert!(output.status.success());
+    let public=String::from_utf8(output.stdout).unwrap().trim().to_owned();
+    let enrolled:Client=post(&app,&format!("/api/v1/connections/{}/clients",record.id),&cookie,
+        json!({"name":"Public key only","enabled":true,"credentials":{"public_key":public,"address":"10.78.0.5","keepalive":"25"}})).await;
+    assert!(enrolled.config.credentials.get("private_key").is_none());
+    assert!(enrolled.config.credentials.get("preshared_key").is_none());
+    let enrollment_path=format!("/api/v1/connections/{}/clients/{}",record.id,enrolled.id);
+    let saved:Client=parse(call(&app,"GET",&enrollment_path,Some(&cookie),None,None).await).await;
+    assert!(saved.config.credentials.get("private_key").is_none());
+    let req=json!({"server_host":"198.18.0.1"});
+    assert_eq!(call(&app,"POST",&format!("{enrollment_path}/wg-profile"),Some(&cookie),Some(ORIGIN),Some(req.clone())).await.status(),StatusCode::BAD_REQUEST);
+    let fragment:AwgProfile=post(&app,&format!("{enrollment_path}/wg-parameters"),&cookie,req).await;
+    assert!(!fragment.config.contains("PrivateKey")&&!fragment.config.contains("PresharedKey")&&!fragment.config.contains(private.as_str()));
+    let device=AwgProfile{config:fragment.config.replacen("[Interface]\n",&format!("[Interface]\nPrivateKey = {}\n",private.as_str()),1)};
     let status:RuntimeStatus=post(&app,"/api/v1/runtime/wg",&cookie,json!("validate")).await;
     assert_eq!(status.phase,RuntimePhase::Stopped);
     let status:RuntimeStatus=post(&app,"/api/v1/runtime/wg",&cookie,json!("start")).await;
@@ -151,12 +182,17 @@ async fn real_wg_tunnel(){
         probe(&ip,echo_port,true).await;
         peer_ip(&ip,&["link","delete","ch-wgc"]).await;
     }
+    kernel_peer(&ip,&wg,&device,false).await;
+    probe(&ip,echo_port,true).await;
+    peer_ip(&ip,&["link","delete","ch-wgc"]).await;
+    println!("Standard WireGuard: independent device public-key enrollment without stored private key or PSK carried real TCP and UDP");
     let p=profile(&app,&cookie,&record,&peers[0]).await;
     kernel_peer(&ip,&wg,&p,true).await;
     probe(&ip,echo_port,false).await;peer_ip(&ip,&["link","delete","ch-wgc"]).await;
     // Disabled configured identity is omitted from the server's actual readback.
     let stats:Vec<AwgPeerStats>=parse(call(&app,"GET","/api/v1/runtime/wg/peers",Some(&cookie),None,None).await).await;
-    assert_eq!(stats.len(),2);assert!(stats.iter().all(|p|p.upload_bytes>0&&p.download_bytes>0));
+    assert_eq!(stats.len(),3);assert!(stats.iter().all(|p|p.upload_bytes>0&&p.download_bytes>0));
+    assert!(stats.iter().any(|p|p.client_id==enrolled.id));
     assert!(!stats.iter().any(|p|p.client_id==peers[2].id));
     let path=format!("/api/v1/connections/{}/clients/{}",record.id,peers[0].id);
     assert_eq!(call(&app,"DELETE",&path,Some(&cookie),Some(ORIGIN),None).await.status(),StatusCode::CONFLICT);

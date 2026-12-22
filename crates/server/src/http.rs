@@ -270,6 +270,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/runtime/wg/credentials",post(wg_credentials))
         .route("/runtime/wg/settings",post(wg_settings))
         .route("/connections/{id}/clients/{client}/wg-profile",post(wg_profile))
+        .route("/connections/{id}/clients/{client}/wg-parameters",post(wg_parameters))
         .route("/runtime/forward",get(forward_status).post(forward_action))
         .route("/runtime/forward/stats",get(forward_stats))
         .route("/runtime/hy2",get(hy2_status).post(hy2_action))
@@ -970,6 +971,14 @@ async fn wg_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,cli
     let record=data::get_connection(&s.db,&id).await?;
     let client=data::get_client(&s.db,&id,&client).await?;
     Ok(Json(awg::wireguard_profile(&record,&client,&request,crate::now()).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?))
+}
+
+async fn wg_parameters(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,client)):Path<(String,String)>,Json(request):Json<AwgProfileRequest>)->Result<Json<AwgProfile>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    let _runtime=s.runtime.lock().await;
+    let record=data::get_connection(&s.db,&id).await?;
+    let client=data::get_client(&s.db,&id,&client).await?;
+    Ok(Json(awg::wireguard_parameters(&record,&client,&request,crate::now()).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?))
 }
 
 async fn wg_settings(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<serde_json::Value>,ApiError>{

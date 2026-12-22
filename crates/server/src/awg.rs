@@ -157,14 +157,19 @@ impl Settings {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Peer {
-    private_key:String,public_key:String,preshared_key:String,address:Ipv4Addr,
+    #[serde(default)]private_key:Option<String>,public_key:String,
+    #[serde(default)]preshared_key:Option<String>,address:Ipv4Addr,
     #[serde(default)]keepalive:Option<String>,
 }
 impl Peer{
-    fn parse(c:&Client,s:&Settings)->Result<Self>{
+    fn parse(c:&Client,s:&Settings,plain:bool)->Result<Self>{
         let p:Self=serde_json::from_value(c.config.credentials.clone()).map_err(|_|"invalid or unsupported AWG peer credentials")?;
-        if public(&*key(&p.private_key)?)!=*key(&p.public_key)?{return Err("AWG public/private key mismatch".into());}
-        key(&p.preshared_key)?;
+        let pubkey=key(&p.public_key)?;
+        if let Some(private)=&p.private_key{
+            if public(&*key(private)?)!=*pubkey{return Err("AWG public/private key mismatch".into());}
+        }else if !plain{return Err("AmneziaWG requires a stored private key".into());}
+        if let Some(psk)=&p.preshared_key{key(psk)?;}
+        else if !plain{return Err("AmneziaWG requires a preshared key".into());}
         let (_,_,n,last)=subnet(&s.subnet)?;let ip=u32::from(p.address);
         if ip<=n+1||ip>=last{return Err("AWG peer address is outside the usable subnet".into());}
         if let Some(v)=&p.keepalive{range(v,65535)?;}
@@ -195,18 +200,35 @@ pub fn wireguard_profile(record:&Connection,c:&Client,request:&AwgProfileRequest
 fn wireguard_peer_policy(p:&Peer)->Result<()>{
     if p.keepalive.as_ref().is_some_and(|s|s.contains('-')){return Err("standard WireGuard requires scalar keepalive".into());}Ok(())
 }
+/// Configuration fragment for an independently enrolled standard WireGuard
+/// peer. It deliberately omits the private key and is not an importable .conf.
+pub fn wireguard_parameters(record:&Connection,c:&Client,request:&AwgProfileRequest,now:i64)->Result<AwgProfile>{
+    if record.config.protocol!=Protocol::Wireguard{return Err("not a WireGuard connection".into());}
+    render_profile(record,c,request,now,false)
+}
 fn tunnel_profile(record:&Connection,c:&Client,request:&AwgProfileRequest,now:i64)->Result<AwgProfile>{
+    render_profile(record,c,request,now,true)
+}
+fn render_profile(record:&Connection,c:&Client,request:&AwgProfileRequest,now:i64,include_private:bool)->Result<AwgProfile>{
     if !record.config.enabled||c.connection_id!=record.id||!eligible(c,now){return Err("inactive AWG connection or client".into());}
-    policy(c)?;let s=Settings::parse(record)?;let p=Peer::parse(c,&s)?;
-    if record.config.protocol==Protocol::Wireguard{wireguard_peer_policy(&p)?;}
+    policy(c)?;let s=Settings::parse(record)?;let plain=record.config.protocol==Protocol::Wireguard;
+    let p=Peer::parse(c,&s,plain)?;
+    if plain{wireguard_peer_policy(&p)?;}
     let address=endpoint(&request.server_host,record.config.port)?;
     let server_key=STANDARD.encode(public(&*key(&s.server_private_key)?));
     if server_key==p.public_key{return Err("AWG server and peer identities must differ".into());}
     // Split tunnel only: do not advertise Internet routing before it exists.
-    let mut config=format!("[Interface]\nPrivateKey = {}\nAddress = {}/32\nMTU = {}\n",p.private_key,p.address,s.mtu);
+    let mut config=String::from("[Interface]\n");
+    if include_private {
+        let private=p.private_key.as_ref().ok_or("client private key is not stored; use WireGuard parameters on the device")?;
+        let _=writeln!(config,"PrivateKey = {private}");
+    }
+    let _=write!(config,"Address = {}/32\nMTU = {}\n",p.address,s.mtu);
     if !s.dns.is_empty(){let _=writeln!(config,"DNS = {}",s.dns.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "));}
     if record.config.protocol==Protocol::Amneziawg{for (_,name,value) in s.obfuscation.fields()?{let _=writeln!(config,"{name} = {value}");}}
-    let _=write!(config,"\n[Peer]\nPublicKey = {server_key}\nPresharedKey = {}\nEndpoint = {address}\nAllowedIPs = {}\n",p.preshared_key,s.subnet);
+    let _=write!(config,"\n[Peer]\nPublicKey = {server_key}\n");
+    if let Some(psk)=&p.preshared_key{let _=writeln!(config,"PresharedKey = {psk}");}
+    let _=write!(config,"Endpoint = {address}\nAllowedIPs = {}\n",s.subnet);
     if let Some(v)=p.keepalive{let _=writeln!(config,"PersistentKeepalive = {v}");}
     Ok(AwgProfile{config})
 }
@@ -226,7 +248,7 @@ impl Candidate{
         let mut peers=BTreeMap::new();let mut addresses=HashSet::new();
         for c in clients.iter().filter(|c|eligible(c,now)){
             if c.connection_id!=r.id{return Err("invalid AWG peer ownership".into());}
-            policy(c)?;let p=Peer::parse(c,&settings)?;
+            policy(c)?;let p=Peer::parse(c,&settings,plain)?;
             if plain{wireguard_peer_policy(&p)?;}
             if server==p.public_key||!addresses.insert(p.address)||peers.insert(hex::encode(*key(&p.public_key)?),(c.id.clone(),c.config.name.clone(),p)).is_some(){return Err("duplicate AWG key or address".into());}
         }
@@ -240,7 +262,9 @@ impl Candidate{
             let _=writeln!(out,"{name}={value}");
         }}
         for (pubkey,(_,_,p)) in &self.peers{
-            let _=write!(out,"public_key={pubkey}\npreshared_key={}\nreplace_allowed_ips=true\nallowed_ip={}/32\n",hex::encode(*key(&p.preshared_key)?),p.address);
+            let _=writeln!(out,"public_key={pubkey}");
+            if let Some(psk)=&p.preshared_key{let _=writeln!(out,"preshared_key={}",hex::encode(*key(psk)?));}
+            let _=write!(out,"replace_allowed_ips=true\nallowed_ip={}/32\n",p.address);
             // The server does not send persistent keepalives; the profile preserves the client's choice.
         }
         out.push('\n');Ok(out)
@@ -494,6 +518,35 @@ mod tests{
         c.config.credentials["keepalive"]=json!("15-25");
         assert!(Candidate::new(&r,&[c.clone()],0).is_err());
         r.config.settings["obfuscation"]=json!({});
+        assert!(Candidate::new(&r,&[c],0).is_err());
+    }
+    #[test]fn wireguard_public_only_enrollment_preserves_device_secret_boundary(){
+        let (mut r,mut c)=fixture();
+        let private=c.config.credentials["private_key"].as_str().unwrap().to_string();
+        c.config.credentials.as_object_mut().unwrap().remove("private_key");
+        c.config.credentials.as_object_mut().unwrap().remove("preshared_key");
+        assert!(Candidate::new(&r,&[c.clone()],0).is_err(),"AWG requirements changed");
+        r.config.protocol=Protocol::Wireguard;
+        r.config.settings.as_object_mut().unwrap().remove("obfuscation");
+        c.config.credentials["keepalive"]=json!("25");
+        let req=AwgProfileRequest{server_host:"example.test".into()};
+        assert!(wireguard_profile(&r,&c,&req,0).is_err());
+        let params=wireguard_parameters(&r,&c,&req,0).unwrap();
+        assert!(!params.config.contains("PrivateKey")&&!params.config.contains("PresharedKey")&&!params.config.contains(&private));
+        assert!(params.config.contains("Address = 10.77.0.2/32")&&params.config.contains("AllowedIPs = 10.77.0.0/24"));
+        assert!(!params.config.contains(r.config.settings["server_private_key"].as_str().unwrap()));
+        let raw=Candidate::new(&r,&[c.clone()],0).unwrap().render().unwrap();
+        assert!(!raw.contains("preshared_key="));
+        let psk=generate_credentials().unwrap().preshared_key;
+        c.config.credentials["preshared_key"]=json!(psk);
+        let params=wireguard_parameters(&r,&c,&req,0).unwrap();
+        assert!(params.config.contains("PresharedKey = ")&&!params.config.contains("PrivateKey"));
+        assert!(Candidate::new(&r,&[c.clone()],0).unwrap().render().unwrap().contains("preshared_key="));
+        c.config.credentials.as_object_mut().unwrap().remove("preshared_key");
+        c.config.credentials["private_key"]=json!(private);
+        let full=wireguard_profile(&r,&c,&req,0).unwrap();
+        assert!(full.config.contains("PrivateKey = ")&&!full.config.contains("PresharedKey"));
+        c.config.credentials["public_key"]=json!("invalid");
         assert!(Candidate::new(&r,&[c],0).is_err());
     }
     #[test]fn validates_obfuscation_bounds_and_key_material(){

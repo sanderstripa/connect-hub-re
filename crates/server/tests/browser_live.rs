@@ -445,6 +445,22 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         let value=browser.request("GET",&format!("/element/{config}/property/value"),None).await.unwrap();
         assert!(value.as_str().is_some_and(|s|s.contains("Endpoint = 198.18.0.1:443")&&s.contains("AllowedIPs = 10.78.0.0/24")&&!s.contains("RandomTrailers")&&!s.contains("H1 =")));
         browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
+        // A device-generated public key only is enrolled without transmitting its private key.
+        let local=connect_hub_server::awg::generate_credentials().unwrap();
+        browser.click("xpath","//button[normalize-space(.)='Создать клиента']").await;
+        browser.type_text(".modal input[required]","WG public-only device").await;
+        let credentials=browser.element("css selector",".modal textarea").await;
+        browser.request("POST",&format!("/element/{credentials}/clear"),Some(json!({}))).await.unwrap();
+        browser.type_text(".modal textarea",&json!({"public_key":local.public_key,"address":"10.78.0.3"}).to_string()).await;
+        browser.click("css selector",".modal button.primary").await;
+        browser.element("xpath","//strong[normalize-space(.)='WG public-only device']").await;
+        browser.click("xpath","//div[contains(@class,'client-row')][.//strong[normalize-space(.)='WG public-only device']]//button[normalize-space(.)='Параметры']").await;
+        browser.type_text(".modal input[required]","198.18.0.1").await;
+        browser.click("xpath","//button[normalize-space(.)='Получить параметры']").await;
+        let config=browser.element("css selector",".modal textarea[readonly]").await;
+        let value=browser.request("GET",&format!("/element/{config}/property/value"),None).await.unwrap();
+        assert!(value.as_str().is_some_and(|s|s.contains("Address = 10.78.0.3/32")&&s.contains("AllowedIPs = 10.78.0.0/24")&&!s.contains("PrivateKey")&&!s.contains("PresharedKey")&&!s.contains(&local.private_key)));
+        browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
         // Native fixed forwarding template and stored configuration.
         browser.click("xpath","//button[normalize-space(.)='Создать подключение']").await;
         browser.type_text(".modal input[required]","Browser DokodemoDoor").await;
