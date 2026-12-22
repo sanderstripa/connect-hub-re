@@ -1,6 +1,16 @@
-//! Read-only Debian APT simulations. No downloads, installs, locks, arbitrary
-//! arguments, shell expansion or privilege elevation.
+//! Read-only Debian APT plan for the web API. Separate typed root-terminal
+//! operations require explicit confirmation; there is no privileged HTTP path.
 use connect_hub_domain::AptUpgradePlan;
+
+/// Deliberately local, typed operator commands. No HTTP handler invokes these.
+#[derive(Clone, Copy, Debug, clap::ValueEnum, PartialEq, Eq)]
+pub enum MaintenanceAction {
+    Refresh,
+    SecurityDirect,
+    UpgradeDirect,
+    UpgradeWithDependencies,
+}
+
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -152,6 +162,137 @@ mod linux {
         merge(all,security,direct,expanded)
     }
 
+    fn selected(plan: &AptUpgradePlan, action: super::MaintenanceAction) -> (Candidates, BTreeMap<Key,String>) {
+        use super::MaintenanceAction::*;
+        let mut upgrades=BTreeMap::new();
+        for row in &plan.upgrades {
+            let choose=match action {
+                SecurityDirect=>row.security && row.plan=="direct",
+                UpgradeDirect=>row.plan=="direct",
+                UpgradeWithDependencies=>matches!(row.plan.as_str(),"direct"|"expanded"),
+                Refresh=>false,
+            };
+            if choose { upgrades.insert((row.package.clone(),row.architecture.clone()),(row.installed.clone(),row.candidate.clone())); }
+        }
+        let additions=if action==UpgradeWithDependencies {
+            plan.new_dependencies.iter().map(|r|((r.package.clone(),r.architecture.clone()),r.version.clone())).collect()
+        } else { BTreeMap::new() };
+        (upgrades,additions)
+    }
+
+    fn operation_args(action:super::MaintenanceAction, upgrades:&Candidates)->Vec<String>{
+        use super::MaintenanceAction::*;
+        // Fixed options. Never pass arbitrary package names, source files,
+        // APT configuration, shell arguments or environment from the panel.
+        if action==Refresh { return vec!["--error-on=any".into(),"update".into()]; }
+        let mut args=["--no-remove","-o","APT::Get::Assume-Yes=false",
+            "-o","APT::Get::Assume-No=false","-o","APT::Get::AutomaticRemove=false",
+            "-o","APT::Get::allow-Downgrades=false","-o","APT::Get::allow-Remove-Essential=false",
+            "-o","APT::Get::allow-Change-Held-Packages=false","-o","APT::Get::AllowUnauthenticated=false",
+            "-o","APT::Get::force-yes=false","-o","APT::Get::Fix-Broken=false","-o","APT::Get::ReInstall=false"]
+            .map(str::to_owned).to_vec();
+        match action {
+            SecurityDirect=>{
+                // APT's explicit install path can otherwise turn an
+                // already-installed automatic package into a manual one.
+                // Mark-Auto preserves existing flags in Debian 13's
+                // state-change logic; new packages are refused by this plan.
+                args.extend(["--only-upgrade".into(),"--no-install-recommends".into(),
+                    "-o".into(),"APT::Get::Mark-Auto=true".into(),"install".into()]);
+                args.extend(upgrades.iter().map(|((name,arch),(_,version))|format!("{name}:{arch}={version}")));
+            }
+            UpgradeDirect=>args.extend(["-o".into(),"APT::Get::Upgrade-Allow-New=false".into(),"upgrade".into()]),
+            UpgradeWithDependencies=>args.extend(["--with-new-pkgs".into(),"upgrade".into()]),
+            Refresh=>unreachable!(),
+        }
+        args
+    }
+
+    async fn exact_simulation(args:&[String], expected:&Candidates, additions:&BTreeMap<Key,String>)->bool {
+        let mut simulation_args=vec!["-s","--no-download"];
+        simulation_args.extend(args.iter().map(String::as_str));
+        let Some(output)=command("/usr/bin/apt-get",&simulation_args,false).await else {return false;};
+        let Some(actual)=simulation(&output,!additions.is_empty()) else {return false;};
+        actual.upgrades==*expected && actual.additions==*additions
+    }
+
+    fn confirm(word:&str)->anyhow::Result<()>{
+        use std::io::{BufRead,Read,Write};
+        print!("Type {word} to authorize this local OS operation, or anything else to cancel: ");
+        std::io::stdout().flush()?;
+        let mut input=String::new();
+        std::io::BufReader::new(std::io::stdin().take(64)).read_line(&mut input)?;
+        anyhow::ensure!(input.ends_with('\n') && input.trim_end_matches(['\r','\n'])==word,"operation cancelled; no APT change started");
+        Ok(())
+    }
+
+    async fn execute(args:&[String])->anyhow::Result<()> {
+        // Preserve the terminal's native APT/dpkg prompts. No assume-yes
+        // or noninteractive setting, no shell and no inherited APT_CONFIG.
+        let status=Command::new("/usr/bin/apt-get").args(args)
+            .env_clear().env("PATH","/usr/sbin:/usr/bin:/sbin:/bin").env("LC_ALL","C").env("HOME","/root")
+            .stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit())
+            .status().await?;
+        anyhow::ensure!(status.success(),"APT did not complete successfully; inspect its output and do not assume any rollback");
+        Ok(())
+    }
+
+    pub(super) async fn maintain(action:super::MaintenanceAction)->anyhow::Result<()>{
+        use std::io::IsTerminal;
+        use super::MaintenanceAction::*;
+        anyhow::ensure!(rustix::process::geteuid().is_root(),"OS maintenance requires a local root operator");
+        anyhow::ensure!(std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && std::io::stderr().is_terminal(),
+            "OS maintenance requires a trusted interactive terminal");
+        let release=fs::read_to_string("/etc/os-release")?;
+        anyhow::ensure!(release.lines().any(|l|l=="ID=debian") && release.lines().any(|l|l=="VERSION_ID=13"||l=="VERSION_ID=\"13\""),
+            "this maintenance command supports only Debian 13");
+        if action==Refresh {
+            println!("Refresh configured APT repositories. No packages will be installed by this command.");
+            confirm("REFRESH")?;
+            execute(&operation_args(action,&Candidates::new())).await?;
+            println!("APT index refresh completed; check the new local plan.");
+            return Ok(());
+        }
+        let before=check().await.ok_or_else(||anyhow::anyhow!("local APT plan is unknown; refresh/check its configuration first"))?;
+        let (upgrades,additions)=selected(&before,action);
+        anyhow::ensure!(!upgrades.keys().chain(additions.keys()).any(|(name,_)|matches!(name.as_str(),"connect-hub-re"|"connect-hub"|"3x-ui")),
+            "the selected plan includes a managed or legacy panel package; use its own verified update workflow");
+        let held=before.upgrades.iter().filter(|r|!upgrades.contains_key(&(r.package.clone(),r.architecture.clone()))).count();
+        println!("Proposed installed-package upgrades: {}; new dependencies: {}; other candidates not selected: {}.",upgrades.len(),additions.len(),held);
+        for ((name,arch),(old,new)) in &upgrades { println!("  {name}:{arch} {old} -> {new}"); }
+        for ((name,arch),version) in &additions { println!("  new dependency: {name}:{arch} {version}"); }
+        if action==SecurityDirect {
+            let skipped=before.upgrades.iter().filter(|r|r.security && r.plan!="direct").count();
+            println!("Only direct local APT security candidates are selected. Security candidates needing dependencies or kept back: {skipped}.");
+        }
+        if upgrades.is_empty() && additions.is_empty() {
+            println!("No eligible selected updates. Other candidates may remain; no packages changed.");
+            return Ok(());
+        }
+        let args=operation_args(action,&upgrades);
+        anyhow::ensure!(exact_simulation(&args,&upgrades,&additions).await,"the exact selected operation differs from the local plan; no packages changed");
+        println!("APT may restart services or ask about configuration files. Review its final native prompt; simulations are not a transaction lock.");
+        confirm("APPLY")?;
+        let again=check().await.ok_or_else(||anyhow::anyhow!("local APT plan became unknown; no packages changed"))?;
+        anyhow::ensure!(before.state==again.state && before.upgrades==again.upgrades && before.new_dependencies==again.new_dependencies,
+            "the local package plan changed while waiting; no packages changed");
+        anyhow::ensure!(exact_simulation(&args,&upgrades,&additions).await,"the exact operation changed; no packages changed");
+        execute(&args).await?;
+        // APT's exit status is not enough: verify each selected version was
+        // actually installed, using exact package names from the plan.
+        for ((name,arch),version) in upgrades.iter().map(|(k,(_,v))|(k,v)).chain(additions.iter()) {
+            let package=format!("{name}:{arch}");
+            let output=timeout(Duration::from_secs(5),Command::new("/usr/bin/dpkg-query")
+                .args(["-W","-f=${db:Status-Status} ${Version}",&package])
+                .env_clear().env("PATH","/usr/bin:/bin").env("LC_ALL","C")
+                .stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).output()).await??;
+            anyhow::ensure!(output.status.success() && output.stdout==format!("installed {version}").as_bytes(),
+                "APT returned success but the selected version of {package} is not confirmed installed");
+        }
+        println!("Selected installed versions verified. Other candidates may remain; no reboot requested.");
+        Ok(())
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -168,11 +309,32 @@ mod linux {
             assert_eq!(plan.upgrades[1].plan,"direct");
             assert!(!plan.upgrades[1].security);
             assert_eq!(plan.new_dependencies[0].package,"chre-fixture-dep");
+            use super::super::MaintenanceAction::*;
+            let (security_only,new)=selected(&plan,SecurityDirect);
+            assert!(security_only.is_empty() && new.is_empty(),"security dependency must not be silently installed");
+            let (no_new,new)=selected(&plan,UpgradeDirect);
+            assert_eq!(no_new.len(),1);assert!(new.is_empty());
+            let (expanded,new)=selected(&plan,UpgradeWithDependencies);
+            assert_eq!(expanded.len(),2);assert_eq!(new.len(),1);
+            let mut direct_security=plan.clone();
+            direct_security.upgrades[0].plan="direct".into();
+            let (exact,new)=selected(&direct_security,SecurityDirect);
+            assert_eq!(exact.len(),1);assert!(new.is_empty());
+            let args=operation_args(SecurityDirect,&exact);
+            assert!(args.contains(&"--only-upgrade".into())&&args.contains(&"--no-remove".into()));
+            assert!(args.contains(&"chre-fixture-security:amd64=2.0".into()));
+            assert!(!args.iter().any(|a|a.starts_with("chre-fixture-simple")));
+            assert_eq!(operation_args(Refresh,&Candidates::new()),vec!["--error-on=any","update"]);
             assert!(simulation("0 upgraded, 0 newly installed, 1 to remove and 0 not upgraded.\nRemv foo\n",true).is_none());
             assert!(simulation("1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n",false).is_none());
             assert!(candidates("Listing...\nfoo/stable 2.0 amd64 [weird]\n").is_none());
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+pub async fn maintain(action:MaintenanceAction)->anyhow::Result<()> {
+    linux::maintain(action).await
 }
 
 pub(crate) async fn plan() -> AptUpgradePlan {

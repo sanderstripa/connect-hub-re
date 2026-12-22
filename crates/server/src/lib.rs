@@ -35,6 +35,8 @@ mod saved_subscriptions;
 mod subscription_access;
 
 mod apt_plan;
+#[cfg(target_os = "linux")]
+pub use apt_plan::{MaintenanceAction, maintain};
 
 mod https_status;
 

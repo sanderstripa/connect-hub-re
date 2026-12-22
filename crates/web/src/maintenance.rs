@@ -98,6 +98,14 @@ pub(crate) fn OsUpgradePlan() -> impl IntoView {
                 </button>
             </div>
             <p class="muted">"Только локальные индексы APT. Пакеты не скачиваются и не устанавливаются. План может измениться после обновления индексов."</p>
+            <details>
+                <summary>"Действия администратора Debian 13"</summary>
+                <p class="muted">"Эти операции выполняются только в локальном доверенном терминале root с отдельным подтверждением. Веб-панель не получает права установки пакетов. После завершения обновите план."</p>
+                <p><small>"Обновить индексы"</small><br/><code>"/usr/lib/connect-hub-re/connect-hub os-maintenance refresh"</code></p>
+                <p><small>"Прямые обновления безопасности (без новых зависимостей)"</small><br/><code>"/usr/lib/connect-hub-re/connect-hub os-maintenance security-direct"</code></p>
+                <p><small>"Обновить без новых пакетов"</small><br/><code>"/usr/lib/connect-hub-re/connect-hub os-maintenance upgrade-direct"</code></p>
+                <p><small>"Обновить с новыми зависимостями, без удаления пакетов"</small><br/><code>"/usr/lib/connect-hub-re/connect-hub os-maintenance upgrade-with-dependencies"</code></p>
+            </details>
             <p class="error" role="alert">{move || error.get()}</p>
             {move || plan.get().map(|data| {
                 if data.state!="local_cache" {

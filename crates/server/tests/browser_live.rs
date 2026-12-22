@@ -217,6 +217,11 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("css selector", "[data-component=connect-hub-re]").await;
         browser.click("xpath", "//button[normalize-space(.)='Проверить план APT']").await;
         browser.element("css selector", "[data-os-plan]").await;
+        browser.click("xpath","//summary[normalize-space(.)='Действия администратора Debian 13']").await;
+        for action in ["refresh","security-direct","upgrade-direct","upgrade-with-dependencies"] {
+            browser.element("xpath",&format!("//code[normalize-space(.)='/usr/lib/connect-hub-re/connect-hub os-maintenance {action}']")).await;
+        }
+        browser.click("xpath","//summary[normalize-space(.)='Действия администратора Debian 13']").await;
         browser.click("xpath", "//button[normalize-space(.)='Проверить сертификат']").await;
         browser.element("css selector", "[data-https-status=not_configured]").await;
 

@@ -39,6 +39,12 @@ enum Command {
         #[arg(long)]
         username: String,
     },
+    /// Locally authorize a fixed Debian 13 APT maintenance operation as root.
+    #[cfg(target_os = "linux")]
+    OsMaintenance {
+        #[arg(value_enum)]
+        action: connect_hub_server::MaintenanceAction,
+    },
     /// Run the local development/control-plane server.
     Serve {
         #[arg(long, env = "CONNECT_HUB_BIND", default_value = "127.0.0.1:8080")]
@@ -173,6 +179,8 @@ async fn main() -> anyhow::Result<()> {
         _=>anyhow::bail!("PostgreSQL requires socket, database and user"),
     };
     match cli.command {
+        #[cfg(target_os = "linux")]
+        Command::OsMaintenance { action } => connect_hub_server::maintain(action).await?,
         Command::CreateAdmin { username, password_stdin } => {
             let pw = if password_stdin {
                 use std::io::{BufRead, Read};
