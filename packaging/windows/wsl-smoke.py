@@ -224,7 +224,7 @@ def verify_https(distro, username, password):
     installed = wsl(distro, "/usr/bin/dpkg-query", "-W", "-f=${Version}", "connect-hub-re").decode().strip()
     if rows["connect-hub-re"]["installed"] != installed:
         raise RuntimeError("The installed package version was not observed by the maintenance API.")
-    if not installed.endswith("+local.gitdce8dbe4d0d6"):
+    if not installed.endswith("+local.git77cd63ae7d29"):
         raise RuntimeError("The native launcher installed an unexpected package source.")
     print("Windows-installed Debian: repeated host history and exact installed package version verified.")
 
