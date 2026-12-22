@@ -182,6 +182,7 @@ async fn real_wg_tunnel(){
         probe(&ip,echo_port,true).await;
         peer_ip(&ip,&["link","delete","ch-wgc"]).await;
     }
+    println!("Standard WireGuard: existing PSK peers carried TCP and UDP; testing device-enrolled peer without PSK");
     kernel_peer(&ip,&wg,&device,false).await;
     probe(&ip,echo_port,true).await;
     peer_ip(&ip,&["link","delete","ch-wgc"]).await;

@@ -263,7 +263,12 @@ impl Candidate{
         }}
         for (pubkey,(_,_,p)) in &self.peers{
             let _=writeln!(out,"public_key={pubkey}");
-            if let Some(psk)=&p.preshared_key{let _=writeln!(out,"preshared_key={}",hex::encode(*key(psk)?));}
+            // The pinned awgtun UAPI parser keeps the preceding peer's
+            // optional fields when it encounters another public_key. Emit
+            // the standard WireGuard “no PSK” sentinel explicitly on every
+            // peer without a PSK; omission could inherit another peer's key.
+            let psk=p.preshared_key.as_deref().map(key).transpose()?;
+            let _=writeln!(out,"preshared_key={}",psk.as_ref().map(|k|hex::encode(**k)).unwrap_or_else(||"0".repeat(64)));
             let _=write!(out,"replace_allowed_ips=true\nallowed_ip={}/32\n",p.address);
             // The server does not send persistent keepalives; the profile preserves the client's choice.
         }
@@ -536,7 +541,18 @@ mod tests{
         assert!(params.config.contains("Address = 10.77.0.2/32")&&params.config.contains("AllowedIPs = 10.77.0.0/24"));
         assert!(!params.config.contains(r.config.settings["server_private_key"].as_str().unwrap()));
         let raw=Candidate::new(&r,&[c.clone()],0).unwrap().render().unwrap();
-        assert!(!raw.contains("preshared_key="));
+        assert!(raw.contains(&format!("preshared_key={}\n","0".repeat(64))));
+        // Mixed PSK and no-PSK peers must each have an explicit value
+        // regardless of the ordering of their public keys.
+        let mut other=c.clone();
+        let other_keys=generate_credentials().unwrap();
+        other.id="psk-peer".into();
+        other.config.credentials=json!({"public_key":other_keys.public_key,"preshared_key":other_keys.preshared_key,"address":"10.77.0.3"});
+        let mixed=Candidate::new(&r,&[c.clone(),other],0).unwrap().render().unwrap();
+        let sections=mixed.split("public_key=").skip(1).collect::<Vec<_>>();
+        assert_eq!(sections.len(),2);
+        assert!(sections.iter().all(|section|section.lines().filter(|l|l.starts_with("preshared_key=")).count()==1));
+        assert_eq!(mixed.matches(&format!("preshared_key={}\n","0".repeat(64))).count(),1);
         let psk=generate_credentials().unwrap().preshared_key;
         c.config.credentials["preshared_key"]=json!(psk);
         let params=wireguard_parameters(&r,&c,&req,0).unwrap();

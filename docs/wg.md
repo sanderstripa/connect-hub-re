@@ -15,7 +15,11 @@ server public key, endpoint, subnet and optional PSK/keepalive,
 without a client private key. This is a configuration fragment,
 not an importable profile: complete it only on the client device.
 The full profile/subscription export refuses a record whose private key
-is not stored. The independent kernel fixture tests one such
+is not stored. Each engine peer receives its own explicit UAPI PSK value:
+absence uses the standard all-zero unset sentinel, not an omitted field.
+This is necessary because [awgtun 0.12.0's peer parser](https://github.com/AYastrebov/awgtun/blob/v0.12.0/awgtun/src/device/api.rs)
+retains the preceding peer's optional values within a multi-peer request.
+The sentinel is not stored in client credentials or exported in the profile. The independent kernel fixture tests one such
 enrollment without a PSK while retaining existing generated-key clients.
 
 Authenticated routes: GET/POST `/api/v1/runtime/wg`, GET `/api/v1/runtime/wg/peers`, POST `/api/v1/runtime/wg/settings`, POST `/api/v1/runtime/wg/credentials`, POST `/api/v1/connections/{id}/clients/{client}/wg-profile`, POST `/api/v1/connections/{id}/clients/{client}/wg-parameters`. Counters reset on restart. The independent interoperability test configures a reference Linux kernel WireGuard peer through the operating system's wg tool solely within a disposable CI namespace, sends TCP/UDP echo, rejects wrong keys, verifies separate counters for three enrolled peers and shutdown. Tests use disposable private keys only.

@@ -174,7 +174,9 @@ def verify_https(distro, username, password):
     usage_url = ORIGIN + "/api/v1/runtime/xray/usage"
     export_url = ORIGIN + "/api/v1/subscriptions/published/clients"
     saved_url = ORIGIN + "/api/v1/subscriptions/saved"
-    for private_url in (metrics_url, usage_url, export_url, saved_url):
+    observed_url = ORIGIN + "/api/v1/runtime/xray/observed-usage"
+    certificate_url = ORIGIN + "/api/v1/maintenance/https-certificate"
+    for private_url in (metrics_url, usage_url, export_url, saved_url, observed_url, certificate_url):
         try:
             with opener.open(private_url, timeout=10):
                 raise RuntimeError("An installed private endpoint is not protected by login.")
@@ -222,9 +224,33 @@ def verify_https(distro, username, password):
     installed = wsl(distro, "/usr/bin/dpkg-query", "-W", "-f=${Version}", "connect-hub-re").decode().strip()
     if rows["connect-hub-re"]["installed"] != installed:
         raise RuntimeError("The installed package version was not observed by the maintenance API.")
-    if not installed.endswith("+local.git2a4ec6a15a95"):
+    if not installed.endswith("+local.gitfdc3daef918c"):
         raise RuntimeError("The native launcher installed an unexpected package source.")
     print("Windows-installed Debian: repeated host history and exact installed package version verified.")
+
+    recovery = "/var/lib/connect-hub-re-recovery"
+    pointer = recovery + "/current-package"
+    directory, digest = wsl(distro, "cat", pointer).decode().split()
+    if not re.fullmatch(r"install\.[A-Za-z0-9]{8}", directory) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise RuntimeError("The installed package archive pointer is invalid.")
+    folder = recovery + "/" + directory
+    archive = folder + "/next.deb"
+    for path, mode in ((recovery, b"0:700"), (folder, b"0:700"),
+                       (pointer, b"0:600"), (archive, b"0:600")):
+        wsl(distro, "test", "!", "-L", path)
+        if wsl(distro, "stat", "-c", "%u:%a", path).strip() != mode:
+            raise RuntimeError("Installed package archive permissions are invalid.")
+    if wsl(distro, "sha256sum", archive).decode().split()[0] != digest:
+        raise RuntimeError("The retained package does not match the recorded digest.")
+    if wsl(distro, "dpkg-deb", "-f", archive, "Version").decode().strip() != installed:
+        raise RuntimeError("The retained package is not the installed version.")
+    wsl(distro, "sh", "-ec", 'if runuser -u connect-hub-re -- test -r "$1"; then exit 1; fi', "fixture", archive)
+    updater = "/usr/lib/connect-hub-re/update.sh"
+    wsl(distro, "test", "!", "-L", updater)
+    if wsl(distro, "stat", "-c", "%u:%a", updater).strip() != b"0:755":
+        raise RuntimeError("The installed updater is not root controlled.")
+    print("Windows-installed Debian: exact archived package and isolated root-only updater verified.")
+
 
     caddy_version = wsl(distro, "/usr/lib/connect-hub-re/caddy", "version").decode().split()[0].removeprefix("v")
     managed = rows["caddy-managed"]
@@ -241,6 +267,20 @@ def verify_https(distro, username, password):
     with opener.open(usage_url, timeout=10) as res:
         if json.load(res) is not None:
             raise RuntimeError("A fresh installation incorrectly reports active Xray usage.")
+    with opener.open(observed_url, timeout=10) as res:
+        if json.load(res) != []:
+            raise RuntimeError("A fresh installation contains unexpected saved usage.")
+    with opener.open(certificate_url, timeout=15) as res:
+        observed = json.load(res)
+    if (observed["state"] != "untrusted" or observed["verify_code"] != 18
+            or observed["host"] != "127.0.0.1" or observed["port"] != 18443):
+        raise RuntimeError("The demo certificate was not honestly reported as untrusted.")
+    cert = observed["certificate"]
+    actual_leaf = wsl(distro, "openssl", "x509", "-in", "/var/lib/connect-hub-re/tls/cert.pem",
+                      "-noout", "-sha256", "-fingerprint").decode().strip().split("=", 1)[1]
+    if cert["sha256_fingerprint"] != actual_leaf:
+        raise RuntimeError("The HTTPS certificate probe did not observe the installed leaf.")
+    print("Windows-installed Debian: private saved usage and actual demo certificate status verified.")
     with opener.open(export_url, timeout=10) as res:
         if json.load(res) != {"available": False, "clients": []}:
             raise RuntimeError("The self-signed installation incorrectly enables published exports.")
