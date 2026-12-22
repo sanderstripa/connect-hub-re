@@ -171,12 +171,15 @@ def verify_https(distro, username, password):
         if json.load(res)["product"] != "Connect Hub Rust Edition":
             raise RuntimeError("Did not reach the installed panel.")
     metrics_url = ORIGIN + "/api/v1/dashboard/host"
-    try:
-        with opener.open(metrics_url, timeout=10):
-            raise RuntimeError("The installed host metrics are not protected by login.")
-    except urllib.error.HTTPError as error:
-        if error.code != 401:
-            raise
+    usage_url = ORIGIN + "/api/v1/runtime/xray/usage"
+    export_url = ORIGIN + "/api/v1/subscriptions/published/clients"
+    for private_url in (metrics_url, usage_url, export_url):
+        try:
+            with opener.open(private_url, timeout=10):
+                raise RuntimeError("An installed private endpoint is not protected by login.")
+        except urllib.error.HTTPError as error:
+            if error.code != 401:
+                raise
 
     login = urllib.request.Request(
         ORIGIN + "/api/v1/auth/login",
@@ -218,7 +221,29 @@ def verify_https(distro, username, password):
     installed = wsl(distro, "/usr/bin/dpkg-query", "-W", "-f=${Version}", "connect-hub-re").decode().strip()
     if rows["connect-hub-re"]["installed"] != installed:
         raise RuntimeError("The installed package version was not observed by the maintenance API.")
+    if not installed.endswith("+local.git6a115aa914ac"):
+        raise RuntimeError("The native launcher installed an unexpected package source.")
     print("Windows-installed Debian: repeated host history and exact installed package version verified.")
+
+    caddy_version = wsl(distro, "/usr/lib/connect-hub-re/caddy", "version").decode().split()[0].removeprefix("v")
+    managed = rows["caddy-managed"]
+    if managed["installed"] != caddy_version or managed["state"] != "reported" or managed["candidate"] is not None:
+        raise RuntimeError("The maintenance API did not observe the managed HTTPS frontend.")
+    package_rows = wsl(distro, "/usr/bin/dpkg-query", "-W", "-f=${binary:Package}\t${db:Status-Abbrev}\t${Version}\n").decode()
+    caddy_packages = [
+        version for name, status, version in (line.split("\t") for line in package_rows.splitlines())
+        if name.split(":")[0] == "caddy" and status == "ii "
+    ]
+    system_version = caddy_packages[0] if caddy_packages else None
+    if len(caddy_packages) > 1 or rows["caddy"]["installed"] != system_version:
+        raise RuntimeError("The system Caddy package and managed HTTPS frontend were not distinguished.")
+    with opener.open(usage_url, timeout=10) as res:
+        if json.load(res) is not None:
+            raise RuntimeError("A fresh installation incorrectly reports active Xray usage.")
+    with opener.open(export_url, timeout=10) as res:
+        if json.load(res) != {"available": False, "clients": []}:
+            raise RuntimeError("The self-signed installation incorrectly enables published exports.")
+    print("Windows-installed Debian: managed Caddy, private usage and export boundaries verified.")
 
     timer = "connect-hub-re-backup.timer"
     if wsl(distro, "systemctl", "show", "-p", "UnitFileState", "--value", timer).strip() != b"disabled":
