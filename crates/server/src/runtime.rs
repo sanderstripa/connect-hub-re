@@ -425,6 +425,8 @@ impl Runtime {
             None => xray::render_local(&records, now).map(|config| (config, None)),
         }
         .map_err(|err| err.to_string())?;
+        let policy=crate::network_policy::load(db).await.map_err(|_| "could not read Xray routing or DNS policy")?;
+        crate::network_policy::apply(&mut config,&policy).map_err(str::to_owned)?;
         // A separate directory and opaque labels for each exact candidate.
         // Local adapters without published HTTPS routes retain their previous configuration.
         let statistics = if self.publication.is_some() {

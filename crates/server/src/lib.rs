@@ -21,6 +21,7 @@ pub mod forward;
 pub mod subscription;
 
 mod network;
+pub mod network_policy;
 
 mod nodes;
 pub mod node_heartbeat;

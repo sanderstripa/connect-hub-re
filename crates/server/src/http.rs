@@ -263,6 +263,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/maintenance/os-plan",get(os_upgrade_plan))
         .route("/maintenance/https-certificate",get(https_certificate_status))
         .route("/network/local", get(local_network))
+        .route("/network/xray-policy", get(xray_network_policy).put(save_xray_network_policy).layer(DefaultBodyLimit::max(32768)))
         .route("/network/nodes", get(network_nodes).post(network_node_create))
         .route("/network/nodes/{id}", axum::routing::put(network_node_update).delete(network_node_delete))
         .route("/network/nodes/{id}/health",get(network_node_health))
@@ -803,6 +804,20 @@ async fn published_profile(
     Ok(Json(profile))
 }
 
+async fn xray_network_policy(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<connect_hub_domain::XrayNetworkPolicy>,ApiError>{
+    identity(&s,&headers).await?;
+    Ok(Json(crate::network_policy::load(&s.db).await?))
+}
+async fn save_xray_network_policy(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(policy):Json<connect_hub_domain::XrayNetworkPolicy>)->Result<Json<connect_hub_domain::XrayNetworkPolicy>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    if !crate::network_policy::validate(&policy){return Err(ApiError(StatusCode::BAD_REQUEST,"invalid Xray routing or DNS policy".into()));}
+    // Serialize writes with start/restart/expiry. No live engine can continue
+    // using an unacknowledged, different policy after a successful save.
+    let mut engines=s.runtime.lock().await;
+    if engines.xray.running(){return Err(ApiError(StatusCode::CONFLICT,"stop Xray before saving routing or DNS policy".into()));}
+    crate::network_policy::save(&s.db,&policy).await?;
+    Ok(Json(policy))
+}
 async fn runtime_status(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Json<RuntimeStatus>, ApiError> {
     identity(&s,&headers).await?;
     Ok(Json(s.runtime.lock().await.xray.status()))

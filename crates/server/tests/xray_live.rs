@@ -573,3 +573,105 @@ async fn real_private_unix_per_client_byte_counters() {
         eprintln!("Private Unix statistics fixture: two independent clients, real nonzero byte counters, read did not reset");
     }).await.unwrap();
 }
+
+async fn relay_domain(port:u16,host:&str,target_port:u16){
+    let mut stream=connect(port).await;
+    assert_eq!(authenticate(&mut stream,b"secret").await,[1,0]);
+    let mut request=vec![5,1,0,3,host.len() as u8];
+    request.extend(host.as_bytes());
+    request.extend(target_port.to_be_bytes());
+    stream.write_all(&request).await.unwrap();
+    let mut header=[0;4];stream.read_exact(&mut header).await.unwrap();
+    assert_eq!(header[..2],[5,0]);
+    let len=match header[3]{1=>4,4=>16,3=>stream.read_u8().await.unwrap() as usize,_=>panic!("invalid SOCKS response")};
+    let mut tail=vec![0;len+2];stream.read_exact(&mut tail).await.unwrap();
+    stream.write_all(b"connect-hub-proof").await.unwrap();
+    let mut echo=[0;17];stream.read_exact(&mut echo).await.unwrap();assert_eq!(&echo,b"connect-hub-proof");
+}
+
+#[tokio::test]
+#[ignore="requires a verified external Xray core"]
+async fn real_ordered_routes_and_explicit_tcp_dns(){
+    timeout(Duration::from_secs(40),async{
+        use connect_hub_domain::XrayNetworkPolicy;
+        let bin=binary();
+        let port=free_port();
+        let original=configuration(port,Protocol::Socks,json!({"username":"alice","password":"secret"}));
+        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dst=listener.local_addr().unwrap();
+        // Ordered reject before direct. The forbidden target is a real
+        // reachable socket, not an address that happens not to be listening.
+        let mut config=original.clone();
+        let policy:XrayNetworkPolicy=serde_json::from_value(json!({"rules":[
+            {"action":"reject","kind":"cidr","value":"127.0.0.1/32"},
+            {"action":"direct","kind":"cidr","value":"127.0.0.0/8"}],"resolvers":[]})).unwrap();
+        connect_hub_server::network_policy::apply(&mut config,&policy).unwrap();
+        let mut engine=start_fixture(&bin,&config).await;
+        let mut stream=connect(port).await;assert_eq!(authenticate(&mut stream,b"secret").await,[1,0]);
+        let mut request=vec![5,1,0,1,127,0,0,1];request.extend(dst.port().to_be_bytes());
+        stream.write_all(&request).await.unwrap();
+        assert!(timeout(Duration::from_secs(2),listener.accept()).await.is_err(),"rejected destination was contacted");
+        drop(stream);drop(listener);engine.stop().await.unwrap();
+
+        let mut config=original.clone();
+        let mut policy=policy;
+        policy.rules.reverse();
+        connect_hub_server::network_policy::apply(&mut config,&policy).unwrap();
+        let mut engine=start_fixture(&bin,&config).await;
+        let (address,echo)=target().await;relay(port,address,true).await;echo.await.unwrap();
+        engine.stop().await.unwrap();
+
+        // Independent, local DNS-over-TCP responder for a reserved fixture name.
+        let dns=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dns_addr=dns.local_addr().unwrap();
+        let observed=std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed_dns=observed.clone();
+        let responder=tokio::spawn(async move{
+            loop{
+                let (mut stream,_)=dns.accept().await.unwrap();
+                let observed=observed_dns.clone();
+                tokio::spawn(async move{
+                    let n=stream.read_u16().await.unwrap() as usize;
+                    let mut request=vec![0;n];stream.read_exact(&mut request).await.unwrap();
+                    assert!(n>=20);
+                    assert_eq!(&request[4..6],&[0,1]);
+                    let mut end=12usize;
+                    let mut labels=Vec::new();
+                    loop{
+                        let len=request[end] as usize;end+=1;
+                        if len==0{break;}
+                        labels.push(std::str::from_utf8(&request[end..end+len]).unwrap().to_ascii_lowercase());end+=len;
+                    }
+                    observed.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(labels.join("."),"mapped.fixture.invalid");
+                    let kind=u16::from_be_bytes([request[end],request[end+1]]);
+                    end+=4;
+                    let mut answer=request[..end].to_vec();
+                    answer[2..4].copy_from_slice(&[0x81,0x80]);
+                    answer[6..8].copy_from_slice(&[0,if kind==1{1}else{0}]);answer[8..12].fill(0);
+                    if kind==1{answer.extend_from_slice(&[0xc0,0x0c,0,1,0,1,0,0,0,30,0,4,127,0,0,1]);}
+                    stream.write_u16(answer.len() as u16).await.unwrap();stream.write_all(&answer).await.unwrap();
+                });
+            }
+        });
+        let mut config=original;
+        let policy:XrayNetworkPolicy=serde_json::from_value(json!({"rules":[
+            {"action":"reject","kind":"domain","value":"blocked.fixture.invalid"}],"resolvers":[dns_addr]})).unwrap();
+        connect_hub_server::network_policy::apply(&mut config,&policy).unwrap();
+        let mut engine=start_fixture(&bin,&config).await;
+        let (address,echo)=target().await;
+        relay_domain(port,"mapped.fixture.invalid",address.port()).await;
+        echo.await.unwrap();
+        assert!(observed.load(std::sync::atomic::Ordering::SeqCst)>0,"configured DNS was not queried");
+        sleep(Duration::from_millis(500)).await;
+        let before=observed.load(std::sync::atomic::Ordering::SeqCst);
+        let mut stream=connect(port).await;assert_eq!(authenticate(&mut stream,b"secret").await,[1,0]);
+        let host=b"blocked.fixture.invalid";
+        let mut request=vec![5,1,0,3,host.len() as u8];request.extend(host);request.extend(address.port().to_be_bytes());
+        stream.write_all(&request).await.unwrap();
+        sleep(Duration::from_millis(500)).await;
+        assert_eq!(observed.load(std::sync::atomic::Ordering::SeqCst),before,"blocked name was resolved");
+        drop(stream);engine.stop().await.unwrap();responder.abort();
+        eprintln!("Ordered route decisions and configured TCP DNS verified using real authenticated client traffic");
+    }).await.unwrap()
+}

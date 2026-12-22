@@ -95,6 +95,8 @@ async fn postgres_copy_api_runtime_and_reopen(){
         .bind(&group_id).bind(&members).execute(sqlite.sqlite().unwrap()).await.unwrap();
     sqlx::query("INSERT INTO subscription_access(group_id,token_hash,origin,issued_at,expires_at) VALUES($1,$2,'https://panel.fixture.invalid:18443',10,100)")
         .bind(&group_id).bind("b".repeat(64)).execute(sqlite.sqlite().unwrap()).await.unwrap();
+    let policy=json!({"rules":[{"action":"reject","kind":"domain","value":"fixture.invalid"}],"resolvers":["192.0.2.53:53"]});
+    assert_eq!(call(&source_app,"PUT","/api/v1/network/xray-policy",Some(&source_cookie),Some(ORIGIN),Some(policy.clone())).await.status(),StatusCode::OK);
     let before=data::runtime_snapshot(&sqlite).await.unwrap();
     let checkpoint:(i64,i64,i64)=sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)").fetch_one(sqlite.sqlite().unwrap()).await.unwrap();
     assert_eq!(checkpoint.0,0,"fixture WAL checkpoint was busy");
@@ -123,6 +125,7 @@ async fn postgres_copy_api_runtime_and_reopen(){
     assert_eq!(report.subscription_access_not_copied, 1);
     let access_count:i64=sqlx::query_scalar("SELECT count(*) FROM subscription_access").fetch_one(pg.postgres().unwrap()).await.unwrap();
     assert_eq!(access_count,0);
+    assert_eq!(serde_json::to_value(connect_hub_server::network_policy::load(&pg).await.unwrap()).unwrap(),policy);
     let pairing_count:i64=sqlx::query_scalar("SELECT count(*) FROM node_heartbeat").fetch_one(pg.postgres().unwrap()).await.unwrap();
     assert_eq!(pairing_count,0);
     let saved:(String,String)=sqlx::query_as("SELECT id,entries FROM saved_subscriptions")

@@ -196,6 +196,12 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.click("xpath", "//button[normalize-space(.)='Сеть']").await;
         browser.element("xpath", "//h2[normalize-space(.)='Маршруты по умолчанию']").await;
         browser.element("xpath", "//h2[normalize-space(.)='Системные DNS-серверы']").await;
+        browser.element("xpath", "//h2[normalize-space(.)='Маршрутизация и DNS Xray']").await;
+        browser.type_text("fieldset:not([disabled]) textarea[name=xray-route-rules]","reject domain browser.fixture.invalid").await;
+        browser.type_text("fieldset:not([disabled]) textarea[name=xray-dns-servers]","192.0.2.53:53").await;
+        browser.click("xpath","//button[normalize-space(.)='Сохранить политику Xray']").await;
+        browser.element("xpath","//p[@role='status' and contains(.,'Правила вступят в силу')]").await;
+
         browser.element("xpath", "//li[strong[normalize-space(.)='Xray Core'] and contains(.,'Не настроено')]").await;
         browser.click("xpath", "//button[normalize-space(.)='Обновить']").await;
         browser.element("xpath", "//h2[normalize-space(.)='Локальные сетевые компоненты']").await;

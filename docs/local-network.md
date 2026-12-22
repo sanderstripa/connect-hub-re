@@ -62,5 +62,36 @@ dedicated unprivileged process with the token supplied as standard input
 from a private credential file, never as an environment variable or an
 argument, and supervise that process with the local service manager.
 On key expiry, issue a fresh pairing and replace the saved credential.
-Remote configuration synchronization, changing routing and DNS policy
-and updating GeoData remain separate work.
+Remote configuration synchronization and updating GeoData remain separate work.
+
+
+## Managed Xray routing and DNS
+
+The **Маршрутизация и DNS Xray** section stores a typed, ordered policy in
+the Rust Edition database. Use the private administrator UI or
+`GET /api/v1/network/xray-policy` and same-origin `PUT` to the same endpoint.
+A running Xray engine refuses policy edits; stop it explicitly, save the
+policy, then validate/start the engine. Invalid policy input is rejected before
+saving; if Xray subsequently rejects the candidate, no engine starts. The empty policy preserves the previous
+Xray behavior. The policy survives SQLite backup/restore and offline copy
+to PostgreSQL.
+
+Rules match the client-requested destination, with the first matching rule
+deciding the direct or reject outbound. A domain matches the named DNS
+domain and its subdomains; CIDRs match explicitly requested IP addresses.
+Without a match, the deployment's existing direct outbound remains in use.
+Neither direct nor reject changes root-managed listener, systemd or
+destination restrictions. These are routing rules, not a host firewall or
+a guarantee that a blocked hostname cannot be reached by another name.
+Independent protocol engines and the panel's private statistics socket
+do not use these rules.
+
+For an explicit DNS configuration, provide up to four IP:port TCP-based
+resolvers. Xray's direct outbound resolves hostnames using those servers
+and refuses unresolved destinations instead of falling back to the host
+resolver. This is plain DNS over TCP, not encrypted or proxied DNS.
+The system DNS configuration is unaffected, and the panel does not intercept
+client DNS packets. The resolver must already be reachable under the
+deployment's existing network policy. Empty resolver list retains the
+original resolver behavior. No arbitrary JSON, scripts or file paths
+are passed to the engine.

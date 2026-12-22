@@ -1,6 +1,7 @@
 mod api;
 mod settings;
 mod network;
+mod network_policy;
 mod nodes;
 mod published_vless;
 mod published_export;

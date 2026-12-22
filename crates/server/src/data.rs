@@ -389,6 +389,7 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
     let has_subscriptions = versions.len() >= 3;
     let has_access = versions.len() >= 4;
     let has_usage = versions.len() >= 5;
+    let has_policy = versions.len() >= 7;
     // Every supported historical migration prefix must still match exactly.
     let supported_length = (1..=current).contains(&versions.len());
     let known_migrations = versions.iter().zip(migrator.iter()).all(|((version, success, checksum), m)| {
@@ -442,6 +443,10 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
         anyhow::ensure!(records.iter().all(|row| row.valid()), "invalid source observed usage");
         records
     } else { Vec::new() };
+    let policy: Option<String> = if has_policy {
+        sqlx::query_scalar("SELECT policy FROM xray_network_policy WHERE slot=1").fetch_optional(&mut *read).await?
+    } else {None};
+    if let Some(raw)=&policy {crate::network_policy::decode(raw).map_err(|_|anyhow::anyhow!("invalid source Xray network policy"))?;}
     read.rollback().await?;
     let ids:std::collections::HashSet<&str>=connections.iter().map(|r|r.id.as_str()).collect();
     for r in &connections{let _:Connection=r.clone().try_into().map_err(|_|anyhow::anyhow!("invalid source connection record"))?;}
@@ -457,9 +462,13 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
     let mut write=pool.begin().await?;
     // Lock all destination tables before determining emptiness: another process
     // cannot insert into any of them between this check and commit.
-    sqlx::query("LOCK TABLE administrators, sessions, connections, clients, network_nodes, saved_subscriptions, subscription_access, xray_observed_usage, node_heartbeat IN EXCLUSIVE MODE").execute(&mut *write).await?;
-    let empty:bool=sqlx::query_scalar("SELECT NOT (EXISTS(SELECT 1 FROM administrators) OR EXISTS(SELECT 1 FROM sessions) OR EXISTS(SELECT 1 FROM connections) OR EXISTS(SELECT 1 FROM clients) OR EXISTS(SELECT 1 FROM network_nodes) OR EXISTS(SELECT 1 FROM saved_subscriptions) OR EXISTS(SELECT 1 FROM subscription_access) OR EXISTS(SELECT 1 FROM xray_observed_usage) OR EXISTS(SELECT 1 FROM node_heartbeat))").fetch_one(&mut *write).await?;
+    sqlx::query("LOCK TABLE administrators, sessions, connections, clients, network_nodes, saved_subscriptions, subscription_access, xray_observed_usage, node_heartbeat, xray_network_policy IN EXCLUSIVE MODE").execute(&mut *write).await?;
+    let empty:bool=sqlx::query_scalar("SELECT NOT (EXISTS(SELECT 1 FROM administrators) OR EXISTS(SELECT 1 FROM sessions) OR EXISTS(SELECT 1 FROM connections) OR EXISTS(SELECT 1 FROM clients) OR EXISTS(SELECT 1 FROM network_nodes) OR EXISTS(SELECT 1 FROM saved_subscriptions) OR EXISTS(SELECT 1 FROM subscription_access) OR EXISTS(SELECT 1 FROM xray_observed_usage) OR EXISTS(SELECT 1 FROM node_heartbeat) OR EXISTS(SELECT 1 FROM xray_network_policy))").fetch_one(&mut *write).await?;
     anyhow::ensure!(empty,"PostgreSQL destination is not empty; copy refused");
+    if let Some(raw)=policy {
+        sqlx::query("INSERT INTO xray_network_policy(slot,policy) VALUES(1,$1)").bind(raw).execute(&mut *write).await
+            .map_err(|_|anyhow::anyhow!("Xray network policy copy failed; transaction rolled back"))?;
+    }
     // Map database errors to messages without query values or constraint details.
     for r in &admins{
         sqlx::query("INSERT INTO administrators(id,username,password_hash,created_at) VALUES($1,$2,$3,$4)")

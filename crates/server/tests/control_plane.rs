@@ -954,3 +954,21 @@ async fn node_heartbeat_rejects_admin_scope_wrong_origin_and_unauthorized_report
     assert_eq!(call(&server,"DELETE",&pair,Some(&cookie),Some(HTTPS),None).await.status(),StatusCode::NO_CONTENT);
     assert_eq!(report(&server,&ping,&grant.token,sample).await,StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn xray_network_policy_requires_admin_and_exact_origin_and_persists(){
+    let (_directory,app,db)=app().await;
+    let path="/api/v1/network/xray-policy";
+    assert_eq!(call(&app,"GET",path,None,None,None).await.status(),StatusCode::UNAUTHORIZED);
+    let cookie=login(&app).await;
+    let empty:Value=body(call(&app,"GET",path,Some(&cookie),None,None).await).await;
+    assert_eq!(empty,json!({"rules":[],"resolvers":[]}));
+    let policy=json!({"rules":[{"action":"reject","kind":"domain","value":"fixture.invalid"},{"action":"direct","kind":"cidr","value":"192.0.2.0/24"}],"resolvers":["192.0.2.53:53"]});
+    assert_eq!(call(&app,"PUT",path,Some(&cookie),Some("http://other.invalid"),Some(policy.clone())).await.status(),StatusCode::FORBIDDEN);
+    let response=call(&app,"PUT",path,Some(&cookie),Some(ORIGIN),Some(policy.clone())).await;
+    assert_eq!(response.status(),StatusCode::OK);
+    assert_eq!(body::<Value>(response).await,policy);
+    let invalid=json!({"rules":[{"action":"reject","kind":"domain","value":"regexp:.*"}],"resolvers":[]});
+    assert_eq!(call(&app,"PUT",path,Some(&cookie),Some(ORIGIN),Some(invalid)).await.status(),StatusCode::BAD_REQUEST);
+    assert_eq!(serde_json::to_value(connect_hub_server::network_policy::load(&db).await.unwrap()).unwrap(),policy);
+}

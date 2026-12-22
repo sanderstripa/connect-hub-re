@@ -472,6 +472,34 @@ pub struct NetworkRoute {
     pub metric: u32,
 }
 
+/// Ordered Xray destination rules, not system-wide firewall rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum XrayRouteAction {
+    Direct,
+    Reject,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum XrayRouteKind {
+    Domain,
+    Cidr,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XrayRouteRule {
+    pub action: XrayRouteAction,
+    pub kind: XrayRouteKind,
+    pub value: String,
+}
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XrayNetworkPolicy {
+    pub rules: Vec<XrayRouteRule>,
+    /// Explicit DNS-over-TCP resolvers; empty retains the default system resolver.
+    pub resolvers: Vec<std::net::SocketAddr>,
+}
+
 /// Read-only state of the panel's own host, not of remote nodes or clients.
 /// None means unavailable; an empty list means no records were observed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
