@@ -90,7 +90,7 @@ done
 
 # Only the installer-managed environment declaration, not arbitrary shell code.
 port= origin= active=$state/connect-hub.sqlite seen_db=0
-engine=0 vless=0 trojan=0 vmess=0 urls=0 grpc=0 hy2=0 worker_mode=0
+engine=0 vless=0 trojan=0 vmess=0 urls=0 grpc=0 hy2=0 worker_mode=0 tuic=0
 while IFS= read -r line || [[ -n $line ]]; do
     case $line in
         CONNECT_HUB_BIND=127.0.0.1:*)
@@ -124,6 +124,9 @@ while IFS= read -r line || [[ -n $line ]]; do
         CONNECT_HUB_HY2_WORKER=true)
             ((worker_mode == 0)) || die "повторяющийся параметр отдельной службы Hysteria2"
             worker_mode=1 ;;
+        CONNECT_HUB_TUIC_MANAGED=true)
+            ((tuic == 0)) || die "повторяющийся параметр TUIC"
+            tuic=1 ;;
         CONNECT_HUB_SUBSCRIPTION_URLS=true)
             ((urls == 0)) || die "повторяющийся параметр URL подписок"
             urls=1 ;;
@@ -163,6 +166,50 @@ check_hy2_deployment() {
 check_hy2_loaded() {
     ((hy2)) || return 0
     [[ $(systemctl show -p DropInPaths --value "$service") == "$hy2_dropin" ]]
+}
+# Managed local-only TUIC: preserve its exact fixed endpoint, host allowlist,
+# native engine, TLS identity and service-account identity across the transaction.
+tuic_dropin=/etc/systemd/system/connect-hub-re.service.d/45-managed-tuic.conf
+tuic_fingerprint=
+tuic_identity=
+tuic_files() {
+    sha256sum "$config_dir/tuic/publication.json" "$config_dir/tuic/server.pem" \
+        "$config_dir/tuic/server.key" /usr/lib/connect-hub-re/tuic-server "$tuic_dropin"
+}
+tuic_account() {
+    local uid gid
+    uid=$(id -u "$name") && gid=$(id -g "$name") || return 1
+    [[ $uid != 0 && $gid != 0 ]] || return 1
+    printf '%s:%s' "$uid" "$gid"
+}
+check_tuic_deployment() {
+    ((tuic)) || return 0
+    local expected current_files identity
+    identity=$(tuic_account) || return 1
+    [[ -z $tuic_identity || $identity == "$tuic_identity" ]] || return 1
+    known_dropin /usr/lib/systemd/system/connect-hub-re.service 50458bb311ad8bd019308ccd86f4bff6270c09074329b722631437acf3a2f9cf &&
+        owned_file "$tuic_dropin" 0:644 || return 1
+    local dir=${tuic_dropin%/*}
+    [[ -d $dir && ! -L $dir && $(stat -c '%u:%a' "$dir") == 0:755 ]] || return 1
+    # Reject even extra inactive files; the runtime uses this exact directory.
+    [[ $(find "$dir" -mindepth 1 -maxdepth 1 -printf '%f\n') == "${tuic_dropin##*/}" ]] || return 1
+    expected=$(runuser -u "$name" -- env -i PATH=/usr/bin:/bin "$bin" check-tuic-deployment) || return 1
+    [[ -n $expected ]] && cmp -s "$tuic_dropin" <(printf '%s\n' "$expected") || return 1
+    current_files=$(tuic_files) || return 1
+    [[ -z $tuic_fingerprint || $current_files == "$tuic_fingerprint" ]]
+}
+check_tuic_loaded() {
+    ((tuic)) || return 0
+    [[ $(readlink -f -- "$(systemctl show -p FragmentPath --value "$service")") == /usr/lib/systemd/system/connect-hub-re.service &&
+       $(systemctl show -p DropInPaths --value "$service") == "$tuic_dropin" ]]
+}
+tuic_idle() {
+    ((tuic)) || return 0
+    local cg main
+    cg=$(systemctl show -p ControlGroup --value "$service") &&
+        main=$(systemctl show -p MainPID --value "$service") || return 1
+    [[ $cg == "/system.slice/$service" && $main =~ ^[1-9][0-9]*$ &&
+       $(cat "/sys/fs/cgroup$cg/cgroup.procs") == "$main" ]]
 }
 # The worker variant is a separate, fixed-certificate trusted installation.
 # The same exact unit and root policy must survive both update and rollback.
@@ -249,7 +296,13 @@ worker_idle() {
 }
 if [[ $origin == "http://127.0.0.1:$port" ]]; then
     [[ $engine$vless$trojan$vmess$urls$grpc$worker_mode == 0000000 ]] || die "нестандартная настройка локальной службы"
-    if ((hy2)); then
+    ((hy2 + tuic <= 1)) || die "одновременные локальные TUIC и Hysteria2 не поддерживаются"
+    if ((tuic)); then
+        [[ $panel_dropins == "$tuic_dropin" ]] && check_tuic_loaded && check_tuic_deployment && tuic_idle ||
+            die "управляемая политика TUIC не прошла проверку или ядро запущено; обновление не начато"
+        tuic_identity=$(tuic_account)
+        tuic_fingerprint=$(tuic_files)
+    elif ((hy2)); then
         [[ $panel_dropins == "$hy2_dropin" ]] && check_hy2_deployment ||
             die "управляемая политика Hysteria2 не прошла проверку; обновление не начато"
         hy2_fingerprint=$(hy2_files)
@@ -257,7 +310,7 @@ if [[ $origin == "http://127.0.0.1:$port" ]]; then
         [[ -z $panel_dropins ]] || die "нестандартная настройка локальной службы"
     fi
 elif [[ $origin =~ ^https://([a-z0-9.-]+):([1-9][0-9]{3,4})$ ]]; then
-    ((hy2 == 0)) || die "совместное обновление управляемого Hysteria2 и HTTPS пока не поддерживается"
+    ((hy2 == 0 && tuic == 0)) || die "совместное обновление локальных управляемых ядер и HTTPS пока не поддерживается"
     https=1
     host=${BASH_REMATCH[1]} public_port=${BASH_REMATCH[2]}
     [[ ${#host} -le 253 && $host =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] &&
@@ -419,11 +472,11 @@ recover() {
         if stop_panel &&
             { ((changed == 0)) || dpkg -i --force-downgrade "$tx/previous.deb"; } &&
             atomic_env "$tx/previous.env" &&
-            check_hy2_deployment && check_worker_deployment &&
+            check_hy2_deployment && check_worker_deployment && check_tuic_deployment &&
             systemctl daemon-reload &&
-            check_hy2_loaded && check_worker_loaded &&
+            check_hy2_loaded && check_worker_loaded && check_tuic_loaded &&
             start_panel &&
-            wait_for_panel && check_worker_deployment && check_worker_loaded &&
+            wait_for_panel && check_worker_deployment && check_worker_loaded && check_tuic_deployment && check_tuic_loaded &&
             restore_current; then
             echo 'Предыдущая версия снова отвечает. Исходная база не заменялась.' >&2
         else
@@ -460,19 +513,20 @@ awk '!/^CONNECT_HUB_DATABASE=/' "$tx/previous.env" >"$tx/next.env"
 printf 'CONNECT_HUB_DATABASE=%s\n' "$new_db" >>"$tx/next.env"
 
 # Recheck immediately before the maintenance stop, after archive verification.
-worker_idle && check_worker_deployment && check_worker_loaded && worker_ready ||
-    die "состояние отдельной службы изменилось; обновление отменено"
+worker_idle && check_worker_deployment && check_worker_loaded && worker_ready &&
+    tuic_idle && check_tuic_deployment && check_tuic_loaded ||
+    die "состояние управляемой службы изменилось; обновление отменено"
 phase=updating
 stop_panel
 runuser -u "$name" -- "$bin" --database "$active" backup-db --destination "$new_db"
 changed=1
 dpkg -i "$tx/next.deb"
-check_hy2_deployment && check_worker_deployment || die "новая версия не приняла неизменную политику Hysteria2"
+check_hy2_deployment && check_worker_deployment && check_tuic_deployment || die "новая версия не приняла неизменную политику управляемого ядра"
 atomic_env "$tx/next.env"
 systemctl daemon-reload
-check_hy2_loaded && check_worker_loaded || die "неожиданное переопределение службы Hysteria2"
+check_hy2_loaded && check_worker_loaded && check_tuic_loaded || die "неожиданное переопределение управляемой службы"
 start_panel
-wait_for_panel && check_worker_deployment && check_worker_loaded || die "новая версия или неизменная политика не прошла проверку (journalctl -u $service)"
+wait_for_panel && check_worker_deployment && check_worker_loaded && check_tuic_deployment && check_tuic_loaded || die "новая версия или неизменная политика не прошла проверку (journalctl -u $service)"
 atomic_current "$tx/next.current" || die "не удалось сохранить указатель проверенного пакета"
 phase=complete
 printf 'Обновлено: %s. Войди снова: предыдущие сеансы не переносились.\n' "$next"

@@ -50,7 +50,7 @@ Traffic statistics are **process-scoped snapshots**, sampled periodically or on 
 
 CI covers native and stream-based UDP, TCP, TLS trust and hostname verification, bad credentials/disabled users, statistics, lifecycle, and browser config/profile flow with independent local fixtures. It does not assert public-Internet deployment, every third-party client, complete old-profile import, BBR/NewReno throughput, TLS issuance, advanced routing/Xray handoff, multi-listener behavior, durable usage or live quota/expiry enforcement. No live server is changed and no release is created.
 
-## Explicit managed endpoint candidate
+## Explicit managed endpoint
 
 The Linux-only managed option is separate from the loopback test adapter.
 It is restricted to the standard packaged local-only panel service with
@@ -69,12 +69,33 @@ are performed by the runtime. Only the exact TLS hostname can be used
 for the managed direct native client profile; generic local export
 does not bypass the managed profile validator.
 
-The isolated installed-package fixture explicitly provisions these
-files in a disposable guest. It requires untrusted certificate,
+The packaged root-terminal setup `/usr/lib/connect-hub-re/setup-tuic-engine.sh`
+accepts the operator policy, dedicated trusted full chain, private key
+and exact pinned standalone TUIC server binary. It refuses existing
+files, nonstandard service overrides, other configured engines and
+non-interactive/rootless operation. It verifies trust and key matching
+as the unprivileged service account before changing the panel
+environment or stopping the panel. Explicit ENABLE is required. Failed
+preflight leaves the old panel unchanged; if the new service cannot
+start, setup restores the original environment and removes only its own
+new files. The engine is not started automatically.
+
+For this exact local-only installation the packaged updater verifies
+the service identity, exact generated drop-in and original policy,
+engine and TLS fingerprints. It refuses while a network engine is
+running, retains a copy of the exact old package and database, and
+validates the new service before selecting its archive. A failed
+startup restores the old package, environment, database pointer and
+archive manifest. No certificate rotation or public firewall changes
+are performed.
+
+The isolated installed-package fixture calls the actual setup and update
+scripts in a disposable guest. It requires cancellation, untrusted certificate,
 mismatched private key and wildcard listener refusal, and the actual
 pinned native clients in a separate container to exchange TCP and both
 UDP relay modes, refuse an independently reachable host outside the
 service address list plus an active loopback destination, and reject incorrect credentials/name/CA.
 It checks both real client byte counters and exact UDP listener
-shutdown. Root operator setup, package upgrades, coexistence with
-published Xray and public host acceptance remain separate gates.
+shutdown before and after the package update and forced startup-failure
+rollback, with the original native profiles and a fresh login. Coexistence
+with published Xray and public host acceptance remain separate gates.

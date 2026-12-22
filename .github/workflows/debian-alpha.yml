@@ -430,6 +430,16 @@ jobs:
           cat "$fixture/leaf.pem" "$fixture/ca.crt" > "$fixture/fullchain.pem"
           rm -- "$fixture/ca.key"
           openssl genpkey -algorithm ED25519 -out "$fixture/wrong.key"
+          stage=$(mktemp -d)
+          version=$(dpkg-deb -f out/connect-hub-re_amd64.deb Version)
+          dpkg-deb -R out/connect-hub-re_amd64.deb "$stage/next"
+          sed -i "s/^Version:.*/Version: $version+tuicok/" "$stage/next/DEBIAN/control"
+          dpkg-deb --root-owner-group --build "$stage/next" out/fixture-tuic-next.deb
+          dpkg-deb -R out/connect-hub-re_amd64.deb "$stage/broken"
+          sed -i "s/^Version:.*/Version: $version+tuicok+broken/" "$stage/broken/DEBIAN/control"
+          rm -- "$stage/broken/usr/share/connect-hub-re/web/index.html"
+          dpkg-deb --root-owner-group --build "$stage/broken" out/fixture-tuic-broken.deb
+          rm -rf -- "$stage"
           docker network create --internal --subnet 11.78.2.0/28 "$net"
           docker run -d --name "$box" --privileged --cgroupns=private --network "$net" --ip 11.78.2.2 \
             --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" -v "$fixture:/fixture:ro" \
@@ -466,10 +476,19 @@ jobs:
           for m in native quic; do
             (umask 077; docker exec "$box" cat "/var/tmp/re-tuic-$m" > "$fixture/native-client/$m.json")
           done
-          docker run --rm --network "$net" --ip 11.78.2.3 --add-host tuic.fixture.invalid:11.78.2.2 \
-            -v "$fixture/native-client:/fixture:ro" -v "$PWD/packaging/tests/package-tuic-client.py:/client.py:ro" \
-            connect-hub-re-test python3 /client.py
+          run_tuic_client() {
+            docker run --rm --network "$net" --ip 11.78.2.3 --add-host tuic.fixture.invalid:11.78.2.2 \
+              -v "$fixture/native-client:/fixture:ro" -v "$PWD/packaging/tests/package-tuic-client.py:/client.py:ro" \
+              connect-hub-re-test python3 /client.py
+          }
+          run_tuic_client
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-tuic-host.py verify
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-tuic-host.py upgrade
+          run_tuic_client
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-tuic-host.py verify
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-tuic-host.py rollback
+          run_tuic_client
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-tuic-host.py verify-final
       - name: Add the verified guided launcher to the artifact
         run: |
           install -m 0644 packaging/debian/install.sh out/install-guided.sh

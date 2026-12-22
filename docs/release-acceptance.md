@@ -146,5 +146,10 @@ fixture must prove rejection of wildcard and mismatched TLS identity,
 untrusted certificate and mismatched key, followed by real native TCP
 and both UDP modes from another container, refusal of actual reachable
 unlisted and loopback targets, invalid client authentication/trust, both
-client counters and manual listener shutdown. Operator setup, packaged
-upgrade/rollback and coexistence/public-host acceptance remain required.
+client counters and manual listener shutdown. The operator setup must
+preserve the prior service on refusal. Updater acceptance must prove
+running-engine and changed-policy refusal without interruption, exact
+policy/TLS/engine fingerprints, original database retention, restored
+package and DB/archive pointer on failed startup, fresh login and
+repeated native traffic on the original profiles after both update
+and rollback. Coexistence/public-host acceptance remain required.
