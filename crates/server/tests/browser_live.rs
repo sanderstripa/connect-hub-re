@@ -224,6 +224,8 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("xpath","//strong[normalize-space(.)='Исполняемый файл не задан']").await;
         browser.element("css selector", "[data-host-metric=memory]").await;
         browser.element("xpath", "//dd[@data-host-metric='memory' and contains(.,'ГиБ')]").await;
+        browser.element("css selector", "[data-host-history=memory] path.history-values[d]").await;
+
         browser.element("xpath","//h2[normalize-space(.)='Sudoku Core']").await;
         browser.element("xpath","//h2[normalize-space(.)='MTProto · Telemt']").await;
         browser.element("xpath","//h2[normalize-space(.)='TUIC Core']").await;

@@ -663,3 +663,24 @@ async fn host_metrics_require_session_and_return_only_aggregate_observations() {
         assert!(metrics.uptime_seconds.is_some());
     }
 }
+
+#[tokio::test]
+async fn host_history_is_authenticated_and_contains_real_bounded_samples() {
+    let (_directory, app, _) = app().await;
+    let endpoint = "/api/v1/dashboard/host/history";
+    assert_eq!(call(&app, "GET", endpoint, None, None, None).await.status(), StatusCode::UNAUTHORIZED);
+    let cookie = login(&app).await;
+    for _ in 0..20 {
+        let response = call(&app, "GET", endpoint, Some(&cookie), None, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let samples: Vec<connect_hub_domain::HostMetrics> = serde_json::from_value(body(response).await).unwrap();
+        if let Some(last) = samples.last() {
+            assert!(samples.len() <= 241 && last.sampled_at > 0);
+            #[cfg(target_os = "linux")]
+            assert!(last.memory.is_some() && last.root_filesystem.is_some());
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("background host history never produced a sample");
+}

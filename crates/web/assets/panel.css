@@ -5,3 +5,11 @@
 .password-form{display:grid;gap:12px;max-width:28rem}.password-form p{margin:0}.password-form button{justify-self:start}
 
 .host-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}.host-metrics dd{margin:0;text-align:right;font-weight:550;overflow-wrap:anywhere}
+
+.history-plots{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.history-plot{border:1px solid var(--line);border-radius:8px;padding:12px;min-width:0}
+.history-plot h3{margin:0 0 8px;font-size:13px;font-weight:600}
+.history-plot svg{display:block;width:100%;height:auto}.history-grid{fill:none;stroke:var(--line);stroke-width:1}
+.history-values{fill:none;stroke:var(--blue);stroke-width:1.3}
+.history-axis{display:flex;justify-content:space-between;font-size:10px;color:var(--muted)}
+@media(max-width:800px){.history-plots{grid-template-columns:1fr}}

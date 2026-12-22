@@ -31,6 +31,7 @@ pub struct AppState {
     login_slots: Semaphore,
     subscription_slot: Semaphore,
     host_metrics_slots: Semaphore,
+    host_history: Arc<crate::host_metrics::History>,
     runtime: Mutex<Engines>,
 }
 struct Engines {
@@ -104,6 +105,7 @@ impl AppState {
             login_slots: Semaphore::new(2),
             subscription_slot: Semaphore::new(1),
             host_metrics_slots: Semaphore::new(2),
+            host_history: crate::host_metrics::History::start(),
             runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard),mtproto:mtproto::MtprotoRuntime::new(mtproto),tuic:tuic::TuicRuntime::new(tuic),awg:awg::AwgRuntime::new(awg),hy2:hy2::Hy2Runtime::new(hy2),wg:awg::AwgRuntime::new_wireguard(wg),forward:forward::ForwardRuntime::new(forward)}),
         }))
     }
@@ -212,6 +214,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/auth/password", post(rotate_password))
         .route("/dashboard", get(dashboard))
         .route("/dashboard/host", get(host_metrics))
+        .route("/dashboard/host/history", get(host_history))
         .route("/network/local", get(local_network))
         .route("/network/nodes", get(network_nodes).post(network_node_create))
         .route("/network/nodes/{id}", axum::routing::put(network_node_update).delete(network_node_delete))
@@ -394,6 +397,14 @@ async fn host_metrics(
         Ok::<_, ApiError>(Json(crate::host_metrics::collect().await))
     });
     task.await.map_err(|_| ApiError::internal())?
+}
+
+async fn host_history(
+    State(s): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<connect_hub_domain::HostMetrics>>, ApiError> {
+    identity(&s, &headers).await?;
+    Ok(Json(s.host_history.snapshot().await))
 }
 
 async fn connections(

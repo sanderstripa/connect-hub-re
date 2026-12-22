@@ -1,5 +1,83 @@
 //! Bounded, read-only Linux host counters. Never execute commands or expose raw files.
 use connect_hub_domain::HostMetrics;
+use std::{collections::VecDeque, sync::Arc, time::Duration};
+use tokio::sync::Mutex;
+
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
+const WINDOW_SECONDS: i64 = 3600;
+const MAX_SAMPLES: usize = 241;
+
+#[derive(Default)]
+pub(crate) struct History {
+    samples: Mutex<VecDeque<HostMetrics>>,
+}
+
+impl History {
+    pub(crate) fn start() -> Arc<Self> {
+        let history = Arc::new(Self::default());
+        let weak = Arc::downgrade(&history);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(SAMPLE_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let Some(history) = weak.upgrade() else { break };
+                let sample = collect().await;
+                push_sample(&mut *history.samples.lock().await, sample);
+            }
+        });
+        history
+    }
+
+    pub(crate) async fn snapshot(&self) -> Vec<HostMetrics> {
+        self.samples.lock().await.iter().cloned().collect()
+    }
+}
+
+fn push_sample(history: &mut VecDeque<HostMetrics>, sample: HostMetrics) {
+    // A wall-clock correction must not make older readings appear newer.
+    if history.back().is_some_and(|last| sample.sampled_at < last.sampled_at) {
+        history.clear();
+    }
+    let cutoff = sample.sampled_at.saturating_sub(WINDOW_SECONDS);
+    while history.front().is_some_and(|first| first.sampled_at < cutoff) {
+        history.pop_front();
+    }
+    // A repeated timestamp is replaced, not fabricated as a later measurement.
+    if history.back().is_some_and(|last| last.sampled_at == sample.sampled_at) {
+        history.pop_back();
+    }
+    history.push_back(sample);
+    while history.len() > MAX_SAMPLES {
+        history.pop_front();
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    fn sample(at: i64) -> HostMetrics {
+        HostMetrics {sampled_at: at, cpu_busy_percent: Some(0), memory: None,
+            root_filesystem: None, uptime_seconds: None}
+    }
+    #[test]
+    fn bounded_history_has_no_fabricated_timestamps_and_handles_clock_changes() {
+        let mut history = VecDeque::new();
+        for at in 1..=1000 {
+            push_sample(&mut history, sample(at));
+        }
+        assert_eq!(history.len(), MAX_SAMPLES);
+        assert_eq!(history.back().unwrap().sampled_at, 1000);
+        push_sample(&mut history, sample(1000));
+        assert_eq!(history.len(), MAX_SAMPLES);
+        push_sample(&mut history, sample(4601));
+        assert_eq!(history.len(), 1);
+        push_sample(&mut history, sample(4200));
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].sampled_at, 4200);
+    }
+}
+
 
 #[cfg(target_os = "linux")]
 mod linux {
