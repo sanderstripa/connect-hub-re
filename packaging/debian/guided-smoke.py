@@ -7,6 +7,8 @@ from pathlib import Path
 import pty
 import re
 import select
+import sqlite3
+from contextlib import closing
 import ssl
 import subprocess
 import time
@@ -17,7 +19,10 @@ assert os.getenv("CONNECT_HUB_RE_DISPOSABLE_CI") == "1"
 assert os.geteuid() == 0
 assert Path("/proc/1/comm").read_text().strip() == "systemd"
 upgrade_drill = os.getenv("CONNECT_HUB_RE_CI_GUIDED_UPGRADE") == "1"
-package = "/package/fixture-before.deb" if upgrade_drill else "/package/connect-hub-re_amd64.deb"
+schema_upgrade = os.getenv("CONNECT_HUB_RE_CI_SCHEMA_UPGRADE") == "1"
+assert not schema_upgrade or upgrade_drill
+package = ("/package/fixture-schema-two.deb" if schema_upgrade else
+           "/package/fixture-before.deb" if upgrade_drill else "/package/connect-hub-re_amd64.deb")
 bootstrap = os.getenv("CONNECT_HUB_RE_CI_BOOTSTRAP")
 if bootstrap:
     command = ["bash", bootstrap]
@@ -124,7 +129,7 @@ if upgrade_drill:
     original_frontend = frontend.read_bytes()
     marker = post("/api/v1/network/nodes", {
         "name": "HTTPS upgrade fixture", "host": "upgrade.fixture.invalid", "port": 443})
-    old_package = Path("/package/fixture-before.deb")
+    old_package = Path(package)
     new_package = Path("/package/connect-hub-re_amd64.deb")
     bad_package = Path("/package/fixture-broken.deb")
 
@@ -158,6 +163,35 @@ if upgrade_drill:
     rejected = upgrade(new_package, old_package, "0" * 64)
     assert rejected.returncode != 0 and configuration.read_bytes() == before
     assert json.load(opener.open(origin + "/api/v1/auth/session", timeout=5))["username"] == username
+    if schema_upgrade:
+        old_db = base / "connect-hub.sqlite"
+
+        def verify_schema(path, versions):
+            with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+                assert db.execute("SELECT version FROM _sqlx_migrations ORDER BY version").fetchall() == [(v,) for v in versions]
+                assert db.execute("SELECT id FROM network_nodes WHERE id=?", (marker["id"],)).fetchone() == (marker["id"],)
+                exists = db.execute("SELECT count(*) FROM sqlite_schema WHERE name='saved_subscriptions' AND type='table'").fetchone()[0]
+                assert exists == int(3 in versions)
+
+        verify_schema(old_db, [1, 2])
+        old_version = subprocess.check_output(["dpkg-deb", "-f", old_package, "Version"], text=True).strip()
+        assert old_version.endswith("git340e280131b1")
+        before_copies = set(base.glob("upgrade-*.sqlite"))
+        schema_failure = upgrade(Path("/package/fixture-schema-broken.deb"), old_package)
+        assert schema_failure.returncode == 1, (schema_failure.stdout, schema_failure.stderr)
+        assert "Предыдущая версия снова отвечает" in schema_failure.stderr
+        assert configuration.read_bytes() == before
+        assert subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", "connect-hub-re"], text=True) == old_version
+        failed_copies = set(base.glob("upgrade-*.sqlite")) - before_copies
+        assert len(failed_copies) == 1
+        verify_schema(failed_copies.pop(), [1, 2, 3])
+        verify_schema(old_db, [1, 2])
+        opener = fresh_login()
+        assert marker in json.load(opener.open(origin + "/api/v1/network/nodes", timeout=5))
+        assert hashlib.sha256(cert.read_bytes()).digest() == original_tls
+        assert frontend.read_bytes() == original_frontend
+        print("Guided Debian schema upgrade: failed migrated copy kept separate, exact previous package and schema restored")
+
     success = upgrade(new_package, old_package)
     assert success.returncode == 0, (success.stdout, success.stderr)
     try:
@@ -172,6 +206,12 @@ if upgrade_drill:
     upgraded = configuration.read_bytes()
     assert all(line in upgraded.splitlines() for line in before.splitlines() if not line.startswith(b"CONNECT_HUB_DATABASE="))
     assert any(line.startswith(b"CONNECT_HUB_DATABASE=/var/lib/connect-hub-re/upgrade-") for line in upgraded.splitlines())
+    if schema_upgrade:
+        active_copy = Path(next(line.decode().split("=", 1)[1] for line in upgraded.splitlines() if line.startswith(b"CONNECT_HUB_DATABASE=")))
+        verify_schema(active_copy, [1, 2, 3])
+        verify_schema(old_db, [1, 2])
+        assert json.load(opener.open(origin + "/api/v1/subscriptions/saved", timeout=5)) == []
+        print("Guided Debian schema upgrade: exact prior binary upgraded schema 2 to 3, old database and HTTPS identity retained")
     failure = upgrade(bad_package, new_package)
     assert failure.returncode == 1, (failure.stdout, failure.stderr)
     assert "Предыдущая версия снова отвечает" in failure.stderr

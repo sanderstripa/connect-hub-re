@@ -193,6 +193,12 @@ async fn known_prior_schema_is_restored_into_a_new_file_without_modifying_source
     auth::create_admin(&previous, "admin", PASSWORD.into()).await.unwrap();
     sqlx::query("DROP TABLE saved_subscriptions").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DELETE FROM _sqlx_migrations WHERE version=3").execute(previous.sqlite().unwrap()).await.unwrap();
+    // Explicitly checkpoint the disposable prior-schema fixture before
+    // byte-comparing its main file. Pool shutdown alone does not guarantee
+    // that the WAL has been folded into the main database yet.
+    let checkpoint: (i64,i64,i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+        .fetch_one(previous.sqlite().unwrap()).await.unwrap();
+    assert_eq!(checkpoint, (0,0,0), "fixture checkpoint was incomplete");
     previous.close().await;
     let original = std::fs::read(&source).unwrap();
     let report = successful(command(&restored_path, "restore-db", "--source", &source).await);

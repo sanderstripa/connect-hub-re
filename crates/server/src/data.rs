@@ -422,8 +422,11 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
         ).fetch_all(&mut *read).await?
         .into_iter().map(|row| {
             let slot = row.slot;
+            // Validate the ordered typed selection but preserve the exact
+            // original JSON text, as for connection/client records.
+            let entries = row.entries.clone();
             Ok((slot, connect_hub_domain::SavedSubscription::try_from(row)
-                .map_err(|_| anyhow::anyhow!("invalid source subscription"))?))
+                .map_err(|_| anyhow::anyhow!("invalid source subscription"))?, entries))
         }).collect::<anyhow::Result<Vec<_>>>()?
     } else { Vec::new() };
     read.rollback().await?;
@@ -466,9 +469,9 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
             .execute(&mut *write).await
             .map_err(|_| anyhow::anyhow!("network node copy failed; transaction rolled back"))?;
     }
-    for (slot, group) in &groups {
+    for (slot, group, entries) in &groups {
         sqlx::query("INSERT INTO saved_subscriptions(slot,id,name,entries) VALUES($1,$2,$3,$4)")
-            .bind(slot).bind(&group.id).bind(&group.name).bind(serde_json::to_string(&group.entries)?)
+            .bind(slot).bind(&group.id).bind(&group.name).bind(entries)
             .execute(&mut *write).await.map_err(|_| anyhow::anyhow!("subscription copy failed; transaction rolled back"))?;
     }
     let actual:(i64,i64,i64,i64,i64)=sqlx::query_as("SELECT (SELECT COUNT(*) FROM administrators),(SELECT COUNT(*) FROM connections),(SELECT COUNT(*) FROM clients),(SELECT COUNT(*) FROM network_nodes),(SELECT COUNT(*) FROM saved_subscriptions)").fetch_one(&mut *write).await?;

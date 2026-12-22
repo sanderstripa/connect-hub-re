@@ -123,6 +123,38 @@ jobs:
           # do not run its system-wide service in this isolated test.
           docker exec re-guided-test systemctl disable --now caddy.service || true
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_GUIDED_UPGRADE=1 -e CONNECT_HUB_RE_CI_NO_CADDY_PACKAGE=1 re-guided-test python3 /packaging/guided-smoke.py
+      - name: Build exact previous schema and exercise real schema-changing HTTPS upgrade
+        run: |
+          legacy_rev=340e280131b16d0d112b147c3b25e6743188a49e
+          legacy=$(mktemp -d)
+          stage=$(mktemp -d)
+          box=re-schema-upgrade-test
+          trap 'docker logs "$box" || true; docker rm -f "$box" || true; git worktree remove --force "$legacy" || true; rm -rf "$stage"' EXIT
+          git fetch --depth=1 origin "$legacy_rev"
+          git worktree add --detach "$legacy" "$legacy_rev"
+          test "$(git -C "$legacy" rev-parse HEAD)" = "$legacy_rev"
+          export CARGO_TARGET_DIR="$PWD/target"
+          (cd "$legacy" && cargo build --locked --release -p connect-hub-server)
+          (cd "$legacy/crates/web" && trunk build --locked --release)
+          bash "$legacy/packaging/debian/build.sh" "$CARGO_TARGET_DIR/release/connect-hub" "$legacy/crates/web/dist" "0.1.0~alpha1+git${legacy_rev:0:12}" "$stage/legacy-out"
+          (cd "$stage/legacy-out" && sha256sum --check SHA256SUMS)
+          cp "$stage/legacy-out/connect-hub-re_amd64.deb" out/fixture-schema-two.deb
+          # Actual new binary, but an invalid origin that is rejected after
+          # storage has opened and migrated. Only this fixture is malformed.
+          dpkg-deb -R out/connect-hub-re_amd64.deb "$stage/schema-broken"
+          sed -i 's/^Version:.*/Version: 0.1.0~alpha1+schemafailed/' "$stage/schema-broken/DEBIAN/control"
+          sed -i '/^ExecStart=/s/$/ --origin http:\/\/invalid.fixture.invalid/' "$stage/schema-broken/usr/lib/systemd/system/connect-hub-re.service"
+          dpkg-deb --root-owner-group --build "$stage/schema-broken" out/fixture-schema-broken.deb
+          docker run -d --name "$box" --privileged --cgroupns=private --network none \
+            --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" \
+            -v "$PWD/packaging/debian:/packaging:ro" connect-hub-re-test /sbin/init
+          for i in {1..20}; do
+            docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec "$box" systemctl disable --now caddy.service || true
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_GUIDED_UPGRADE=1 \
+            -e CONNECT_HUB_RE_CI_SCHEMA_UPGRADE=1 "$box" python3 /packaging/guided-smoke.py
       - name: Install trusted HTTPS and test concurrent VLESS, Trojan and VMess from separate containers
         run: |
           fixture=$(mktemp -d)
