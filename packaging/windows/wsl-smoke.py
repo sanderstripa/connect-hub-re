@@ -224,7 +224,7 @@ def verify_https(distro, username, password):
     installed = wsl(distro, "/usr/bin/dpkg-query", "-W", "-f=${Version}", "connect-hub-re").decode().strip()
     if rows["connect-hub-re"]["installed"] != installed:
         raise RuntimeError("The installed package version was not observed by the maintenance API.")
-    if not installed.endswith("+local.gitfdc3daef918c"):
+    if not installed.endswith("+local.git5cf6591f2cff"):
         raise RuntimeError("The native launcher installed an unexpected package source.")
     print("Windows-installed Debian: repeated host history and exact installed package version verified.")
 
@@ -250,6 +250,12 @@ def verify_https(distro, username, password):
     if wsl(distro, "stat", "-c", "%u:%a", updater).strip() != b"0:755":
         raise RuntimeError("The installed updater is not root controlled.")
     print("Windows-installed Debian: exact archived package and isolated root-only updater verified.")
+
+    maintenance_help = wsl(distro, "/usr/lib/connect-hub-re/connect-hub", "os-maintenance", "--help").decode()
+    for command in ("refresh", "security-direct", "upgrade-direct", "upgrade-with-dependencies"):
+        if command not in maintenance_help:
+            raise RuntimeError("The installed operator maintenance CLI is incomplete.")
+    print("Windows-installed Debian: operator APT maintenance commands available (no system updates executed).")
 
 
     caddy_version = wsl(distro, "/usr/lib/connect-hub-re/caddy", "version").decode().split()[0].removeprefix("v")
