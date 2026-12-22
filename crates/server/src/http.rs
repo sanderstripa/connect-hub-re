@@ -223,6 +223,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/network/nodes/{id}", axum::routing::put(network_node_update).delete(network_node_delete))
         .route("/subscriptions/export",post(subscription_export))
         .route("/runtime/xray", get(runtime_status).post(runtime_action))
+        .route("/runtime/xray/usage", get(xray_usage))
         .route("/network/vless", get(|state, headers| published_state(state, headers, PublishedKind::Vless))
             .post(|state, headers| seed_published(state, headers, PublishedKind::Vless)))
         .route("/network/trojan", get(|state, headers| published_state(state, headers, PublishedKind::Trojan))
@@ -675,6 +676,18 @@ async fn published_profile(
 async fn runtime_status(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Json<RuntimeStatus>, ApiError> {
     identity(&s,&headers).await?;
     Ok(Json(s.runtime.lock().await.xray.status()))
+}
+async fn xray_usage(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Json<Option<connect_hub_domain::XrayUsage>>, ApiError> {
+    identity(&s, &headers).await?;
+    let Some((generation, reader, started_at)) = s.runtime.lock().await.xray.usage_reader() else {
+        return Ok(Json(None));
+    };
+    // Do not hold the runtime/config lock while querying the child.
+    let result = reader.read(started_at).await.map_err(|e| ApiError(StatusCode::CONFLICT, e.into()))?;
+    if !s.runtime.lock().await.xray.usage_is_current(&generation) {
+        return Err(ApiError(StatusCode::CONFLICT, "Xray generation changed".into()));
+    }
+    Ok(Json(Some(result)))
 }
 async fn runtime_action(State(s): State<Arc<AppState>>, headers: HeaderMap, Json(action): Json<RuntimeAction>) -> Result<Json<RuntimeStatus>, ApiError> {
     authorize_write(&s,&headers).await?;

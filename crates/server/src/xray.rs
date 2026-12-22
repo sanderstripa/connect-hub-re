@@ -17,6 +17,7 @@ use tokio::{
 };
 use uuid::Uuid;
 mod transport;
+pub(crate) mod statistics;
 pub mod publication;
 use transport::{Settings, Security, Transport};
 
@@ -50,6 +51,8 @@ pub enum EngineError {
     Deadline,
     #[error("a client expiry deadline passed before startup")]
     CutoffReached,
+    #[error("could not prepare private Xray statistics for this candidate")]
+    Statistics,
     #[error("engine operation exceeded its timeout")]
     Timeout,
     #[error(transparent)]

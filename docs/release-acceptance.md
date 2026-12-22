@@ -49,3 +49,14 @@ clock while the panel process lives. After an observed expiry, an in-process
 wall-clock rollback does not make that key eligible again. This is not a
 persistent trusted clock across panel or host restarts; accurate system time
 is still required during service startup.
+
+Published Xray per-client accounting is a read-only view of the current
+engine generation. Random labels bind the exact active candidate to panel
+records; the private filesystem Unix socket is not exposed by the HTTPS
+frontend. The reader limits concurrent queries, output, time, and the number
+of mapped clients (4096). Absent counters stay unobserved, not fabricated
+zeroes. The panel does not collect destination or online IP information.
+Process restart clears these counters; the UI labels this boundary. This
+does not satisfy durable quotas or lifetime-usage accounting. Installed
+acceptance compares real byte totals across all three published protocols,
+an untouched client, and repeated non-reset reads.

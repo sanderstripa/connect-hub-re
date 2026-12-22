@@ -5,6 +5,7 @@ mod nodes;
 mod published_vless;
 mod host_metrics;
 mod maintenance;
+mod xray_usage;
 use network::LocalNetwork;
 use settings::{Settings, Theme};
 use connect_hub_domain::{
@@ -97,6 +98,7 @@ fn Overview() -> impl IntoView {
         {move||data.get().map(|d|view!{<div class="metrics"><div class="card"><span>"Подключения"</span><strong>{d.connections}</strong></div><div class="card"><span>"Клиенты"</span><strong>{d.clients}</strong></div><div class="card"><span>"Запрошено включение"</span><strong>{d.enabled_connections}</strong></div></div><p class="muted">"Версия "{d.version}</p>})}
         <host_metrics::HostMetricsCard/>
         <EngineControl name="Xray Core" endpoint="/runtime/xray" sudoku=false/>
+        <xray_usage::XrayUsageCard/>
         <EngineControl name="Sudoku Core" endpoint="/runtime/sudoku" sudoku=true/>
         <EngineControl name="MTProto · Telemt" endpoint="/runtime/mtproto" sudoku=false/>
         <EngineControl name="Hysteria2 · Shoes" endpoint="/runtime/hy2" sudoku=false/>

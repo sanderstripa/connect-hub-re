@@ -259,7 +259,10 @@ async fn runtime_requires_administrator_and_origin_even_when_unconfigured() {
     let (_directory,app,_db)=app().await;
     let path="/api/v1/runtime/xray";
     assert_eq!(call(&app,"GET",path,None,None,None).await.status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&app,"GET","/api/v1/runtime/xray/usage",None,None,None).await.status(),StatusCode::UNAUTHORIZED);
     let cookie=login(&app).await;
+    let empty: Value = body(call(&app,"GET","/api/v1/runtime/xray/usage",Some(&cookie),None,None).await).await;
+    assert!(empty.is_null());
     let observed:connect_hub_domain::RuntimeStatus=body(call(&app,"GET",path,Some(&cookie),None,None).await).await;
     assert_eq!(observed.phase,connect_hub_domain::RuntimePhase::NotConfigured);
     assert_eq!(call(&app,"POST",path,Some(&cookie),None,Some(json!("start"))).await.status(),StatusCode::FORBIDDEN);

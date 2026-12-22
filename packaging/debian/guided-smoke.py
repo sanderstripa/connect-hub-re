@@ -199,7 +199,7 @@ if publication:
     expiry_client = None
     if os.getenv("CONNECT_HUB_RE_CI_TEST_EXPIRY") == "1":
         assert not bootstrap and protocol == "all"
-        expiry = int(time.time()) + 40
+        expiry = int(time.time()) + 65
         connection_id = entries["vless"]["connection_id"]
         # Add a second VLESS key. The regular key and both other protocols
         # stay eligible, so this also exercises a mixed-lifetime engine.
@@ -313,4 +313,25 @@ if not bootstrap:
         raise AssertionError("the installation password still worked after rotation")
     with login_with(opener, new_password) as response:
         assert json.load(response)["username"] == username
+        fixture_cookie = response.headers["Set-Cookie"].split(";", 1)[0]
+    if publication and expiry_client is not None:
+        usage_url = origin + "/api/v1/runtime/xray/usage"
+        try:
+            urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context)).open(usage_url, timeout=5).close()
+        except urllib.error.HTTPError as error:
+            assert error.code == 401
+        else:
+            raise AssertionError("traffic statistics unexpectedly accessible without a session")
+        with opener.open(usage_url, timeout=8) as response:
+            initial_usage = json.load(response)
+            assert response.headers["Cache-Control"] == "no-store"
+        assert len(initial_usage["clients"]) == len(entries) + 1
+        assert all(not row["uplink_bytes"] and not row["downlink_bytes"] for row in initial_usage["clients"])
+        # Keep only a temporary test session inside the disposable server;
+        # no token is printed, passed in arguments or exported to a client.
+        temporary = {"cookie": fixture_cookie, "generation": initial_usage["generation"],
+            "entries": list(entries.values()), "unobserved": expiry_client["id"]}
+        fd = os.open("/var/tmp/re-ci-usage-session", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(temporary, stream)
     print("Installed Debian password rotation: both old HTTPS sessions revoked; only replacement password logged in")

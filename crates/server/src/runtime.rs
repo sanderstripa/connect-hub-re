@@ -117,6 +117,7 @@ struct SupervisedEngine {
     task: JoinHandle<End>,
     unix_cutoff: Option<i64>,
     generation: Arc<()>,
+    statistics: Option<Arc<xray::statistics::Reader>>,
 }
 impl SupervisedEngine {
     async fn start(
@@ -124,6 +125,7 @@ impl SupervisedEngine {
         config: &serde_json::Value,
         unix_cutoff: Option<i64>,
         effective_now: SystemTime,
+        statistics: Option<Arc<xray::statistics::Reader>>,
     ) -> Result<Self, EngineError> {
         let deadline = unix_cutoff
             .map(|cutoff| Deadline::new(cutoff, effective_now))
@@ -136,7 +138,9 @@ impl SupervisedEngine {
         let (report, end) = watch::channel(None);
         // Own the child independently of the HTTP/configuration mutex. No API read,
         // disconnected client, or candidate validation can delay expiry.
+        let statistics_lifetime = statistics.clone();
         let task = tokio::spawn(async move {
+            let _statistics_lifetime = statistics_lifetime;
             let expires = async {
                 match deadline {
                     Some(cutoff) => cutoff.wait().await,
@@ -165,6 +169,7 @@ impl SupervisedEngine {
             task,
             unix_cutoff,
             generation: Arc::new(()),
+            statistics,
         };
         sleep(Duration::from_millis(300)).await;
         if let Some(reason) = result.observed_end() {
@@ -352,6 +357,17 @@ impl Runtime {
         self.status().phase == RuntimePhase::Running
     }
 
+    pub(crate) fn usage_reader(&mut self) -> Option<(Arc<()>, Arc<xray::statistics::Reader>, i64)> {
+        self.status();
+        let engine = self.engine.as_ref()?;
+        Some((engine.generation.clone(), engine.statistics.clone()?, self.status.started_at?))
+    }
+
+    pub(crate) fn usage_is_current(&mut self, generation: &Arc<()>) -> bool {
+        self.status();
+        self.engine.as_ref().is_some_and(|engine| Arc::ptr_eq(&engine.generation, generation))
+    }
+
     pub async fn action(
         &mut self,
         db: &Store,
@@ -379,11 +395,17 @@ impl Runtime {
         } else {
             crate::now()
         };
-        let (config, cutoff) = match &self.publication {
+        let (mut config, cutoff) = match &self.publication {
             Some(deployment) => deployment.plan(&records, now),
             None => xray::render_local(&records, now).map(|config| (config, None)),
         }
         .map_err(|err| err.to_string())?;
+        // A separate directory and opaque labels for each exact candidate.
+        // Local adapters without published HTTPS routes retain their previous configuration.
+        let statistics = if self.publication.is_some() {
+            Some(Arc::new(xray::statistics::Reader::prepare(&binary, &mut config, &records, now)
+                .map_err(|err| err.to_string())?))
+        } else { None };
         // Never interrupt the old process merely because a candidate is invalid.
         xray::verify(&binary, &config)
             .await
@@ -399,7 +421,7 @@ impl Runtime {
         // Re-sample after validation and old-process shutdown. This also accounts
         // for an expiry observed while those operations were in flight.
         let effective_now = self.expiry_clock.sample();
-        match SupervisedEngine::start(&binary, &config, cutoff, effective_now).await {
+        match SupervisedEngine::start(&binary, &config, cutoff, effective_now, statistics).await {
             Ok(engine) => {
                 self.engine = Some(engine);
                 self.status = RuntimeStatus {
@@ -513,7 +535,7 @@ mod tests {
                 {"action":"allow", "ip":["127.0.0.1/32"],"port":target_port,"network":"tcp"}]}}]
         });
         let cutoff = crate::now() + 6;
-        let mut engine = SupervisedEngine::start(&binary, &config, Some(cutoff), SystemTime::now())
+        let mut engine = SupervisedEngine::start(&binary, &config, Some(cutoff), SystemTime::now(), None)
             .await
             .unwrap();
         let mut stream = timeout(
@@ -572,7 +594,7 @@ mod tests {
         assert!(engine.observed_end() == Some(End::Expired));
         assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
         assert!(matches!(
-            SupervisedEngine::start(&binary, &config, Some(cutoff), SystemTime::now()).await,
+            SupervisedEngine::start(&binary, &config, Some(cutoff), SystemTime::now(), None).await,
             Err(EngineError::CutoffReached)
         ));
         timeout(Duration::from_secs(2), echo)

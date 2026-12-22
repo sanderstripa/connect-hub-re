@@ -260,6 +260,25 @@ pub struct RuntimeStatus {
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeAction { Validate, Start, Stop, Restart }
 
+/// Current generation only. Absent counters have not been observed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct XrayClientUsage {
+    pub connection_id: String,
+    pub client_id: String,
+    pub connection_name: String,
+    pub client_name: String,
+    pub uplink_bytes: Option<u64>,
+    pub downlink_bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct XrayUsage {
+    pub generation: String,
+    pub started_at: i64,
+    pub sampled_at: i64,
+    pub clients: Vec<XrayClientUsage>,
+}
+
 /// Only returned to the authenticated administrator; never logged.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SudokuKeys {
