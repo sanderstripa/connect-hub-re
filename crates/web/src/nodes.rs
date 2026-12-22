@@ -1,4 +1,4 @@
-use crate::{api, confirm};
+use crate::{api, confirm, node_control::NodeControl};
 use connect_hub_domain::{NetworkNode, NodeDraft, NodeHealth, NodePairGrant, NodePairRequest};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
@@ -146,6 +146,7 @@ pub(crate) fn Nodes() -> impl IntoView {
                     let endpoint = display_endpoint(&node);
                     let label = node.name.clone();
                     let id = node.id.clone();
+                    let control_id=id.clone();
                     let health_id=id.clone();let health_name=label.clone();
                     let pair_id=id.clone();let pair_name=label.clone();
                     let unpair_id=id.clone();
@@ -165,6 +166,7 @@ pub(crate) fn Nodes() -> impl IntoView {
                             <button type="button" disabled=move || busy.get()
                                 on:click=move |_| remove(id.clone())>"Удалить"</button>
                         </div>
+                        <NodeControl id=control_id/>
                     </li>}
                 }).collect_view()}</ul>}.into_any()
             })}

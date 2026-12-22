@@ -86,6 +86,8 @@ async fn postgres_copy_api_runtime_and_reopen(){
     let expected_node: connect_hub_domain::NetworkNode = body(created_node).await;
     sqlx::query("INSERT INTO node_heartbeat(node_id,token_hash,origin,issued_at,expires_at) VALUES($1,$2,'https://panel.fixture.invalid:18443',10,100)")
         .bind(&expected_node.id).bind("c".repeat(64)).execute(sqlite.sqlite().unwrap()).await.unwrap();
+    sqlx::query("INSERT INTO node_control(node_id,token_hash,origin,engine,allow_changes,issued_at,expires_at) VALUES($1,$2,'https://panel.fixture.invalid:18443','xray',1,10,100)")
+        .bind(&expected_node.id).bind("d".repeat(64)).execute(sqlite.sqlite().unwrap()).await.unwrap();
     let observed_generation=uuid::Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO xray_observed_usage(client_id,generation,uplink_total,downlink_total,uplink_last,downlink_last,sampled_at) VALUES($1,$2,17,29,7,9,10)")
         .bind(&fixtures[0].1.id).bind(&observed_generation).execute(sqlite.sqlite().unwrap()).await.unwrap();
@@ -128,6 +130,8 @@ async fn postgres_copy_api_runtime_and_reopen(){
     assert_eq!(serde_json::to_value(connect_hub_server::network_policy::load(&pg).await.unwrap()).unwrap(),policy);
     let pairing_count:i64=sqlx::query_scalar("SELECT count(*) FROM node_heartbeat").fetch_one(pg.postgres().unwrap()).await.unwrap();
     assert_eq!(pairing_count,0);
+    let control_count:i64=sqlx::query_scalar("SELECT count(*) FROM node_control").fetch_one(pg.postgres().unwrap()).await.unwrap();
+    assert_eq!(control_count,0);
     let saved:(String,String)=sqlx::query_as("SELECT id,entries FROM saved_subscriptions")
         .fetch_one(pg.postgres().unwrap()).await.unwrap();
     assert_eq!(saved,(group_id,members));
@@ -149,6 +153,15 @@ async fn postgres_copy_api_runtime_and_reopen(){
     let pub_state = http::AppState::with_xray(pg.clone(), PUBLIC_ORIGIN.into(), Some("/nonexecuted/fixture/xray".into())).await.unwrap();
     pub_state.enable_xray_publication().await.unwrap();
     let pub_app = http::router(pub_state, None);
+    let node_control_path=format!("/api/v1/network/nodes/{}/control",copied[0].id);
+    let node_grant:connect_hub_domain::NodeControlGrant=body(call(&pub_app,"POST",&node_control_path,Some(&target_cookie),Some(PUBLIC_ORIGIN),
+        Some(json!({"engine":"xray","allow_changes":false,"lifetime_seconds":600}))).await).await;
+    assert_eq!(call(&pub_app,"POST",&format!("{node_control_path}/jobs"),Some(&target_cookie),Some(PUBLIC_ORIGIN),Some(json!("status"))).await.status(),StatusCode::OK);
+    let poll=Request::builder().method("POST").uri(format!("{node_control_path}/poll")).header(header::AUTHORIZATION,format!("Bearer {}",node_grant.token))
+        .header(header::CONTENT_TYPE,"application/json").body(Body::from(json!({"ack":null}).to_string())).unwrap();
+    let result=pub_app.clone().oneshot(poll).await.unwrap();
+    assert_eq!(result.status(),StatusCode::OK);let claimed:Value=body(result).await;assert_eq!(claimed["action"],"status");
+    assert_eq!(call(&pub_app,"DELETE",&node_control_path,Some(&target_cookie),Some(PUBLIC_ORIGIN),None).await.status(),StatusCode::NO_CONTENT);
     let response = call(&pub_app,"POST","/api/v1/network/vless",Some(&target_cookie),Some(PUBLIC_ORIGIN),None).await;
     assert_eq!(response.status(),StatusCode::CREATED);
     let entry:connect_hub_domain::PublishedVlessEntry=body(response).await;

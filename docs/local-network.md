@@ -151,3 +151,38 @@ does not change that policy or start automatically; a managed deployment
 must separately authorize the exact peer and local service. A system service
 may supervise the standalone unprivileged process. Do not copy CA private
 keys between nodes or enable insecure TLS validation.
+
+## Scoped remote node operations
+
+Node lifecycle control is deliberately independent of the heartbeat key.
+An administrator can issue a separate, revocable key for **one** component
+(Xray or the approved private TLS tunnel). By default it grants only a
+status request. Lifecycle changes (start, stop, restart) require explicit
+authorization both in the coordinator grant and the operator's remote node
+policy. The coordinator queues one operation at a time; the remote node
+pulls it over strictly verified HTTPS. A job expires after at most 120
+seconds, can be claimed only once, and its result is acknowledged by the
+same scoped key. A lost result is shown as unknown, never automatically
+replayed. Revocation prevents new claims, not necessarily an operation
+already received by a node. Neither key can administer the panel, select
+new destinations, read access credentials, or change host services.
+
+In the node registry, open **Удалённое управление узлом**. Choose the component
+and whether lifecycle operations are allowed. Copy the newly issued
+coordinator endpoint and store the separate key alone, with a final newline,
+in a private 0600 file on that specific node. The node administrator supplies
+a local JSON policy (absolute paths) with keys `endpoint`, `token_file`,
+`engine` (`xray` or `private-tunnel`), and `allow_changes` (boolean).
+Explicitly enable it at panel process startup using
+`serve --node-control-policy POLICY.json`. Both sides must select the same
+engine. The node's own deployment must already allow the exact coordinator
+HTTPS endpoint; this does not change firewall, routing or TLS trust.
+
+The native node polls every 15 seconds; the token is not part of arguments,
+URLs or logs, and requests cannot follow redirects or use a proxy.
+Read-only status and requested actions are limited to the node's already
+configured runtime. On rejected capability the agent stops; transient
+network failures retry without re-executing a claimed operation. An edit
+or deletion of the coordinator's node entry invalidates both capabilities.
+Snapshot restore and offline database copy deliberately omit control keys
+and jobs. A new node must be explicitly authorized again.

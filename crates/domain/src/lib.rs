@@ -582,6 +582,67 @@ pub struct NodePairGrant {
     pub expires_at: i64,
 }
 
+/// Delegated node control is separate from the health-report capability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all="kebab-case")]
+pub enum NodeControlEngine { Xray, PrivateTunnel }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all="kebab-case")]
+pub enum NodeControlAction { Status, Start, Stop, Restart }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all="kebab-case")]
+pub enum NodeControlOutcome { Ok, Denied, Failed }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeControlResult {
+    pub outcome: NodeControlOutcome,
+    pub phase: Option<RuntimePhase>,
+    pub active: Option<usize>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeControlJob {
+    pub id: String,
+    pub engine: NodeControlEngine,
+    pub action: NodeControlAction,
+    pub expires_at: i64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeControlRequest {
+    pub engine: NodeControlEngine,
+    pub allow_changes: bool,
+    pub lifetime_seconds: i64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeControlGrant {
+    pub endpoint: String,
+    pub token: String,
+    pub engine: NodeControlEngine,
+    pub allow_changes: bool,
+    pub expires_at: i64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeControlAck {
+    pub id: String,
+    pub result: NodeControlResult,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeControlPoll { pub ack: Option<NodeControlAck> }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeControlState {
+    pub node_id: String,
+    pub engine: Option<NodeControlEngine>,
+    pub allow_changes: bool,
+    pub expires_at: Option<i64>,
+    pub last_poll: Option<i64>,
+    pub job: Option<NodeControlJob>,
+    pub job_state: Option<String>,
+    pub result: Option<NodeControlResult>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublishedVlessEntry {
     pub connection_id: String,

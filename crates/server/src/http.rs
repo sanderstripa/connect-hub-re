@@ -278,6 +278,9 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/network/nodes/{id}/health",get(network_node_health))
         .route("/network/nodes/{id}/pair",post(network_node_pair).delete(network_node_unpair))
         .route("/network/nodes/{id}/heartbeat",post(network_node_heartbeat).layer(DefaultBodyLimit::max(2048)))
+        .route("/network/nodes/{id}/control",get(network_node_control_state).post(network_node_control_issue).delete(network_node_control_revoke).layer(DefaultBodyLimit::max(2048)))
+        .route("/network/nodes/{id}/control/jobs",post(network_node_control_queue).layer(DefaultBodyLimit::max(1024)))
+        .route("/network/nodes/{id}/control/poll",post(network_node_control_poll).layer(DefaultBodyLimit::max(2048)))
         .route("/subscriptions/export",post(subscription_export))
         .route("/subscriptions/published/clients",get(published_export_clients))
         .route("/subscriptions/published/export",post(published_export))
@@ -710,6 +713,89 @@ async fn network_node_heartbeat(State(s):State<Arc<AppState>>,headers:HeaderMap,
         return Err(ApiError::unauthorized());
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn network_node_control_state(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>)->Result<Json<connect_hub_domain::NodeControlState>,ApiError>{
+    identity(&s,&headers).await?;Ok(Json(crate::node_control::state(&s.db,&id,&s.origin,crate::now()).await?))
+}
+async fn network_node_control_issue(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>,Json(req):Json<connect_hub_domain::NodeControlRequest>)->Result<Json<connect_hub_domain::NodeControlGrant>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    if !s.secure_cookie{return Err(ApiError(StatusCode::CONFLICT,"node control requires HTTPS".into()));}
+    if !(60..=2592000).contains(&req.lifetime_seconds){return Err(ApiError(StatusCode::BAD_REQUEST,"invalid control lifetime".into()));}
+    Ok(Json(crate::node_control::issue(&s.db,&id,&s.origin,crate::now(),&req).await?))
+}
+async fn network_node_control_revoke(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>)->Result<StatusCode,ApiError>{
+    authorize_write(&s,&headers).await?;crate::node_control::revoke(&s.db,&id).await?;Ok(StatusCode::NO_CONTENT)
+}
+async fn network_node_control_queue(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>,Json(action):Json<connect_hub_domain::NodeControlAction>)->Result<Json<connect_hub_domain::NodeControlState>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    if !s.secure_cookie{return Err(ApiError(StatusCode::CONFLICT,"node control requires HTTPS".into()));}
+    let state=crate::node_control::queue(&s.db,&id,&s.origin,crate::now(),action).await.map_err(|e|match e{
+        crate::data::StoreError::Conflict=>ApiError(StatusCode::CONFLICT,"node-control grant inactive, insufficient scope or a job is still pending".into()),
+        other=>other.into()
+    })?;
+    Ok(Json(state))
+}
+async fn network_node_control_poll(State(s):State<Arc<AppState>>,headers:HeaderMap,uri:axum::http::Uri,Path(id):Path<String>,Json(input):Json<connect_hub_domain::NodeControlPoll>)->Result<Json<Option<connect_hub_domain::NodeControlJob>>,ApiError>{
+    if !s.secure_cookie||uri.query().is_some()||headers.contains_key(header::COOKIE)||headers.contains_key(header::ORIGIN)||
+        !uuid::Uuid::parse_str(&id).is_ok_and(|v|v.to_string()==id){return Err(ApiError::unauthorized());}
+    let authorization=headers.get_all(header::AUTHORIZATION);let mut values=authorization.iter();
+    let value=values.next().and_then(|v|v.to_str().ok()).and_then(|v|v.strip_prefix("Bearer ")).ok_or_else(ApiError::unauthorized)?;
+    if values.next().is_some(){return Err(ApiError::unauthorized());}
+    let hash=crate::node_heartbeat::fingerprint(value).ok_or_else(ApiError::unauthorized)?;
+    let _slot=s.node_heartbeat_slot.try_acquire().map_err(|_|ApiError(StatusCode::TOO_MANY_REQUESTS,"node service busy".into()))?;
+    {
+        let mut attempts=s.node_heartbeat_attempts.lock().await;let now=Instant::now();
+        while attempts.front().is_some_and(|t|now.duration_since(*t)>=Duration::from_secs(60)){attempts.pop_front();}
+        if attempts.len()>=600{return Err(ApiError(StatusCode::TOO_MANY_REQUESTS,"node service busy".into()));}
+        attempts.push_back(now);
+    }
+    let job=crate::node_control::poll(&s.db,&id,&hash,&s.origin,crate::now(),&input).await?.ok_or_else(ApiError::unauthorized)?;
+    Ok(Json(job))
+}
+pub fn start_node_control_agent(state:&Arc<AppState>,agent:crate::node_control::Agent){
+    let weak=Arc::downgrade(state);
+    tokio::spawn(async move{
+        use connect_hub_domain::{NodeControlAck,NodeControlOutcome,NodeControlResult};
+        let mut ack=None;let mut warned=false;
+        loop{
+            let Some(state)=weak.upgrade() else{break;};
+            match agent.poll(ack.clone()).await{
+                Ok(crate::node_control::AgentPoll::Ready(job))=>{
+                    warned=false;ack=None;
+                    if let Some(job)=job{
+                        let result=if agent.permitted(&job,crate::now()){
+                            execute_node_job(&state,&job).await
+                        }else{NodeControlResult{outcome:NodeControlOutcome::Denied,phase:None,active:None}};
+                        ack=Some(NodeControlAck{id:job.id,result});
+                    }
+                },
+                Ok(crate::node_control::AgentPoll::Revoked)=>{tracing::warn!("node-control capability rejected; local agent stopped");break;},
+                Err(_)=>{if !warned{tracing::warn!("node-control coordinator unavailable");warned=true;}}
+            }
+            drop(state);
+            tokio::time::sleep(Duration::from_secs(15)).await;
+        }
+    });
+}
+async fn execute_node_job(state:&Arc<AppState>,job:&connect_hub_domain::NodeControlJob)->connect_hub_domain::NodeControlResult{
+    use connect_hub_domain::{NodeControlAction as A,NodeControlEngine as E,NodeControlOutcome as O,NodeControlResult as R};
+    let failed=||R{outcome:O::Failed,phase:None,active:None};
+    let action=match job.action{A::Status=>None,A::Start=>Some(RuntimeAction::Start),A::Stop=>Some(RuntimeAction::Stop),A::Restart=>Some(RuntimeAction::Restart)};
+    let mut engines=state.runtime.lock().await;
+    if job.expires_at<=crate::now(){return R{outcome:O::Denied,phase:None,active:None};}
+    match job.engine{
+        E::PrivateTunnel=>{
+            let value=match action{None=>engines.tunnel.status(),Some(action)=>match engines.tunnel.action(action).await{Ok(v)=>v,Err(_)=>return failed()}};
+            R{outcome:O::Ok,phase:Some(value.phase),active:Some(value.active_sessions)}
+        },
+        E::Xray=>{
+            let value=match action{None=>engines.xray.status(),Some(action)=>match engines.xray.action(&state.db,action).await{Ok(v)=>v,Err(_)=>return failed()}};
+            let watch=matches!(action,Some(RuntimeAction::Start|RuntimeAction::Restart)).then(||engines.xray.expiry_watch()).flatten();
+            drop(engines);if let Some(watch)=watch{arm_xray_expiry(state,watch);}
+            R{outcome:O::Ok,phase:Some(value.phase),active:Some(value.active_connections)}
+        }
+    }
 }
 
 async fn local_network(

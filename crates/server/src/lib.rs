@@ -27,6 +27,7 @@ pub mod private_tunnel;
 
 mod nodes;
 pub mod node_heartbeat;
+pub mod node_control;
 
 pub mod snapshot;
 

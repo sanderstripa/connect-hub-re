@@ -4,6 +4,7 @@ mod network;
 mod network_policy;
 mod private_tunnel;
 mod nodes;
+mod node_control;
 mod published_vless;
 mod published_export;
 mod host_metrics;

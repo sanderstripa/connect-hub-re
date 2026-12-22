@@ -213,6 +213,7 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.type_text("input[name=node-port]", "9443").await;
         browser.click("xpath", "//button[normalize-space(.)='Сохранить узел']").await;
         browser.element("xpath", "//li[strong[normalize-space(.)='Browser fixture'] and contains(.,'browser-fixture.invalid:9443')]").await;
+        browser.element("xpath","//summary[normalize-space(.)='Удалённое управление узлом']").await;
         browser.click("xpath", "//li[strong[normalize-space(.)='Browser fixture']]//button[normalize-space(.)='Состояние']").await;
         browser.element("xpath", "//h3[contains(.,'Browser fixture') and contains(.,'Не сопряжён')]").await;
         browser.request("POST", "/refresh", Some(json!({}))).await.unwrap();

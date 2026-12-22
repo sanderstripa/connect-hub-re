@@ -79,6 +79,8 @@ async fn backup_online_wal_and_restore_with_login_but_without_prior_sessions() {
         .bind(&group_id).bind("a".repeat(64)).execute(source.sqlite().unwrap()).await.unwrap();
     sqlx::query("INSERT INTO node_heartbeat(node_id,token_hash,origin,issued_at,expires_at) VALUES(?1,?2,'https://panel.fixture.invalid:18443',10,100)")
         .bind(&node_id).bind("c".repeat(64)).execute(source.sqlite().unwrap()).await.unwrap();
+    sqlx::query("INSERT INTO node_control(node_id,token_hash,origin,engine,allow_changes,issued_at,expires_at) VALUES(?1,?2,'https://panel.fixture.invalid:18443','xray',1,10,100)")
+        .bind(&node_id).bind("d".repeat(64)).execute(source.sqlite().unwrap()).await.unwrap();
     let policy=json!({"rules":[{"action":"reject","kind":"cidr","value":"192.0.2.0/24"}],"resolvers":["192.0.2.53:53"]});
     sqlx::query("INSERT INTO xray_network_policy(slot,policy) VALUES(1,?1)").bind(policy.to_string()).execute(source.sqlite().unwrap()).await.unwrap();
     assert!(dir.path().join("live.sqlite-wal").metadata().unwrap().len() > 0);
@@ -146,6 +148,9 @@ async fn backup_online_wal_and_restore_with_login_but_without_prior_sessions() {
     let copied_pair:i64=sqlx::query_scalar("SELECT count(*) FROM node_heartbeat").fetch_one(restored.sqlite().unwrap()).await.unwrap();
     let original_pair:i64=sqlx::query_scalar("SELECT count(*) FROM node_heartbeat").fetch_one(source.sqlite().unwrap()).await.unwrap();
     assert_eq!((original_pair,copied_pair),(1,0));
+    let original_control:i64=sqlx::query_scalar("SELECT count(*) FROM node_control").fetch_one(source.sqlite().unwrap()).await.unwrap();
+    let copied_control:i64=sqlx::query_scalar("SELECT count(*) FROM node_control").fetch_one(restored.sqlite().unwrap()).await.unwrap();
+    assert_eq!((original_control,copied_control),(1,0));
     assert!(auth::identity(&restored, &session).await.is_err());
     let fresh = auth::authenticate(&restored, "admin", PASSWORD.into(), &dummy)
         .await
@@ -201,9 +206,10 @@ async fn managed_snapshot_caps_output_without_pruning_or_following_links() {
 async fn known_prior_schema_is_restored_into_a_new_file_without_modifying_source() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("schema-two.sqlite");
-    let restored_path = dir.path().join("schema-seven.sqlite");
+    let restored_path = dir.path().join("schema-eight.sqlite");
     let previous = data::open(&source).await.unwrap();
     auth::create_admin(&previous, "admin", PASSWORD.into()).await.unwrap();
+    sqlx::query("DROP TABLE node_control").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DROP TABLE xray_network_policy").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DROP TABLE node_heartbeat").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DROP TABLE xray_observed_usage").execute(previous.sqlite().unwrap()).await.unwrap();

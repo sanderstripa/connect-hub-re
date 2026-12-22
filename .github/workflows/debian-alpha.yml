@@ -167,7 +167,8 @@ jobs:
           net=re-package-vless-test
           box=re-package-vless-host
           triple_block=re-package-triple-block
-          trap 'docker exec "$box" journalctl -u connect-hub-re -u connect-hub-re-hy2.service -u connect-hub-re-tuic.service --no-pager || true; docker rm -f "$box" "$triple_block" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
+          control_node=re-package-control-node
+          trap 'docker exec "$box" journalctl -u connect-hub-re -u connect-hub-re-hy2.service -u connect-hub-re-tuic.service --no-pager || true; docker rm -f "$box" "$triple_block" "$control_node" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
           curl -fsSL https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o "$fixture/xray.zip"
           echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $fixture/xray.zip" | sha256sum --check
           unzip -q "$fixture/xray.zip" xray geoip.dat geosite.dat -d "$fixture"
@@ -303,6 +304,21 @@ jobs:
             fi
           done
           rm -- "$fixture/node-pair.json"
+          # A different control grant, claimed once by an approved independent node.
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-node-control.py prepare
+          (umask 077; docker exec "$box" cat /var/tmp/re-ci-node-control.json > "$fixture/node-control.json")
+          docker run -d --name "$control_node" --network "$net" --ip 11.78.0.7 --add-host panel.fixture.invalid:11.78.0.2 \
+            -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -v "$fixture/node-control.json:/fixture/node-control.json:ro" \
+            -v "$fixture/ca.crt:/fixture/ca.crt:ro" \
+            -v "$fixture/node-sender-package/usr/lib/connect-hub-re/connect-hub:/node-sender:ro" \
+            -v "$PWD/packaging/tests/package-node-control.py:/test.py:ro" connect-hub-re-test python3 /test.py agent
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-node-control.py await-start
+          docker exec "$control_node" python3 /test.py probe-running
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-node-control.py stop
+          docker exec "$control_node" python3 /test.py probe-stopped
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-node-control.py revoke
+          docker rm -f "$control_node"
+          rm -- "$fixture/node-control.json"
           docker exec "$box" cat /var/tmp/re-ci-published-profile-vless > "$fixture/profile"
           mkdir "$fixture/coexist-client" "$fixture/xray-client" "$fixture/barrier"
           install -m 0600 "$fixture/profile" "$fixture/xray-client/profile"

@@ -281,6 +281,8 @@ if upgrade_drill:
                 assert heartbeat_exists == int(6 in versions)
                 policy_exists = db.execute("SELECT count(*) FROM sqlite_schema WHERE name='xray_network_policy' AND type='table'").fetchone()[0]
                 assert policy_exists == int(7 in versions)
+                control_exists = db.execute("SELECT count(*) FROM sqlite_schema WHERE name='node_control' AND type='table'").fetchone()[0]
+                assert control_exists == int(8 in versions)
 
         verify_schema(old_db, [1, 2])
         old_version = subprocess.check_output(["dpkg-deb", "-f", old_package, "Version"], text=True).strip()
@@ -293,7 +295,7 @@ if upgrade_drill:
         assert subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", "connect-hub-re"], text=True) == old_version
         failed_copies = set(base.glob("upgrade-*.sqlite")) - before_copies
         assert len(failed_copies) == 1
-        verify_schema(failed_copies.pop(), [1, 2, 3, 4, 5, 6, 7])
+        verify_schema(failed_copies.pop(), [1, 2, 3, 4, 5, 6, 7, 8])
         verify_schema(old_db, [1, 2])
         opener = fresh_login()
         assert marker in json.load(opener.open(origin + "/api/v1/network/nodes", timeout=5))
@@ -317,10 +319,10 @@ if upgrade_drill:
     assert any(line.startswith(b"CONNECT_HUB_DATABASE=/var/lib/connect-hub-re/upgrade-") for line in upgraded.splitlines())
     if schema_upgrade:
         active_copy = Path(next(line.decode().split("=", 1)[1] for line in upgraded.splitlines() if line.startswith(b"CONNECT_HUB_DATABASE=")))
-        verify_schema(active_copy, [1, 2, 3, 4, 5, 6, 7])
+        verify_schema(active_copy, [1, 2, 3, 4, 5, 6, 7, 8])
         verify_schema(old_db, [1, 2])
         assert json.load(opener.open(origin + "/api/v1/subscriptions/saved", timeout=5)) == []
-        print("Guided Debian schema upgrade: exact prior binary upgraded schema 2 to 7, old database and HTTPS identity retained")
+        print("Guided Debian schema upgrade: exact prior binary upgraded schema 2 to 8, old database and HTTPS identity retained")
     current_after = pointer.read_bytes()
     assert current_after != retained
     assert current_after.decode().split()[1] == checksum(new_package)

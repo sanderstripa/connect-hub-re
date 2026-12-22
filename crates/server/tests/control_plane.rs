@@ -984,3 +984,32 @@ async fn private_tunnel_is_disabled_without_local_policy_and_admin_scope(){
     assert_eq!(call(&app,"POST",path,Some(&cookie),Some("http://other.invalid"),Some(json!("start"))).await.status(),StatusCode::FORBIDDEN);
     assert_eq!(call(&app,"POST",path,Some(&cookie),Some(ORIGIN),Some(json!("start"))).await.status(),StatusCode::CONFLICT);
 }
+
+#[tokio::test]
+async fn node_control_uses_separate_scoped_grant_and_no_admin_bearer(){
+    const HTTPS:&str="https://master.invalid:18443";
+    let dir=tempfile::tempdir().unwrap();let db=data::open(&dir.path().join("node-control.sqlite")).await.unwrap();
+    auth::create_admin(&db,"admin",PASSWORD.into()).await.unwrap();
+    let dummy=auth::hash("dummy fixture password".into()).await.unwrap();let token=auth::authenticate(&db,"admin",PASSWORD.into(),&dummy).await.unwrap();
+    let cookie=format!("{}={token}",auth::COOKIE);let server=http::router(http::AppState::new(db.clone(),HTTPS.into()).await.unwrap(),None);
+    let node:connect_hub_domain::NetworkNode=body(call(&server,"POST","/api/v1/network/nodes",Some(&cookie),Some(HTTPS),Some(json!({"name":"fixture","host":"node.invalid","port":18443}))).await).await;
+    let base=format!("/api/v1/network/nodes/{}/control",node.id);let jobs=format!("{base}/jobs");let poll=format!("{base}/poll");
+    let draft=json!({"engine":"private-tunnel","allow_changes":false,"lifetime_seconds":600});
+    assert_eq!(call(&server,"POST",&base,None,Some(HTTPS),Some(draft.clone())).await.status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&server,"POST",&base,Some(&cookie),Some(ORIGIN),Some(draft.clone())).await.status(),StatusCode::FORBIDDEN);
+    let grant:connect_hub_domain::NodeControlGrant=body(call(&server,"POST",&base,Some(&cookie),Some(HTTPS),Some(draft)).await).await;
+    assert_eq!(grant.endpoint,format!("{HTTPS}{poll}"));
+    assert_eq!(call(&server,"POST",&jobs,Some(&cookie),Some(HTTPS),Some(json!("stop"))).await.status(),StatusCode::CONFLICT);
+    assert_eq!(call(&server,"POST",&jobs,Some(&cookie),Some(HTTPS),Some(json!("status"))).await.status(),StatusCode::OK);
+    let req=|path:&str,key:&str|Request::builder().method("POST").uri(path).header(header::AUTHORIZATION,format!("Bearer {key}")).header(header::CONTENT_TYPE,"application/json").body(Body::from(json!({"ack":null}).to_string())).unwrap();
+    let wrong=server.clone().oneshot(req(&poll,&"0".repeat(64))).await.unwrap();assert_eq!(wrong.status(),StatusCode::UNAUTHORIZED);
+    let query=server.clone().oneshot(req(&format!("{poll}?x=1"),&grant.token)).await.unwrap();assert_eq!(query.status(),StatusCode::UNAUTHORIZED);
+    let result=server.clone().oneshot(req(&poll,&grant.token)).await.unwrap();assert_eq!(result.status(),StatusCode::OK);
+    let job:Value=body(result).await;assert_eq!(job["action"],"status");assert_eq!(job["engine"],"private-tunnel");
+    let response=server.clone().oneshot(Request::builder().uri("/api/v1/dashboard").header(header::AUTHORIZATION,format!("Bearer {}",grant.token)).body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(),StatusCode::UNAUTHORIZED);
+    let state:Value=body(call(&server,"GET",&base,Some(&cookie),None,None).await).await;
+    assert_eq!(state["job_state"],"claimed");assert!(!state.to_string().contains(&grant.token));
+    assert_eq!(call(&server,"DELETE",&base,Some(&cookie),Some(HTTPS),None).await.status(),StatusCode::NO_CONTENT);
+    let result=server.clone().oneshot(req(&poll,&grant.token)).await.unwrap();assert_eq!(result.status(),StatusCode::UNAUTHORIZED);
+}

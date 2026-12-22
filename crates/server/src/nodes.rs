@@ -113,6 +113,7 @@ pub(crate) async fn update(
         // An edited record requires new pairing; a reverted endpoint must not
         // resurrect the former capability or report a stale measurement.
         sqlx::query("DELETE FROM node_heartbeat WHERE node_id=$1").bind(id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM node_control WHERE node_id=$1").bind(id).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok::<Row,StoreError>(row)
     })?;
