@@ -362,7 +362,7 @@ pub async fn runtime_snapshot(
 
 /// Counts only; never export credential values or session tokens.
 #[derive(Debug,serde::Serialize)]
-pub struct CopyReport{pub administrators:usize,pub connections:usize,pub clients:usize,pub network_nodes:usize,pub sessions_not_copied:i64}
+pub struct CopyReport{pub administrators:usize,pub connections:usize,pub clients:usize,pub network_nodes:usize,pub saved_subscriptions:usize,pub sessions_not_copied:i64}
 #[derive(FromRow)]
 struct AdminRow{id:String,username:String,password_hash:String,created_at:i64}
 
@@ -385,9 +385,10 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
     let versions:Vec<(i64,bool,Vec<u8>)>=sqlx::query_as("SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version").fetch_all(&mut *read).await?;
     let migrator=sqlx::migrate!();
     let current = migrator.iter().count();
-    let has_nodes = versions.len() == current;
-    // Schema 1 predates the node registry. Its known migration is still verified.
-    let supported_length = has_nodes || (versions.len() == 1 && current == 2);
+    let has_nodes = versions.len() >= 2;
+    let has_subscriptions = versions.len() >= 3;
+    // Every supported historical migration prefix must still match exactly.
+    let supported_length = (1..=current).contains(&versions.len());
     let known_migrations = versions.iter().zip(migrator.iter()).all(|((version, success, checksum), m)| {
         *success && *version == m.version && checksum.as_slice() == m.checksum.as_ref()
     });
@@ -411,6 +412,20 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
     } else {
         Vec::new()
     };
+    let groups = if has_subscriptions {
+        let (count, bytes): (i64,i64) = sqlx::query_as(
+            "SELECT count(*), COALESCE(sum(length(CAST(id AS BLOB)) + length(CAST(name AS BLOB)) + length(CAST(entries AS BLOB))),0) FROM saved_subscriptions"
+        ).fetch_one(&mut *read).await?;
+        anyhow::ensure!(count <= 256 && bytes <= 3 * 1024 * 1024, "source subscription inventory exceeds the offline copy limit");
+        sqlx::query_as::<_, crate::saved_subscriptions::Row>(
+            "SELECT slot,id,name,entries FROM saved_subscriptions ORDER BY slot"
+        ).fetch_all(&mut *read).await?
+        .into_iter().map(|row| {
+            let slot = row.slot;
+            Ok((slot, connect_hub_domain::SavedSubscription::try_from(row)
+                .map_err(|_| anyhow::anyhow!("invalid source subscription"))?))
+        }).collect::<anyhow::Result<Vec<_>>>()?
+    } else { Vec::new() };
     read.rollback().await?;
     let ids:std::collections::HashSet<&str>=connections.iter().map(|r|r.id.as_str()).collect();
     for r in &connections{let _:Connection=r.clone().try_into().map_err(|_|anyhow::anyhow!("invalid source connection record"))?;}
@@ -426,8 +441,8 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
     let mut write=pool.begin().await?;
     // Lock all destination tables before determining emptiness: another process
     // cannot insert into any of them between this check and commit.
-    sqlx::query("LOCK TABLE administrators, sessions, connections, clients, network_nodes IN EXCLUSIVE MODE").execute(&mut *write).await?;
-    let empty:bool=sqlx::query_scalar("SELECT NOT (EXISTS(SELECT 1 FROM administrators) OR EXISTS(SELECT 1 FROM sessions) OR EXISTS(SELECT 1 FROM connections) OR EXISTS(SELECT 1 FROM clients) OR EXISTS(SELECT 1 FROM network_nodes))").fetch_one(&mut *write).await?;
+    sqlx::query("LOCK TABLE administrators, sessions, connections, clients, network_nodes, saved_subscriptions IN EXCLUSIVE MODE").execute(&mut *write).await?;
+    let empty:bool=sqlx::query_scalar("SELECT NOT (EXISTS(SELECT 1 FROM administrators) OR EXISTS(SELECT 1 FROM sessions) OR EXISTS(SELECT 1 FROM connections) OR EXISTS(SELECT 1 FROM clients) OR EXISTS(SELECT 1 FROM network_nodes) OR EXISTS(SELECT 1 FROM saved_subscriptions))").fetch_one(&mut *write).await?;
     anyhow::ensure!(empty,"PostgreSQL destination is not empty; copy refused");
     // Map database errors to messages without query values or constraint details.
     for r in &admins{
@@ -451,10 +466,15 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
             .execute(&mut *write).await
             .map_err(|_| anyhow::anyhow!("network node copy failed; transaction rolled back"))?;
     }
-    let actual:(i64,i64,i64,i64)=sqlx::query_as("SELECT (SELECT COUNT(*) FROM administrators),(SELECT COUNT(*) FROM connections),(SELECT COUNT(*) FROM clients),(SELECT COUNT(*) FROM network_nodes)").fetch_one(&mut *write).await?;
-    anyhow::ensure!(actual==(a,c,p,nodes.len() as i64),"destination counts differ; transaction rolled back");
+    for (slot, group) in &groups {
+        sqlx::query("INSERT INTO saved_subscriptions(slot,id,name,entries) VALUES($1,$2,$3,$4)")
+            .bind(slot).bind(&group.id).bind(&group.name).bind(serde_json::to_string(&group.entries)?)
+            .execute(&mut *write).await.map_err(|_| anyhow::anyhow!("subscription copy failed; transaction rolled back"))?;
+    }
+    let actual:(i64,i64,i64,i64,i64)=sqlx::query_as("SELECT (SELECT COUNT(*) FROM administrators),(SELECT COUNT(*) FROM connections),(SELECT COUNT(*) FROM clients),(SELECT COUNT(*) FROM network_nodes),(SELECT COUNT(*) FROM saved_subscriptions)").fetch_one(&mut *write).await?;
+    anyhow::ensure!(actual==(a,c,p,nodes.len() as i64,groups.len() as i64),"destination counts differ; transaction rolled back");
     write.commit().await.map_err(|_|anyhow::anyhow!("copy commit failed; inspect destination before retrying"))?;
-    Ok(CopyReport{administrators:admins.len(),connections:connections.len(),clients:clients.len(),network_nodes:nodes.len(),sessions_not_copied:sessions})
+    Ok(CopyReport{administrators:admins.len(),connections:connections.len(),clients:clients.len(),network_nodes:nodes.len(),saved_subscriptions:groups.len(),sessions_not_copied:sessions})
 }
 
 /// Atomically create the first testable published WebSocket record and its first

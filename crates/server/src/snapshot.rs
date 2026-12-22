@@ -10,9 +10,14 @@ pub struct SnapshotReport {
     pub connections: i64,
     pub clients: i64,
     pub network_nodes: i64,
+    pub saved_subscriptions: i64,
 }
 
 pub(crate) async fn validate(db: &mut SqliteConnection) -> Result<()> {
+    validate_schema(db, false).await
+}
+
+async fn validate_schema(db: &mut SqliteConnection, accept_known_prefix: bool) -> Result<()> {
     let schema: Vec<(i64, bool, Vec<u8>)> =
         sqlx::query_as("SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version")
             .fetch_all(&mut *db)
@@ -20,7 +25,7 @@ pub(crate) async fn validate(db: &mut SqliteConnection) -> Result<()> {
             .context("not a supported Rust Edition database")?;
     let migrations = sqlx::migrate!();
     ensure!(
-        schema.len() == migrations.iter().count()
+        (schema.len() == migrations.iter().count() || (accept_known_prefix && !schema.is_empty() && schema.len() < migrations.iter().count()))
             && schema
                 .iter()
                 .zip(migrations.iter())
@@ -104,7 +109,7 @@ pub async fn copy_private(source: &Path, destination: &Path) -> Result<SnapshotR
         .pragma("trusted_schema", "OFF")
         .busy_timeout(Duration::from_secs(10));
     let mut read = SqliteConnection::connect_with(&read_options).await?;
-    validate(&mut read).await?;
+    validate_schema(&mut read, true).await?;
     // SQLite takes a consistent snapshot, including committed WAL content.
     // The source is not opened for writing and the path is bound, not interpolated.
     sqlx::query("VACUUM INTO ?1")
@@ -119,12 +124,16 @@ pub async fn copy_private(source: &Path, destination: &Path) -> Result<SnapshotR
         .pragma("trusted_schema", "OFF")
         .pragma("secure_delete", "ON");
     let mut staged = SqliteConnection::connect_with(&write_options).await?;
+    validate_schema(&mut staged, true).await?;
+    // Upgrade only the private snapshot of a known older schema. The original
+    // remains untouched; any failed migration leaves no published destination.
+    sqlx::migrate!().run(&mut staged).await?;
     validate(&mut staged).await?;
     sqlx::query("DELETE FROM sessions")
         .execute(&mut staged)
         .await?;
-    let (administrators, connections, clients, network_nodes) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM administrators), (SELECT count(*) FROM connections), (SELECT count(*) FROM clients), (SELECT count(*) FROM network_nodes)",
+    let (administrators, connections, clients, network_nodes, saved_subscriptions) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM administrators), (SELECT count(*) FROM connections), (SELECT count(*) FROM clients), (SELECT count(*) FROM network_nodes), (SELECT count(*) FROM saved_subscriptions)",
     )
     .fetch_one(&mut staged)
     .await?;
@@ -145,6 +154,7 @@ pub async fn copy_private(source: &Path, destination: &Path) -> Result<SnapshotR
         connections,
         clients,
         network_nodes,
+        saved_subscriptions,
     })
 }
 

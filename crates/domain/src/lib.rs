@@ -511,6 +511,18 @@ pub struct PublishedSelection {
     pub connection_id: String,
     pub client_id: String,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedSubscriptionDraft {
+    pub name: String,
+    pub entries: Vec<PublishedSelection>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedSubscription {
+    pub id: String,
+    pub name: String,
+    pub entries: Vec<PublishedSelection>,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublishedExportChoice {
     pub selection: PublishedSelection,

@@ -71,12 +71,16 @@ async fn backup_online_wal_and_restore_with_login_but_without_prior_sessions() {
     let node_id = uuid::Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO network_nodes(id,name,host,port) VALUES(?1,'fixture node','host.invalid',18443)")
         .bind(&node_id).execute(source.sqlite().unwrap()).await.unwrap();
+    let group_id = uuid::Uuid::new_v4().to_string();
+    let members = json!([{"connection_id":connection.id,"client_id":client.id}]).to_string();
+    sqlx::query("INSERT INTO saved_subscriptions(slot,id,name,entries) VALUES(1,?1,'fixture group',?2)")
+        .bind(&group_id).bind(&members).execute(source.sqlite().unwrap()).await.unwrap();
     assert!(dir.path().join("live.sqlite-wal").metadata().unwrap().len() > 0);
 
     let report = successful(command(&live, "backup-db", "--destination", &backup).await);
     assert_eq!(
         report,
-        json!({"administrators": 1, "connections": 1, "clients": 1, "network_nodes": 1})
+        json!({"administrators": 1, "connections": 1, "clients": 1, "network_nodes": 1, "saved_subscriptions": 1})
     );
     assert_eq!(auth::identity(&source, &session).await.unwrap(), "admin");
     let hash_before = std::fs::read(&backup).unwrap();
@@ -126,6 +130,9 @@ async fn backup_online_wal_and_restore_with_login_but_without_prior_sessions() {
             .unwrap(),
         node_id
     );
+    let saved: (String,String) = sqlx::query_as("SELECT id,entries FROM saved_subscriptions")
+        .fetch_one(restored.sqlite().unwrap()).await.unwrap();
+    assert_eq!(saved,(group_id,members));
     assert!(auth::identity(&restored, &session).await.is_err());
     let fresh = auth::authenticate(&restored, "admin", PASSWORD.into(), &dummy)
         .await
@@ -175,4 +182,26 @@ async fn managed_snapshot_caps_output_without_pruning_or_following_links() {
     assert!(String::from_utf8_lossy(&capped.stderr).contains("managed backup limit reached"));
     assert_eq!(fs::read(&first).unwrap(), original);
     assert_eq!(fs::read_dir(&vault).unwrap().count(), 15); // 14 snapshots plus the lock.
+}
+
+#[tokio::test]
+async fn known_prior_schema_is_restored_into_a_new_file_without_modifying_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("schema-two.sqlite");
+    let restored_path = dir.path().join("schema-three.sqlite");
+    let previous = data::open(&source).await.unwrap();
+    auth::create_admin(&previous, "admin", PASSWORD.into()).await.unwrap();
+    sqlx::query("DROP TABLE saved_subscriptions").execute(previous.sqlite().unwrap()).await.unwrap();
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version=3").execute(previous.sqlite().unwrap()).await.unwrap();
+    previous.close().await;
+    let original = std::fs::read(&source).unwrap();
+    let report = successful(command(&restored_path, "restore-db", "--source", &source).await);
+    assert_eq!(report["saved_subscriptions"], 0);
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    let restored = data::open(&restored_path).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM saved_subscriptions")
+        .fetch_one(restored.sqlite().unwrap()).await.unwrap();
+    assert_eq!(count,0);
+    let hash = auth::hash("dummy fixture password".into()).await.unwrap();
+    assert!(auth::authenticate(&restored, "admin", PASSWORD.into(), &hash).await.is_ok());
 }

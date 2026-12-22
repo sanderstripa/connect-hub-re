@@ -13,4 +13,10 @@ Treat the response as private credentials. Responses use no-store; no links or p
 
 The connection workspace includes an Export action for an individual client, with only the formats available for its protocol. It renders QR as a local image without inserting SVG markup. Multi-client selection remains available via the API only.
 
-Still pending: Xray share links and corresponding QR, managed subscription records and revocable client-facing fetch credentials, native application integration/compatibility, multi-client export UI, and public deployment. No public anonymous endpoint is added by this stage.
+## Published HTTPS selections
+
+For configured trusted HTTPS VLESS, VMess and Trojan routes, the Network workspace and private API support ordered links, Base64 and single-client QR. `GET /api/v1/subscriptions/published/clients` lists only eligible record IDs and display metadata; `POST /api/v1/subscriptions/published/export` requires the existing session and exact Origin. These endpoints use the configured origin, with no arbitrary server address or TLS override.
+
+Saved selections are private administrator records (up to 256 groups, up to 16 distinct clients per group). `GET /api/v1/subscriptions/saved` lists metadata, `POST` creates an explicit ordered selection, `DELETE /api/v1/subscriptions/saved/{id}` removes only the selection, and `POST /api/v1/subscriptions/saved/{id}/export` accepts only the desired format. Every export revalidates the current eligible clients and exact publication origin; no partial response if a member is missing or expired. Groups contain only IDs and names, not profile credentials. They persist across restarts, private SQLite snapshots and offline SQLite-to-PostgreSQL copies. This is not a permanent public subscription link.
+
+Still pending: time-limited revocable client-facing fetch credentials, multi-protocol saved exports beyond configured HTTPS routes, and public deployment. There is no anonymous subscription endpoint.

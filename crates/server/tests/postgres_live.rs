@@ -84,6 +84,10 @@ async fn postgres_copy_api_runtime_and_reopen(){
         Some(json!({"name":"fixture node","host":"registry-fixture.invalid","port":443}))).await;
     assert_eq!(created_node.status(), StatusCode::CREATED);
     let expected_node: connect_hub_domain::NetworkNode = body(created_node).await;
+    let group_id=uuid::Uuid::new_v4().to_string();
+    let members=json!([{"connection_id":fixtures[0].0.id,"client_id":fixtures[0].1.id}]).to_string();
+    sqlx::query("INSERT INTO saved_subscriptions(slot,id,name,entries) VALUES(1,$1,'fixture group',$2)")
+        .bind(&group_id).bind(&members).execute(sqlite.sqlite().unwrap()).await.unwrap();
     let before=data::runtime_snapshot(&sqlite).await.unwrap();
     let checkpoint:(i64,i64,i64)=sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)").fetch_one(sqlite.sqlite().unwrap()).await.unwrap();
     assert_eq!(checkpoint.0,0,"fixture WAL checkpoint was busy");
@@ -104,6 +108,10 @@ async fn postgres_copy_api_runtime_and_reopen(){
 
     let report=data::copy_sqlite_to_postgres(&source,&pg).await.unwrap();
     assert_eq!(report.network_nodes, 1);
+    assert_eq!(report.saved_subscriptions, 1);
+    let saved:(String,String)=sqlx::query_as("SELECT id,entries FROM saved_subscriptions")
+        .fetch_one(pg.postgres().unwrap()).await.unwrap();
+    assert_eq!(saved,(group_id,members));
     let target_app = http::router(http::AppState::new(pg.clone(), ORIGIN.into()).await.unwrap(), None);
     let target_cookie = login(&target_app).await;
     let copied: Vec<connect_hub_domain::NetworkNode> = body(call(
@@ -118,6 +126,21 @@ async fn postgres_copy_api_runtime_and_reopen(){
     assert!(data::copy_sqlite_to_postgres(&source,&pg).await.is_err(),"nonempty destination overwritten");
     assert_eq!(before,data::runtime_snapshot(&pg).await.unwrap());
 
+    const PUBLIC_ORIGIN: &str = "https://panel.fixture.invalid:18443";
+    let pub_state = http::AppState::with_xray(pg.clone(), PUBLIC_ORIGIN.into(), Some("/nonexecuted/fixture/xray".into())).await.unwrap();
+    pub_state.enable_xray_publication().await.unwrap();
+    let pub_app = http::router(pub_state, None);
+    let response = call(&pub_app,"POST","/api/v1/network/vless",Some(&target_cookie),Some(PUBLIC_ORIGIN),None).await;
+    assert_eq!(response.status(),StatusCode::CREATED);
+    let entry:connect_hub_domain::PublishedVlessEntry=body(response).await;
+    let group=call(&pub_app,"POST","/api/v1/subscriptions/saved",Some(&target_cookie),Some(PUBLIC_ORIGIN),Some(json!({"name":"PG private fixture","entries":[entry.clone()]}))).await;
+    assert_eq!(group.status(),StatusCode::CREATED);
+    let group:Value=body(group).await;
+    let group_path=format!("/api/v1/subscriptions/saved/{}",group["id"].as_str().unwrap());
+    let export:Value=body(call(&pub_app,"POST",&format!("{group_path}/export"),Some(&target_cookie),Some(PUBLIC_ORIGIN),Some(json!({"format":"links"}))).await).await;
+    assert!(export["data"].as_str().unwrap().starts_with("vless://"));
+    assert_eq!(call(&pub_app,"DELETE",&group_path,Some(&target_cookie),Some(PUBLIC_ORIGIN),None).await.status(),StatusCode::NO_CONTENT);
+    data::delete_connection(&pg,&entry.connection_id).await.unwrap();
     let target_socket=TcpListener::bind("127.0.0.1:0").await.unwrap();let echo_addr=target_socket.local_addr().unwrap();
     let echo_task=tokio::spawn(async move{let (mut s,_)=target_socket.accept().await.unwrap();let (mut r,mut w)=s.split();tokio::io::copy(&mut r,&mut w).await.unwrap();});
     let options=ForwardOptions{local_targets:vec![echo_addr]};

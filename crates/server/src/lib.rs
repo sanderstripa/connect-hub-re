@@ -29,3 +29,5 @@ pub mod snapshot;
 mod host_metrics;
 
 mod maintenance;
+
+mod saved_subscriptions;

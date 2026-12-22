@@ -237,6 +237,17 @@ if publication:
         result = post(export_url, {"format": "qr", "entries": selection[:1]})
         assert result["data"].startswith("<svg")
         print("Installed Debian private published export: exact ordered client links and Base64, single QR, metadata only in choice list")
+        saved_url = "/api/v1/subscriptions/saved"
+        saved = post(saved_url, {"name": "Disposable private group", "entries": selection})
+        assert saved["entries"] == selection
+        assert json.load(opener.open(origin + saved_url, timeout=5)) == [saved]
+        assert post(f'{saved_url}/{saved["id"]}/export', {"format": "links"})["data"] == expected
+        assert base64.b64decode(post(f'{saved_url}/{saved["id"]}/export', {"format": "base64"})["data"]).decode() == expected
+        with opener.open(urllib.request.Request(origin + f'{saved_url}/{saved["id"]}',
+                headers={"Origin": origin}, method="DELETE"), timeout=5) as response:
+            assert response.status == 204
+        assert json.load(opener.open(origin + saved_url, timeout=5)) == []
+        print("Installed Debian saved subscriptions: authenticated ordered export and selection deletion verified")
     if expiry_client is not None:
         path = "/api/v1/connections/{connection_id}/clients/{id}/published-vless".format(**expiry_client)
         profile = post(path, None)

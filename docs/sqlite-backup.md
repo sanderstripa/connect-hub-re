@@ -24,7 +24,9 @@ runuser -u connect-hub-re -- /usr/lib/connect-hub-re/connect-hub \
 ```
 
 The command verifies the known schema, database integrity and foreign keys,
-and refuses to overwrite an existing file or link. The output shows counts,
+and refuses to overwrite an existing file or link. A known older Rust Edition
+schema is upgraded only in the private destination copy; unknown migrations
+are refused. Saved subscription selections are retained. The output shows counts,
 not passwords or keys. Administrator credentials and connection secrets remain
 in the protected database file, but current web sessions are excluded. Sign
 in again when using a restored instance. Treat the backup as sensitive; do

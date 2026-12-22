@@ -224,6 +224,9 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/subscriptions/export",post(subscription_export))
         .route("/subscriptions/published/clients",get(published_export_clients))
         .route("/subscriptions/published/export",post(published_export))
+        .route("/subscriptions/saved", get(saved_subscriptions).post(saved_subscription_create))
+        .route("/subscriptions/saved/{id}", axum::routing::delete(saved_subscription_delete))
+        .route("/subscriptions/saved/{id}/export", post(saved_subscription_export))
         .route("/runtime/xray", get(runtime_status).post(runtime_action))
         .route("/runtime/xray/usage", get(xray_usage))
         .route("/network/vless", get(|state, headers| published_state(state, headers, PublishedKind::Vless))
@@ -964,4 +967,46 @@ async fn published_export(State(s): State<Arc<AppState>>, headers: HeaderMap, Js
         ApiError(status, e.to_string())
     })?;
     Ok(Json(result))
+}
+
+async fn saved_subscriptions(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Json<Vec<connect_hub_domain::SavedSubscription>>, ApiError> {
+    identity(&s, &headers).await?;
+    Ok(Json(crate::saved_subscriptions::list(&s.db).await?))
+}
+
+async fn saved_subscription_create(State(s): State<Arc<AppState>>, headers: HeaderMap, Json(draft): Json<connect_hub_domain::SavedSubscriptionDraft>) -> Result<impl IntoResponse, ApiError> {
+    authorize_write(&s, &headers).await?;
+    let draft = crate::saved_subscriptions::normalize(draft)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.into()))?;
+    let _slot = s.subscription_slot.try_acquire().map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "another profile export is in progress".into()))?;
+    let mut engines = s.runtime.lock().await;
+    let snapshot = data::runtime_snapshot(&s.db).await?;
+    let now = engines.xray.publication_now();
+    let publication = engines.xray.publication().ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
+    let choices = subscription::published::choices(publication, &snapshot, now)
+        .map_err(|e| ApiError(StatusCode::CONFLICT, e.to_string()))?;
+    if !draft.entries.iter().all(|entry| choices.iter().any(|choice| &choice.selection == entry)) {
+        return Err(ApiError(StatusCode::NOT_FOUND, "selection is no longer available".into()));
+    }
+    Ok((StatusCode::CREATED, Json(crate::saved_subscriptions::create(&s.db, draft).await?)))
+}
+
+async fn saved_subscription_delete(State(s): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
+    authorize_write(&s, &headers).await?;
+    crate::saved_subscriptions::delete(&s.db, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedExportFormat {
+    format: connect_hub_domain::PublishedExportFormat,
+}
+
+async fn saved_subscription_export(State(s): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>, Json(input): Json<SavedExportFormat>) -> Result<Json<connect_hub_domain::PublishedExport>, ApiError> {
+    authorize_write(&s, &headers).await?;
+    let selected = crate::saved_subscriptions::read(&s.db, &id).await?;
+    published_export(State(s), headers, Json(connect_hub_domain::PublishedExportRequest {
+        format: input.format, entries: selected.entries,
+    })).await
 }

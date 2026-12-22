@@ -1,11 +1,14 @@
 use crate::{api, qr_image_url};
-use connect_hub_domain::{PublishedExport, PublishedExportFormat as Format, PublishedExportRequest, PublishedExportState, PublishedSelection};
+use connect_hub_domain::{PublishedExport, PublishedExportFormat as Format, PublishedExportRequest, PublishedExportState, PublishedSelection, SavedSubscription, SavedSubscriptionDraft};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
 #[component]
 pub(crate) fn PublishedExportCard() -> impl IntoView {
     let state = RwSignal::new(None::<PublishedExportState>);
+    let groups = RwSignal::new(Vec::<SavedSubscription>::new());
+    let groups_loaded = RwSignal::new(false);
+    let name = RwSignal::new(String::new());
     let selection = RwSignal::new(Vec::<PublishedSelection>::new());
     let format = RwSignal::new(Format::Links);
     let output = RwSignal::new(None::<PublishedExport>);
@@ -18,9 +21,14 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
         selection.set(Vec::new());
         output.set(None);
         state.set(None);
+        groups_loaded.set(false);
         spawn_local(async move {
             match api::get::<PublishedExportState>("/subscriptions/published/clients").await {
                 Ok(data) => { let _ = state.try_set(Some(data)); }
+                Err(message) => { let _ = error.try_set(message); }
+            }
+            match api::get::<Vec<SavedSubscription>>("/subscriptions/saved").await {
+                Ok(data) => { let _ = groups.try_set(data); let _ = groups_loaded.try_set(true); }
                 Err(message) => { let _ = error.try_set(message); }
             }
             let _ = busy.try_set(false);
@@ -39,6 +47,24 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
         spawn_local(async move {
             match api::post::<PublishedExport,_>("/subscriptions/published/export", &request).await {
                 Ok(value) => { let _ = output.try_set(Some(value)); }
+                Err(message) => { let _ = error.try_set(message); }
+            }
+            let _ = busy.try_set(false);
+        });
+    };
+    let save = move |_| {
+        if busy.get_untracked() || !groups_loaded.get_untracked() { return; }
+        let draft = SavedSubscriptionDraft { name: name.get_untracked(), entries: selection.get_untracked() };
+        if draft.name.trim().is_empty() || draft.entries.is_empty() || draft.entries.len() > 16 { return; }
+        busy.set(true);
+        output.set(None);
+        error.set(String::new());
+        spawn_local(async move {
+            match api::post::<SavedSubscription,_>("/subscriptions/saved", &draft).await {
+                Ok(group) => {
+                    let _ = groups.try_update(|rows| rows.push(group));
+                    let _ = name.try_set(String::new());
+                }
                 Err(message) => { let _ = error.try_set(message); }
             }
             let _ = busy.try_set(false);
@@ -99,8 +125,70 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                     <div class="actions">
                         <button class="primary" type="button" disabled=move || busy.get() || selection.get().is_empty() on:click=generate>"Экспортировать выбранных"</button>
                     </div>
+                    <label>"Название для сохранения"
+                        <input type="text" maxlength="80" prop:value=move || name.get() disabled=move || busy.get()
+                            on:input=move |e| name.set(event_target_value(&e))/>
+                    </label>
+                    <div class="actions">
+                        <button type="button" disabled=move || busy.get() || !groups_loaded.get() || name.get().trim().is_empty() || selection.get().is_empty()
+                            on:click=save>"Сохранить подборку"</button>
+                    </div>
                 }.into_any()
             })}
+            <h3>"Сохранённые подборки"</h3>
+            <p class="muted">"Подборка хранит только выбранные записи. Удаление подборки не удаляет клиентов. Данные выдаются только после входа."</p>
+            {move || if !groups_loaded.get() {
+                view!{<p class="muted">{move || if busy.get() { "Загрузка подборок…" } else { "Список подборок не загружен." }}</p>}.into_any()
+            } else if groups.get().is_empty() {
+                view!{<p class="muted" data-saved-subscriptions-empty="true">"Нет сохранённых подборок."</p>}.into_any()
+            } else {
+                view!{<div class="component-block">
+                    {groups.get().into_iter().map(|group| {
+                        let group_id = group.id.clone();
+                        let delete_id = group.id.clone();
+                        let count = group.entries.len();
+                        let generate_saved = move |_| {
+                            if busy.get_untracked() { return; }
+                            let endpoint = format!("/subscriptions/saved/{group_id}/export");
+                            let chosen = format.get_untracked();
+                            if chosen == Format::Qr && count != 1 { return; }
+                            busy.set(true);
+                            output.set(None);
+                            error.set(String::new());
+                            spawn_local(async move {
+                                match api::post::<PublishedExport,_>(&endpoint, &serde_json::json!({"format": chosen})).await {
+                                    Ok(value) => { let _ = output.try_set(Some(value)); }
+                                    Err(message) => { let _ = error.try_set(message); }
+                                }
+                                let _ = busy.try_set(false);
+                            });
+                        };
+                        view!{
+                            <div class="component-version" data-saved-subscription=group.id>
+                                <strong>{group.name}</strong><span>{format!("Клиентов: {count}")}</span>
+                                <div class="actions">
+                                    <button type="button" disabled=move || busy.get() || (format.get() == Format::Qr && count != 1) on:click=generate_saved>"Экспортировать"</button>
+                                    <button type="button" disabled=move || busy.get() on:click=move |_| {
+                                        if busy.get_untracked() { return; }
+                                        let id = delete_id.clone();
+                                        let endpoint = format!("/subscriptions/saved/{id}");
+                                        output.set(None);
+                                        error.set(String::new());
+                                        busy.set(true);
+                                        spawn_local(async move {
+                                            match api::delete(&endpoint).await {
+                                                Ok(()) => { let _ = groups.try_update(|rows| rows.retain(|row| row.id != id)); }
+                                                Err(message) => { let _ = error.try_set(message); }
+                                            }
+                                            let _ = busy.try_set(false);
+                                        });
+                                    }>"Удалить подборку"</button>
+                                </div>
+                            </div>
+                        }
+                    }).collect_view()}
+                </div>}.into_any()
+            }}
             {move || output.get().map(|value| view!{
                 <div class="export-output">
                     <p class="muted">"Данные содержат ключи доступа. Передавайте их только владельцам выбранных устройств."</p>
