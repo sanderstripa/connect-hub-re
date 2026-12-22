@@ -27,3 +27,5 @@ mod nodes;
 pub mod snapshot;
 
 mod host_metrics;
+
+mod maintenance;

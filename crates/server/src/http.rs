@@ -31,6 +31,7 @@ pub struct AppState {
     login_slots: Semaphore,
     subscription_slot: Semaphore,
     host_metrics_slots: Semaphore,
+    maintenance_slot: Semaphore,
     host_history: Arc<crate::host_metrics::History>,
     runtime: Mutex<Engines>,
 }
@@ -105,6 +106,7 @@ impl AppState {
             login_slots: Semaphore::new(2),
             subscription_slot: Semaphore::new(1),
             host_metrics_slots: Semaphore::new(2),
+            maintenance_slot: Semaphore::new(1),
             host_history: crate::host_metrics::History::start(),
             runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard),mtproto:mtproto::MtprotoRuntime::new(mtproto),tuic:tuic::TuicRuntime::new(tuic),awg:awg::AwgRuntime::new(awg),hy2:hy2::Hy2Runtime::new(hy2),wg:awg::AwgRuntime::new_wireguard(wg),forward:forward::ForwardRuntime::new(forward)}),
         }))
@@ -215,6 +217,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/dashboard", get(dashboard))
         .route("/dashboard/host", get(host_metrics))
         .route("/dashboard/host/history", get(host_history))
+        .route("/maintenance/components", get(component_inventory))
         .route("/network/local", get(local_network))
         .route("/network/nodes", get(network_nodes).post(network_node_create))
         .route("/network/nodes/{id}", axum::routing::put(network_node_update).delete(network_node_delete))
@@ -405,6 +408,20 @@ async fn host_history(
 ) -> Result<Json<Vec<connect_hub_domain::HostMetrics>>, ApiError> {
     identity(&s, &headers).await?;
     Ok(Json(s.host_history.snapshot().await))
+}
+
+async fn component_inventory(
+    State(s): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<connect_hub_domain::ComponentInventory>, ApiError> {
+    identity(&s, &headers).await?;
+    let task = tokio::spawn(async move {
+        let _slot = s.maintenance_slot.try_acquire().map_err(|_| {
+            ApiError(StatusCode::TOO_MANY_REQUESTS, "component inventory is busy".into())
+        })?;
+        Ok::<_, ApiError>(Json(crate::maintenance::inventory().await))
+    });
+    task.await.map_err(|_| ApiError::internal())?
 }
 
 async fn connections(

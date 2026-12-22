@@ -8,6 +8,7 @@ import pty
 import re
 import select
 import ssl
+import subprocess
 import time
 import urllib.request
 import urllib.error
@@ -180,6 +181,17 @@ if not bootstrap:
     assert history[-1]["memory"]["total_bytes"] > 0
     assert history[-1]["root_filesystem"]["total_bytes"] > 0
     print("Installed Debian host history: authenticated repeated in-process samples")
+    versions = json.load(opener.open(origin + "/api/v1/maintenance/components", timeout=30))
+    rows = {row["id"]: row for row in versions["items"]}
+    for name in ("connect-hub-re", "caddy", "base-files"):
+        installed = subprocess.check_output(
+            ["/usr/bin/dpkg-query", "-W", "-f=${Version}", name]).decode()
+        assert rows[name]["installed"] == installed, f"installed package version not observed: {name}"
+    if publication:
+        assert rows["xray"]["installed"] == "26.11.9"
+        assert rows["xray"]["state"] == "verified"
+    print("Installed Debian maintenance inventory: exact dpkg component versions and verified managed Xray where enabled")
+
     independent = urllib.request.build_opener(
         urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context),
         urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))

@@ -79,6 +79,7 @@ pub(crate) fn Settings(
             <p>"Текущий логин: " <strong>{username}</strong></p>
             <PasswordForm session rotation_notice/>
         </section>
+        <crate::maintenance::ComponentVersions/>
     }
 }
 

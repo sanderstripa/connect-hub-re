@@ -13,3 +13,8 @@
 .history-values{fill:none;stroke:var(--blue);stroke-width:1.3}
 .history-axis{display:flex;justify-content:space-between;font-size:10px;color:var(--muted)}
 @media(max-width:800px){.history-plots{grid-template-columns:1fr}}
+
+.component-block{padding:10px 0;border-top:1px solid var(--line);margin-top:10px}
+.component-block h3{margin:8px 0;font-size:14px}.component-version{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:center;gap:12px;padding:8px 0;overflow-wrap:anywhere}
+.component-version small{display:block;color:var(--muted);font-size:11px;margin-bottom:3px}
+@media(max-width:800px){.component-version{grid-template-columns:repeat(2,minmax(0,1fr))}}

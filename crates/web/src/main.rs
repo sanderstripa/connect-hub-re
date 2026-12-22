@@ -4,6 +4,7 @@ mod network;
 mod nodes;
 mod published_vless;
 mod host_metrics;
+mod maintenance;
 use network::LocalNetwork;
 use settings::{Settings, Theme};
 use connect_hub_domain::{

@@ -684,3 +684,18 @@ async fn host_history_is_authenticated_and_contains_real_bounded_samples() {
     }
     panic!("background host history never produced a sample");
 }
+
+
+#[tokio::test]
+async fn maintenance_inventory_is_auth_only_and_uses_a_fixed_component_list() {
+    let (_directory, app, _) = app().await;
+    let endpoint = "/api/v1/maintenance/components";
+    assert_eq!(call(&app, "GET", endpoint, None, None, None).await.status(), StatusCode::UNAUTHORIZED);
+    let cookie = login(&app).await;
+    let response = call(&app, "GET", endpoint, Some(&cookie), None, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let data: connect_hub_domain::ComponentInventory = serde_json::from_value(body(response).await).unwrap();
+    assert!(data.checked_at > 0 && !data.panel_version.is_empty());
+    assert!(data.items.iter().any(|row| row.id == "connect-hub-re"));
+    assert!(data.items.len() <= 6);
+}

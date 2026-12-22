@@ -211,6 +211,9 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.click("xpath", "//button[normalize-space(.)='Настройки']").await;
         browser.element("xpath", "//h1[normalize-space(.)='Настройки']").await;
         browser.element("xpath", "//section[@aria-labelledby='account-heading']//strong[normalize-space(.)='admin']").await;
+        browser.click("xpath", "//button[normalize-space(.)='Проверить версии']").await;
+        browser.element("css selector", "[data-component=connect-hub-re]").await;
+
         browser.click("xpath", "//button[normalize-space(.)='Светлая тема']").await;
         browser.element("xpath", "//button[normalize-space(.)='Светлая тема' and @aria-pressed='true']").await;
         browser.element("css selector", "main.app:not(.dark)").await;

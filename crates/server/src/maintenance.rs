@@ -1,0 +1,160 @@
+//! Strictly read-only component inventory. No network calls, APT refresh,
+//! arbitrary package names, shell commands, or privilege escalation.
+use connect_hub_domain::{ComponentInventory, ComponentVersion};
+
+const MANAGED: [(&str, &str, &str); 5] = [
+    ("connect-hub-re", "panel", "Connect Hub RE"),
+    ("caddy", "network", "Caddy"),
+    ("fail2ban", "security", "Fail2ban"),
+    ("openssl", "security", "OpenSSL"),
+    ("base-files", "os", "Debian base-files"),
+];
+
+fn version_value(value: &str) -> Option<String> {
+    let v = value.trim();
+    (v.as_bytes().first().is_some_and(u8::is_ascii_digit) && v.len() <= 160 && v.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-' | b'~' | b':')
+    })).then(|| v.to_string())
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+    use std::{process::Stdio, time::Duration};
+    use tokio::{io::AsyncReadExt, process::Command, time::timeout};
+
+    const MAX_OUTPUT: u64 = 128 * 1024;
+    async fn command(exe: &str, args: &[&str]) -> Option<(i32, String)> {
+        timeout(Duration::from_secs(8), async {
+            let mut child = Command::new(exe)
+                .args(args).env_clear().env("PATH", "/usr/bin:/bin")
+                .env("LC_ALL", "C").stdin(Stdio::null()).stderr(Stdio::null())
+                .stdout(Stdio::piped()).kill_on_drop(true).spawn().ok()?;
+            let mut out = Vec::new();
+            child.stdout.take()?.take(MAX_OUTPUT + 1).read_to_end(&mut out).await.ok()?;
+            if out.len() as u64 > MAX_OUTPUT { return None; }
+            let status = child.wait().await.ok()?.code()?;
+            Some((status, String::from_utf8(out).ok()?))
+        }).await.ok().flatten()
+    }
+
+    fn policy_for(output: &str, package: &str) -> (Option<String>, Option<String>, bool) {
+        let header = format!("{package}:");
+        let mut lines = output.lines().skip_while(|line| *line != header).skip(1);
+        let mut installed = None;
+        let mut candidate = None;
+        let mut known = false;
+        for line in lines.by_ref() {
+            if !line.starts_with(' ') { break; }
+            if let Some(value) = line.trim().strip_prefix("Installed:") {
+                let v = value.trim();
+                installed = version_value(v);
+                known = v == "(none)" || installed.is_some();
+            }
+            if let Some(value) = line.trim().strip_prefix("Candidate:") {
+                candidate = version_value(value);
+            }
+        }
+        (installed, candidate, known)
+    }
+
+    pub(super) async fn managed() -> Vec<ComponentVersion> {
+        let mut args = vec!["-o", "Dir::Cache::pkgcache=", "-o", "Dir::Cache::srcpkgcache=", "policy"];
+        args.extend(MANAGED.iter().map(|(name, _, _)| *name));
+        let policy = command("/usr/bin/apt-cache", &args).await
+            .filter(|(status, _)| *status == 0).map(|(_, text)| text);
+        let mut query = vec!["-W", "-f=${binary:Package}\t${db:Status-Abbrev}\t${Version}\n"];
+        query.extend(MANAGED.iter().map(|(name, _, _)| *name));
+        // dpkg-query may return status 1 when optional packages are absent;
+        // it still gives valid installed rows for the named package set.
+        let installed_rows = command("/usr/bin/dpkg-query", &query).await
+            .filter(|(status, _)| matches!(*status, 0 | 1)).map(|(_, text)| text);
+        let mut rows = Vec::new();
+        for (name, group, label) in MANAGED {
+            let (cached_installed, candidate, known) = policy.as_deref()
+                .map(|p| policy_for(p, name)).unwrap_or_default();
+            let installed = installed_rows.as_deref().and_then(|output| {
+                output.lines().find_map(|line| {
+                    let mut fields = line.split('\t');
+                    let id = fields.next()?;
+                    let exact_name = id == name || id.split_once(':').is_some_and(|(base, arch)|
+                        base == name && !arch.is_empty() && arch.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+                    if !exact_name || fields.next()? != "ii " { return None; }
+                    version_value(fields.next()?)
+                })
+            }).or(cached_installed);
+            let state = match (installed.as_deref(), candidate.as_deref(), known) {
+                (Some(a), Some(b), _) if a == b => "cache_equal",
+                (Some(a), Some(b), _) => match command("/usr/bin/dpkg", &["--compare-versions", a, "lt", b]).await.map(|x| x.0) {
+                    Some(0) => "update_available",
+                    Some(1) => "candidate_not_newer",
+                    _ => "unknown",
+                },
+                (Some(_), None, _) => "no_candidate",
+                (None, _, true) => "not_installed",
+                _ => "unknown",
+            };
+            rows.push(ComponentVersion {id: name.into(), group: group.into(), label: label.into(),
+                installed, candidate, state: state.into()});
+        }
+        rows
+    }
+
+    // Only the exact package-managed binary hash proves a known installed
+    // version. Never execute a binary just to display a version in the panel.
+    pub(super) fn xray() -> ComponentVersion {
+        use sha2::{Digest, Sha256};
+        use std::{fs, io::Read};
+        const PATH: &str = "/usr/lib/connect-hub-re/xray";
+        const PIN: &str = "e87bce586acdb9136aa5b1f1d9c8db9f1ea1d145b6d86368c7f6f662f9f6a66d";
+        let result = (|| {
+            let meta = fs::symlink_metadata(PATH).ok()?;
+            if !meta.is_file() || meta.len() > 64 * 1024 * 1024 { return None; }
+            let mut file = fs::File::open(PATH).ok()?.take(64 * 1024 * 1024 + 1);
+            let mut digest = Sha256::new();
+            let mut block = [0; 32 * 1024];
+            let mut count = 0u64;
+            loop {
+                let n = file.read(&mut block).ok()?;
+                if n == 0 { break; }
+                count += n as u64;
+                digest.update(&block[..n]);
+            }
+            if count != meta.len() { return None; }
+            (hex::encode(digest.finalize()) == PIN).then(|| "26.11.9".to_owned())
+        })();
+        let state = if result.is_some() { "verified" } else if fs::symlink_metadata(PATH).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            "not_installed"
+        } else { "unknown" };
+        ComponentVersion {id: "xray".into(), group: "network".into(), label: "Xray Core (пакет панели)".into(),
+            installed: result, candidate: None, state: state.into()}
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn policy_preserves_debian_epochs_and_missing_candidates() {
+            let data = "caddy:\n  Installed: 2:2.1.0-1\n  Candidate: 2:2.1.0-2\n  Version table:\nfail2ban:\n  Installed: (none)\n  Candidate: 1.1.0~rc1-2\n";
+            assert_eq!(policy_for(data, "caddy"), (Some("2:2.1.0-1".into()), Some("2:2.1.0-2".into()), true));
+            assert_eq!(policy_for(data, "fail2ban"), (None, Some("1.1.0~rc1-2".into()), true));
+            assert_eq!(policy_for(data, "openssl"), (None, None, false));
+            assert_eq!(version_value("1.0 --bad"), None);
+        }
+    }
+}
+
+pub(crate) async fn inventory() -> ComponentInventory {
+    #[cfg(target_os = "linux")]
+    let items = {
+        let mut rows = linux::managed().await;
+        if let Ok(row) = tokio::task::spawn_blocking(linux::xray).await { rows.push(row); }
+        rows
+    };
+    #[cfg(not(target_os = "linux"))]
+    let items = MANAGED.iter().map(|(id, group, label)| ComponentVersion {
+        id: (*id).into(), group: (*group).into(), label: (*label).into(),
+        installed: None, candidate: None, state: "unknown".into()
+    }).collect();
+    ComponentInventory { checked_at: crate::now(), panel_version: env!("CARGO_PKG_VERSION").into(), items }
+}

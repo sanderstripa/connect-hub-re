@@ -507,3 +507,20 @@ pub struct HostMetrics {
     pub root_filesystem: Option<RootFilesystemUsage>,
     pub uptime_seconds: Option<u64>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentVersion {
+    pub id: String,
+    pub group: String,
+    pub label: String,
+    pub installed: Option<String>,
+    pub candidate: Option<String>,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentInventory {
+    pub checked_at: i64,
+    pub panel_version: String,
+    pub items: Vec<ComponentVersion>,
+}
