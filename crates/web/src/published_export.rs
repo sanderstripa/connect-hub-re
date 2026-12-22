@@ -1,5 +1,5 @@
 use crate::{api, qr_image_url};
-use connect_hub_domain::{PublishedExport, PublishedExportFormat as Format, PublishedExportRequest, PublishedExportState, PublishedSelection, SavedSubscription, SavedSubscriptionDraft};
+use connect_hub_domain::{PublishedExport, PublishedExportFormat as Format, PublishedExportRequest, PublishedExportState, PublishedSelection, SavedSubscription, SavedSubscriptionDraft, SubscriptionAccessGrant, SubscriptionAccessRequest, SubscriptionAccessState};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
@@ -12,6 +12,8 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
     let selection = RwSignal::new(Vec::<PublishedSelection>::new());
     let format = RwSignal::new(Format::Links);
     let output = RwSignal::new(None::<PublishedExport>);
+    let grant = RwSignal::new(None::<SubscriptionAccessGrant>);
+    let access_status = RwSignal::new(None::<(String, SubscriptionAccessState)>);
     let busy = RwSignal::new(false);
     let error = RwSignal::new(String::new());
     let refresh = move || {
@@ -20,6 +22,8 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
         error.set(String::new());
         selection.set(Vec::new());
         output.set(None);
+        grant.set(None);
+        access_status.set(None);
         state.set(None);
         groups_loaded.set(false);
         spawn_local(async move {
@@ -136,7 +140,7 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                 }.into_any()
             })}
             <h3>"Сохранённые подборки"</h3>
-            <p class="muted">"Подборка хранит только выбранные записи. Удаление подборки не удаляет клиентов. Данные выдаются только после входа."</p>
+            <p class="muted">"Подборка хранит только выбранные записи. Удаление подборки не удаляет клиентов. Доступ по токену выдаётся отдельно для интеграций с заголовком Authorization; новый токен заменяет прежний."</p>
             {move || if !groups_loaded.get() {
                 view!{<p class="muted">{move || if busy.get() { "Загрузка подборок…" } else { "Список подборок не загружен." }}</p>}.into_any()
             } else if groups.get().is_empty() {
@@ -146,6 +150,10 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                     {groups.get().into_iter().map(|group| {
                         let group_id = group.id.clone();
                         let delete_id = group.id.clone();
+                        let status_id = group.id.clone();
+                        let check_id = group.id.clone();
+                        let issue_id = group.id.clone();
+                        let revoke_id = group.id.clone();
                         let count = group.entries.len();
                         let generate_saved = move |_| {
                             if busy.get_untracked() { return; }
@@ -166,13 +174,75 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                         view!{
                             <div class="component-version" data-saved-subscription=group.id>
                                 <strong>{group.name}</strong><span>{format!("Клиентов: {count}")}</span>
+                                {move || access_status.get().filter(|(id,_)| id==&status_id).map(|(_,value)| {
+                                    if !value.available { "HTTPS-публикация недоступна" }
+                                    else if value.expires_at.is_some() { "Доступ по токену активен" }
+                                    else { "Нет активного токена" }
+                                })}
                                 <div class="actions">
                                     <button type="button" disabled=move || busy.get() || (format.get() == Format::Qr && count != 1) on:click=generate_saved>"Экспортировать"</button>
+                                    <button type="button" disabled=move || busy.get() on:click=move |_| {
+                                        if busy.get_untracked(){return;}
+                                        let id=check_id.clone();
+                                        let endpoint=format!("/subscriptions/saved/{id}/access");
+                                        grant.set(None);
+                                        access_status.set(None);
+                                        error.set(String::new());
+                                        busy.set(true);
+                                        spawn_local(async move {
+                                            match api::get::<SubscriptionAccessState>(&endpoint).await {
+                                                Ok(value)=>{let _=access_status.try_set(Some((id,value)));}
+                                                Err(message)=>{let _=error.try_set(message);}
+                                            }
+                                            let _=busy.try_set(false);
+                                        });
+                                    }>"Проверить доступ"</button>
+                                    <button type="button" disabled=move || busy.get() || !state.get().is_some_and(|x| x.available) on:click=move |_| {
+                                        if busy.get_untracked(){return;}
+                                        let id=issue_id.clone();
+                                        let endpoint=format!("/subscriptions/saved/{id}/access");
+                                        grant.set(None);
+                                        access_status.set(None);
+                                        output.set(None);
+                                        grant.set(None);
+                                        access_status.set(None);
+                                        error.set(String::new());
+                                        busy.set(true);
+                                        spawn_local(async move {
+                                            match api::post::<SubscriptionAccessGrant,_>(&endpoint,&SubscriptionAccessRequest{lifetime_seconds:86400}).await {
+                                                Ok(value)=>{
+                                                    let _=access_status.try_set(Some((id,SubscriptionAccessState{available:true,expires_at:Some(value.expires_at)})));
+                                                    let _=grant.try_set(Some(value));
+                                                }
+                                                Err(message)=>{let _=error.try_set(message);}
+                                            }
+                                            let _=busy.try_set(false);
+                                        });
+                                    }>"Выдать новый токен на 24 часа"</button>
+                                    <button type="button" disabled=move || busy.get() on:click=move |_| {
+                                        if busy.get_untracked(){return;}
+                                        let id=revoke_id.clone();
+                                        let available=state.get_untracked().is_some_and(|x| x.available);
+                                        let endpoint=format!("/subscriptions/saved/{id}/access");
+                                        grant.set(None);
+                                        access_status.set(None);
+                                        error.set(String::new());
+                                        busy.set(true);
+                                        spawn_local(async move {
+                                            match api::delete(&endpoint).await {
+                                                Ok(())=>{let _=access_status.try_set(Some((id,SubscriptionAccessState{available,expires_at:None})));}
+                                                Err(message)=>{let _=error.try_set(message);}
+                                            }
+                                            let _=busy.try_set(false);
+                                        });
+                                    }>"Отозвать токен"</button>
                                     <button type="button" disabled=move || busy.get() on:click=move |_| {
                                         if busy.get_untracked() { return; }
                                         let id = delete_id.clone();
                                         let endpoint = format!("/subscriptions/saved/{id}");
                                         output.set(None);
+                                        grant.set(None);
+                                        access_status.set(None);
                                         error.set(String::new());
                                         busy.set(true);
                                         spawn_local(async move {
@@ -189,6 +259,14 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                     }).collect_view()}
                 </div>}.into_any()
             }}
+            {move || grant.get().map(|value| view!{
+                <div class="export-output">
+                    <p class="muted">"Токен показывается один раз. Он действует 24 часа и позволяет получить только выбранную подборку. Не добавляйте токен в URL."</p>
+                    <label>"Адрес API (HTTPS)"<input readonly prop:value=value.endpoint/></label>
+                    <label>"Заголовок Authorization"<textarea readonly rows="2" prop:value=format!("Bearer {}",value.token)/></label>
+                    <button type="button" on:click=move |_| grant.set(None)>"Скрыть токен"</button>
+                </div>
+            })}
             {move || output.get().map(|value| view!{
                 <div class="export-output">
                     <p class="muted">"Данные содержат ключи доступа. Передавайте их только владельцам выбранных устройств."</p>

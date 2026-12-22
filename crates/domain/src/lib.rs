@@ -523,6 +523,22 @@ pub struct SavedSubscription {
     pub name: String,
     pub entries: Vec<PublishedSelection>,
 }
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SubscriptionAccessState {
+    pub available: bool,
+    pub expires_at: Option<i64>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubscriptionAccessRequest {
+    pub lifetime_seconds: i64,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SubscriptionAccessGrant {
+    pub endpoint: String,
+    pub token: String,
+    pub expires_at: i64,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublishedExportChoice {
     pub selection: PublishedSelection,

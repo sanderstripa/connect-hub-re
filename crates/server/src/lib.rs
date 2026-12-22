@@ -31,3 +31,5 @@ mod host_metrics;
 mod maintenance;
 
 mod saved_subscriptions;
+
+mod subscription_access;

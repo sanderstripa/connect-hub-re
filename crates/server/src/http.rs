@@ -30,6 +30,8 @@ pub struct AppState {
     login_attempts: Mutex<VecDeque<Instant>>,
     login_slots: Semaphore,
     subscription_slot: Semaphore,
+    subscription_fetch_slot: Semaphore,
+    subscription_fetch_attempts: Mutex<VecDeque<Instant>>,
     host_metrics_slots: Semaphore,
     maintenance_slot: Semaphore,
     host_history: Arc<crate::host_metrics::History>,
@@ -105,6 +107,8 @@ impl AppState {
             login_attempts: Mutex::new(VecDeque::new()),
             login_slots: Semaphore::new(2),
             subscription_slot: Semaphore::new(1),
+            subscription_fetch_slot: Semaphore::new(1),
+            subscription_fetch_attempts: Mutex::new(VecDeque::new()),
             host_metrics_slots: Semaphore::new(2),
             maintenance_slot: Semaphore::new(1),
             host_history: crate::host_metrics::History::start(),
@@ -227,6 +231,9 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/subscriptions/saved", get(saved_subscriptions).post(saved_subscription_create))
         .route("/subscriptions/saved/{id}", axum::routing::delete(saved_subscription_delete))
         .route("/subscriptions/saved/{id}/export", post(saved_subscription_export))
+        .route("/subscriptions/saved/{id}/access", get(subscription_access_state)
+            .post(subscription_access_issue).delete(subscription_access_revoke))
+        .route("/subscriptions/fetch", get(subscription_fetch))
         .route("/runtime/xray", get(runtime_status).post(runtime_action))
         .route("/runtime/xray/usage", get(xray_usage))
         .route("/network/vless", get(|state, headers| published_state(state, headers, PublishedKind::Vless))
@@ -309,7 +316,10 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
             header::X_FRAME_OPTIONS,
             HeaderValue::from_static("DENY"),
         ))
-        .layer(TraceLayer::new_for_http())
+        // Never put raw URL/query or request headers into tracing spans.
+        .layer(TraceLayer::new_for_http().make_span_with(
+            |request: &axum::http::Request<axum::body::Body>| tracing::debug_span!("http_request", method = %request.method())
+        ))
 }
 async fn health(State(s): State<Arc<AppState>>) -> Result<Json<Health>, ApiError> {
     data::ping(&s.db).await?;
@@ -993,6 +1003,7 @@ async fn saved_subscription_create(State(s): State<Arc<AppState>>, headers: Head
 
 async fn saved_subscription_delete(State(s): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
     authorize_write(&s, &headers).await?;
+    let _engines = s.runtime.lock().await;
     crate::saved_subscriptions::delete(&s.db, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1009,4 +1020,92 @@ async fn saved_subscription_export(State(s): State<Arc<AppState>>, headers: Head
     published_export(State(s), headers, Json(connect_hub_domain::PublishedExportRequest {
         format: input.format, entries: selected.entries,
     })).await
+}
+
+async fn subscription_access_state(State(s): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<connect_hub_domain::SubscriptionAccessState>, ApiError> {
+    identity(&s, &headers).await?;
+    let _ = crate::saved_subscriptions::read(&s.db,&id).await?;
+    let mut engines = s.runtime.lock().await;
+    let now = engines.xray.publication_now();
+    let available = s.secure_cookie && engines.xray.publication().is_some();
+    let expires_at = if available { crate::subscription_access::active_expiry(&s.db,&id,&s.origin,now).await? } else { None };
+    Ok(Json(connect_hub_domain::SubscriptionAccessState {available, expires_at}))
+}
+
+async fn subscription_access_issue(State(s): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>,
+    Json(input): Json<connect_hub_domain::SubscriptionAccessRequest>) -> Result<Json<connect_hub_domain::SubscriptionAccessGrant>, ApiError> {
+    authorize_write(&s, &headers).await?;
+    if !(crate::subscription_access::MIN_LIFETIME..=crate::subscription_access::MAX_LIFETIME).contains(&input.lifetime_seconds) {
+        return Err(ApiError(StatusCode::BAD_REQUEST,"subscription access lifetime must be 60 to 604800 seconds".into()));
+    }
+    let mut engines = s.runtime.lock().await;
+    let group = crate::saved_subscriptions::read(&s.db,&id).await?;
+    let snapshot = data::runtime_snapshot(&s.db).await?;
+    let now = engines.xray.publication_now();
+    let publication = engines.xray.publication().filter(|_| s.secure_cookie)
+        .ok_or_else(|| ApiError(StatusCode::CONFLICT,"trusted HTTPS publication is not configured".into()))?;
+    // Check that the actual fixed format can be produced before issuing.
+    subscription::published::export(publication,connect_hub_domain::PublishedExportRequest {
+        format:connect_hub_domain::PublishedExportFormat::Base64, entries:group.entries,
+    },&snapshot,now).map_err(|_| ApiError(StatusCode::CONFLICT,"subscription selection is unavailable".into()))?;
+    let (token,expires_at) = crate::subscription_access::issue(&s.db,&id,&s.origin,now,input.lifetime_seconds).await?;
+    Ok(Json(connect_hub_domain::SubscriptionAccessGrant {
+        endpoint:format!("{}/api/v1/subscriptions/fetch",s.origin), token, expires_at,
+    }))
+}
+
+async fn subscription_access_revoke(State(s): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
+    authorize_write(&s, &headers).await?;
+    let _engines = s.runtime.lock().await;
+    let _ = crate::saved_subscriptions::read(&s.db,&id).await?;
+    crate::subscription_access::revoke(&s.db,&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn subscription_fetch(State(s): State<Arc<AppState>>, uri: axum::http::Uri, headers: HeaderMap) -> Result<Response, ApiError> {
+    // A cookie never grants this endpoint; no capability is accepted in a URL.
+    if !s.secure_cookie || uri.query().is_some() { return Err(ApiError::unauthorized()); }
+    let authorization=headers.get_all(header::AUTHORIZATION);
+    let mut values=authorization.iter();
+    let value=values.next().and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(ApiError::unauthorized)?;
+    if values.next().is_some() { return Err(ApiError::unauthorized()); }
+    let hash=crate::subscription_access::fingerprint(value).ok_or_else(ApiError::unauthorized)?;
+    let _slot=s.subscription_fetch_slot.try_acquire().map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS,"subscription service is busy".into()))?;
+    {
+        let mut attempts=s.subscription_fetch_attempts.lock().await;
+        let tick=Instant::now();
+        while attempts.front().is_some_and(|t| tick.duration_since(*t)>=Duration::from_secs(60)) { attempts.pop_front(); }
+        if attempts.len()>=120 { return Err(ApiError(StatusCode::TOO_MANY_REQUESTS,"subscription service is busy".into())); }
+        attempts.push_back(tick);
+    }
+    // Serialize the short fixed-scope fetch with administrative revocation,
+    // group deletion and the publication lifecycle on this panel process.
+    let mut engines=s.runtime.lock().await;
+    let now=engines.xray.publication_now();
+    if engines.xray.publication().is_none() { return Err(ApiError::unauthorized()); }
+    let (group_id,expires)=crate::subscription_access::lookup(&s.db,&hash,&s.origin,now).await?.ok_or_else(ApiError::unauthorized)?;
+    let group=crate::saved_subscriptions::read(&s.db,&group_id).await?;
+    let snapshot=data::runtime_snapshot(&s.db).await?;
+    let now=engines.xray.publication_now();
+    if crate::subscription_access::lookup(&s.db,&hash,&s.origin,now).await?!=Some((group_id,expires)) {
+        return Err(ApiError::unauthorized());
+    }
+    let now=engines.xray.publication_now();
+    if now>=expires { return Err(ApiError::unauthorized()); }
+    let request=connect_hub_domain::PublishedExportRequest {
+        format:connect_hub_domain::PublishedExportFormat::Base64, entries:group.entries,
+    };
+    let publication=engines.xray.publication().ok_or_else(ApiError::unauthorized)?;
+    let mut result=subscription::published::export(publication,request.clone(),&snapshot,now)
+        .map_err(|_| ApiError(StatusCode::CONFLICT,"subscription selection is unavailable".into()))?;
+    let final_now=engines.xray.publication_now();
+    if final_now>=expires { return Err(ApiError::unauthorized()); }
+    if final_now!=now {
+        // Re-evaluate the exact selected clients if the expiry clock ticked.
+        let publication=engines.xray.publication().ok_or_else(ApiError::unauthorized)?;
+        result=subscription::published::export(publication,request,&snapshot,final_now)
+            .map_err(|_| ApiError(StatusCode::CONFLICT,"subscription selection is unavailable".into()))?;
+    }
+    Ok(([(header::CONTENT_TYPE,HeaderValue::from_static("text/plain; charset=utf-8"))],result.data).into_response())
 }

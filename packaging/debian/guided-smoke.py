@@ -172,6 +172,8 @@ if upgrade_drill:
                 assert db.execute("SELECT id FROM network_nodes WHERE id=?", (marker["id"],)).fetchone() == (marker["id"],)
                 exists = db.execute("SELECT count(*) FROM sqlite_schema WHERE name='saved_subscriptions' AND type='table'").fetchone()[0]
                 assert exists == int(3 in versions)
+                access_exists = db.execute("SELECT count(*) FROM sqlite_schema WHERE name='subscription_access' AND type='table'").fetchone()[0]
+                assert access_exists == int(4 in versions)
 
         verify_schema(old_db, [1, 2])
         old_version = subprocess.check_output(["dpkg-deb", "-f", old_package, "Version"], text=True).strip()
@@ -184,7 +186,7 @@ if upgrade_drill:
         assert subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", "connect-hub-re"], text=True) == old_version
         failed_copies = set(base.glob("upgrade-*.sqlite")) - before_copies
         assert len(failed_copies) == 1
-        verify_schema(failed_copies.pop(), [1, 2, 3])
+        verify_schema(failed_copies.pop(), [1, 2, 3, 4])
         verify_schema(old_db, [1, 2])
         opener = fresh_login()
         assert marker in json.load(opener.open(origin + "/api/v1/network/nodes", timeout=5))
@@ -208,10 +210,10 @@ if upgrade_drill:
     assert any(line.startswith(b"CONNECT_HUB_DATABASE=/var/lib/connect-hub-re/upgrade-") for line in upgraded.splitlines())
     if schema_upgrade:
         active_copy = Path(next(line.decode().split("=", 1)[1] for line in upgraded.splitlines() if line.startswith(b"CONNECT_HUB_DATABASE=")))
-        verify_schema(active_copy, [1, 2, 3])
+        verify_schema(active_copy, [1, 2, 3, 4])
         verify_schema(old_db, [1, 2])
         assert json.load(opener.open(origin + "/api/v1/subscriptions/saved", timeout=5)) == []
-        print("Guided Debian schema upgrade: exact prior binary upgraded schema 2 to 3, old database and HTTPS identity retained")
+        print("Guided Debian schema upgrade: exact prior binary upgraded schema 2 to 4, old database and HTTPS identity retained")
     failure = upgrade(bad_package, new_package)
     assert failure.returncode == 1, (failure.stdout, failure.stderr)
     assert "Предыдущая версия снова отвечает" in failure.stderr
@@ -222,6 +224,35 @@ if upgrade_drill:
     assert frontend.read_bytes() == original_frontend
     assert json.load(opener.open(origin + network_path, timeout=5))["available"] == publication
     print("Guided Debian HTTPS upgrade and rollback: exact TLS identity and frontend unchanged; configuration and fresh login retained")
+    if schema_upgrade:
+        # The disposable self-signed fixture has no running connection engines.
+        # Exercise frontend upstream failure with a *synthetic* Authorization
+        # marker. It must not enter the actual Caddy journal.
+        marker_secret = os.urandom(32).hex()
+        subprocess.run(["systemctl", "stop", "connect-hub-re.service"], check=True)
+        try:
+            request = urllib.request.Request(origin + "/api/v1/subscriptions/fetch",
+                headers={"Authorization": "Bearer " + marker_secret})
+            try:
+                opener.open(request,timeout=5).close()
+            except urllib.error.HTTPError as error:
+                assert error.code == 502
+            else:
+                raise AssertionError("frontend did not report the expected upstream failure")
+        finally:
+            subprocess.run(["systemctl", "start", "connect-hub-re.service"], check=True)
+        # Wait for the real service rather than disabling certificate validation.
+        for _ in range(20):
+            try:
+                opener.open(origin + "/api/v1/health",timeout=3).close()
+                break
+            except (urllib.error.HTTPError, urllib.error.URLError):
+                time.sleep(0.5)
+        else:
+            raise AssertionError("restored service did not start")
+        assert marker_secret.encode() not in subprocess.check_output(
+            ["journalctl", "-u", "connect-hub-re-https.service", "--no-pager"])
+        print("Guided Debian HTTPS upstream failure: synthetic Authorization marker absent from frontend journal")
 
 if publication:
     entries = {}
@@ -283,6 +314,39 @@ if publication:
         assert json.load(opener.open(origin + saved_url, timeout=5)) == [saved]
         assert post(f'{saved_url}/{saved["id"]}/export', {"format": "links"})["data"] == expected
         assert base64.b64decode(post(f'{saved_url}/{saved["id"]}/export', {"format": "base64"})["data"]).decode() == expected
+        access_url = f'{saved_url}/{saved["id"]}/access'
+        fetch_url = "/api/v1/subscriptions/fetch"
+        independent_fetch = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+        def expect_denied(token=None):
+            headers = {"Authorization": "Bearer " + token} if token else {}
+            try:
+                independent_fetch.open(urllib.request.Request(origin + fetch_url,headers=headers),timeout=5).close()
+            except urllib.error.HTTPError as error:
+                assert error.code == 401
+            else:
+                raise AssertionError("subscription fetch was not denied")
+        expect_denied()
+        first = post(access_url,{"lifetime_seconds":600})
+        assert first["endpoint"] == origin + fetch_url and len(first["token"]) == 64
+        metadata = json.load(opener.open(origin + access_url,timeout=5))
+        assert metadata["expires_at"] == first["expires_at"] and first["token"] not in json.dumps(metadata)
+        def fetch(token):
+            with independent_fetch.open(urllib.request.Request(origin + fetch_url,
+                    headers={"Authorization":"Bearer "+token}),timeout=5) as response:
+                assert response.headers["Cache-Control"] == "no-store"
+                assert response.headers.get_content_type() == "text/plain"
+                assert base64.b64decode(response.read()).decode() == expected
+        fetch(first["token"])
+        second = post(access_url,{"lifetime_seconds":600})
+        expect_denied(first["token"])
+        fetch(second["token"])
+        with opener.open(urllib.request.Request(origin + access_url,headers={"Origin":origin},method="DELETE"),timeout=5) as response:
+            assert response.status == 204
+        expect_denied(second["token"])
+        logs = subprocess.check_output(["journalctl","-u","connect-hub-re.service","-u","connect-hub-re-https.service","--no-pager"])
+        assert all(grant["token"].encode() not in logs for grant in (first,second)), "synthetic capability appeared in service journal"
+        print("Installed Debian subscription bearer: ordered export, rotation, revocation and no credential in journals verified")
         with opener.open(urllib.request.Request(origin + f'{saved_url}/{saved["id"]}',
                 headers={"Origin": origin}, method="DELETE"), timeout=5) as response:
             assert response.status == 204

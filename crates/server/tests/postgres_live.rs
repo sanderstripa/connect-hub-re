@@ -88,6 +88,8 @@ async fn postgres_copy_api_runtime_and_reopen(){
     let members=json!([{"connection_id":fixtures[0].0.id,"client_id":fixtures[0].1.id}]).to_string();
     sqlx::query("INSERT INTO saved_subscriptions(slot,id,name,entries) VALUES(1,$1,'fixture group',$2)")
         .bind(&group_id).bind(&members).execute(sqlite.sqlite().unwrap()).await.unwrap();
+    sqlx::query("INSERT INTO subscription_access(group_id,token_hash,origin,issued_at,expires_at) VALUES($1,$2,'https://panel.fixture.invalid:18443',10,100)")
+        .bind(&group_id).bind("b".repeat(64)).execute(sqlite.sqlite().unwrap()).await.unwrap();
     let before=data::runtime_snapshot(&sqlite).await.unwrap();
     let checkpoint:(i64,i64,i64)=sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)").fetch_one(sqlite.sqlite().unwrap()).await.unwrap();
     assert_eq!(checkpoint.0,0,"fixture WAL checkpoint was busy");
@@ -109,6 +111,9 @@ async fn postgres_copy_api_runtime_and_reopen(){
     let report=data::copy_sqlite_to_postgres(&source,&pg).await.unwrap();
     assert_eq!(report.network_nodes, 1);
     assert_eq!(report.saved_subscriptions, 1);
+    assert_eq!(report.subscription_access_not_copied, 1);
+    let access_count:i64=sqlx::query_scalar("SELECT count(*) FROM subscription_access").fetch_one(pg.postgres().unwrap()).await.unwrap();
+    assert_eq!(access_count,0);
     let saved:(String,String)=sqlx::query_as("SELECT id,entries FROM saved_subscriptions")
         .fetch_one(pg.postgres().unwrap()).await.unwrap();
     assert_eq!(saved,(group_id,members));
@@ -139,6 +144,14 @@ async fn postgres_copy_api_runtime_and_reopen(){
     let group_path=format!("/api/v1/subscriptions/saved/{}",group["id"].as_str().unwrap());
     let export:Value=body(call(&pub_app,"POST",&format!("{group_path}/export"),Some(&target_cookie),Some(PUBLIC_ORIGIN),Some(json!({"format":"links"}))).await).await;
     assert!(export["data"].as_str().unwrap().starts_with("vless://"));
+    let access_path=format!("{group_path}/access");
+    let access:Value=body(call(&pub_app,"POST",&access_path,Some(&target_cookie),Some(PUBLIC_ORIGIN),Some(json!({"lifetime_seconds":60}))).await).await;
+    let fetch=Request::builder().uri("/api/v1/subscriptions/fetch").header(header::AUTHORIZATION,format!("Bearer {}",access["token"].as_str().unwrap())).body(Body::empty()).unwrap();
+    let fetched=pub_app.clone().oneshot(fetch).await.unwrap();
+    assert_eq!(fetched.status(),StatusCode::OK);
+    use base64::{Engine as _,engine::general_purpose::STANDARD};
+    let encoded=to_bytes(fetched.into_body(),1024*1024).await.unwrap();
+    assert!(STANDARD.decode(encoded).unwrap()==export["data"].as_str().unwrap().as_bytes());
     assert_eq!(call(&pub_app,"DELETE",&group_path,Some(&target_cookie),Some(PUBLIC_ORIGIN),None).await.status(),StatusCode::NO_CONTENT);
     data::delete_connection(&pg,&entry.connection_id).await.unwrap();
     let target_socket=TcpListener::bind("127.0.0.1:0").await.unwrap();let echo_addr=target_socket.local_addr().unwrap();

@@ -362,7 +362,7 @@ pub async fn runtime_snapshot(
 
 /// Counts only; never export credential values or session tokens.
 #[derive(Debug,serde::Serialize)]
-pub struct CopyReport{pub administrators:usize,pub connections:usize,pub clients:usize,pub network_nodes:usize,pub saved_subscriptions:usize,pub sessions_not_copied:i64}
+pub struct CopyReport{pub administrators:usize,pub connections:usize,pub clients:usize,pub network_nodes:usize,pub saved_subscriptions:usize,pub sessions_not_copied:i64,pub subscription_access_not_copied:i64}
 #[derive(FromRow)]
 struct AdminRow{id:String,username:String,password_hash:String,created_at:i64}
 
@@ -387,6 +387,7 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
     let current = migrator.iter().count();
     let has_nodes = versions.len() >= 2;
     let has_subscriptions = versions.len() >= 3;
+    let has_access = versions.len() >= 4;
     // Every supported historical migration prefix must still match exactly.
     let supported_length = (1..=current).contains(&versions.len());
     let known_migrations = versions.iter().zip(migrator.iter()).all(|((version, success, checksum), m)| {
@@ -429,6 +430,10 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
                 .map_err(|_| anyhow::anyhow!("invalid source subscription"))?, entries))
         }).collect::<anyhow::Result<Vec<_>>>()?
     } else { Vec::new() };
+    // Delegated capabilities must never be copied into an independent host.
+    let access_count: i64 = if has_access {
+        sqlx::query_scalar("SELECT COUNT(*) FROM subscription_access").fetch_one(&mut *read).await?
+    } else {0};
     read.rollback().await?;
     let ids:std::collections::HashSet<&str>=connections.iter().map(|r|r.id.as_str()).collect();
     for r in &connections{let _:Connection=r.clone().try_into().map_err(|_|anyhow::anyhow!("invalid source connection record"))?;}
@@ -444,8 +449,8 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
     let mut write=pool.begin().await?;
     // Lock all destination tables before determining emptiness: another process
     // cannot insert into any of them between this check and commit.
-    sqlx::query("LOCK TABLE administrators, sessions, connections, clients, network_nodes, saved_subscriptions IN EXCLUSIVE MODE").execute(&mut *write).await?;
-    let empty:bool=sqlx::query_scalar("SELECT NOT (EXISTS(SELECT 1 FROM administrators) OR EXISTS(SELECT 1 FROM sessions) OR EXISTS(SELECT 1 FROM connections) OR EXISTS(SELECT 1 FROM clients) OR EXISTS(SELECT 1 FROM network_nodes) OR EXISTS(SELECT 1 FROM saved_subscriptions))").fetch_one(&mut *write).await?;
+    sqlx::query("LOCK TABLE administrators, sessions, connections, clients, network_nodes, saved_subscriptions, subscription_access IN EXCLUSIVE MODE").execute(&mut *write).await?;
+    let empty:bool=sqlx::query_scalar("SELECT NOT (EXISTS(SELECT 1 FROM administrators) OR EXISTS(SELECT 1 FROM sessions) OR EXISTS(SELECT 1 FROM connections) OR EXISTS(SELECT 1 FROM clients) OR EXISTS(SELECT 1 FROM network_nodes) OR EXISTS(SELECT 1 FROM saved_subscriptions) OR EXISTS(SELECT 1 FROM subscription_access))").fetch_one(&mut *write).await?;
     anyhow::ensure!(empty,"PostgreSQL destination is not empty; copy refused");
     // Map database errors to messages without query values or constraint details.
     for r in &admins{
@@ -477,7 +482,7 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
     let actual:(i64,i64,i64,i64,i64)=sqlx::query_as("SELECT (SELECT COUNT(*) FROM administrators),(SELECT COUNT(*) FROM connections),(SELECT COUNT(*) FROM clients),(SELECT COUNT(*) FROM network_nodes),(SELECT COUNT(*) FROM saved_subscriptions)").fetch_one(&mut *write).await?;
     anyhow::ensure!(actual==(a,c,p,nodes.len() as i64,groups.len() as i64),"destination counts differ; transaction rolled back");
     write.commit().await.map_err(|_|anyhow::anyhow!("copy commit failed; inspect destination before retrying"))?;
-    Ok(CopyReport{administrators:admins.len(),connections:connections.len(),clients:clients.len(),network_nodes:nodes.len(),saved_subscriptions:groups.len(),sessions_not_copied:sessions})
+    Ok(CopyReport{administrators:admins.len(),connections:connections.len(),clients:clients.len(),network_nodes:nodes.len(),saved_subscriptions:groups.len(),sessions_not_copied:sessions,subscription_access_not_copied:access_count})
 }
 
 /// Atomically create the first testable published WebSocket record and its first

@@ -19,4 +19,12 @@ For configured trusted HTTPS VLESS, VMess and Trojan routes, the Network workspa
 
 Saved selections are private administrator records (up to 256 groups, up to 16 distinct clients per group). `GET /api/v1/subscriptions/saved` lists metadata, `POST` creates an explicit ordered selection, `DELETE /api/v1/subscriptions/saved/{id}` removes only the selection, and `POST /api/v1/subscriptions/saved/{id}/export` accepts only the desired format. Every export revalidates the current eligible clients and exact publication origin; no partial response if a member is missing or expired. Groups contain only IDs and names, not profile credentials. They persist across restarts, private SQLite snapshots and offline SQLite-to-PostgreSQL copies. This is not a permanent public subscription link.
 
-Still pending: time-limited revocable client-facing fetch credentials, multi-protocol saved exports beyond configured HTTPS routes, and public deployment. There is no anonymous subscription endpoint.
+## Delegated subscription API
+
+For a saved group on configured trusted HTTPS, authenticated administrators can inspect metadata, explicitly issue/replace a credential for 60 seconds to seven days, or revoke it at `/api/v1/subscriptions/saved/{id}/access` (GET, POST with `lifetime_seconds`, DELETE; writes require the exact panel Origin). The response contains a fixed HTTPS endpoint and a random 256-bit bearer token once. The server stores only its SHA-256 fingerprint, exact configured origin, group and expiry. A new credential replaces the previous one. Deleting the group revokes its capability.
+
+The recipient uses `GET /api/v1/subscriptions/fetch` with `Authorization: Bearer TOKEN`; the response is a private Base64 link list for that exact group. Cookies, query-string tokens and arbitrary selected IDs cannot authorize this fetch. Current publication and all members are revalidated on each request. Responses are no-store. Fetch concurrency and attempts are bounded; accurate system time is required on startup. A revoked credential does not revoke the actual protocol keys previously delivered. Capabilities are excluded from restored SQLite snapshots and offline database copies; after a managed upgrade or restore, issue new credentials.
+
+The managed frontend uses Caddy's default sensitive-header redaction; the Rust trace records the HTTP method, not request URL or headers. The installed acceptance tests explicitly inspect both service journals with disposable synthetic credentials.
+
+This is a credential-protected API for integrations supporting Authorization headers, **not** a token-in-URL import link. URL import support still requires safe frontend log redaction and verification; no anonymous subscription endpoint or real public deployment is added.

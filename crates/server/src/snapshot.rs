@@ -132,6 +132,9 @@ pub async fn copy_private(source: &Path, destination: &Path) -> Result<SnapshotR
     sqlx::query("DELETE FROM sessions")
         .execute(&mut staged)
         .await?;
+    // A snapshot must never revive a previously delegated access capability.
+    // Saved selection metadata is retained; issue fresh credentials after restore.
+    sqlx::query("DELETE FROM subscription_access").execute(&mut staged).await?;
     let (administrators, connections, clients, network_nodes, saved_subscriptions) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM administrators), (SELECT count(*) FROM connections), (SELECT count(*) FROM clients), (SELECT count(*) FROM network_nodes), (SELECT count(*) FROM saved_subscriptions)",
     )

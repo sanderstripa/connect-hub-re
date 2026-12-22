@@ -28,6 +28,6 @@ and refuses to overwrite an existing file or link. A known older Rust Edition
 schema is upgraded only in the private destination copy; unknown migrations
 are refused. Saved subscription selections are retained. The output shows counts,
 not passwords or keys. Administrator credentials and connection secrets remain
-in the protected database file, but current web sessions are excluded. Sign
+in the protected database file, but current web sessions and delegated subscription access capabilities are excluded. Sign
 in again when using a restored instance. Treat the backup as sensitive; do
 not publish it, push it to Git or send it in chat.
