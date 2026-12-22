@@ -154,3 +154,43 @@ if publication:
         fd = os.open("/var/tmp/re-ci-published-profile-expiring", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "w") as stream:
             stream.write(profile["uri"])
+
+# Older pinned launchers are deliberately checked against their own API.
+# Check the fresh package against its generated password over trusted HTTPS.
+if not bootstrap:
+    independent = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context),
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+    def login_with(client, secret):
+        req = urllib.request.Request(origin + "/api/v1/auth/login",
+            data=json.dumps({"username": username, "password": secret}).encode(),
+            headers={"Origin": origin, "Content-Type": "application/json"})
+        return client.open(req, timeout=8)
+
+    with login_with(independent, password) as response:
+        assert json.load(response)["username"] == username
+    new_password = os.urandom(24).hex()
+    rotate = urllib.request.Request(origin + "/api/v1/auth/password",
+        data=json.dumps({"current_password": password, "new_password": new_password}).encode(),
+        headers={"Origin": origin, "Content-Type": "application/json"})
+    with opener.open(rotate, timeout=8) as response:
+        assert response.status == 204
+        cookie = response.headers["Set-Cookie"]
+        assert "Max-Age=0" in cookie and "Secure" in cookie and "HttpOnly" in cookie
+    for client in (opener, independent):
+        try:
+            client.open(origin + "/api/v1/auth/session", timeout=5).close()
+        except urllib.error.HTTPError as error:
+            assert error.code == 401
+        else:
+            raise AssertionError("an old session survived the password change")
+    try:
+        login_with(independent, password).close()
+    except urllib.error.HTTPError as error:
+        assert error.code == 401
+    else:
+        raise AssertionError("the installation password still worked after rotation")
+    with login_with(opener, new_password) as response:
+        assert json.load(response)["username"] == username
+    print("Installed Debian password rotation: both old HTTPS sessions revoked; only replacement password logged in")
