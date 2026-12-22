@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import pty
 import select
+import sqlite3
+import stat
 import subprocess
 import time
 import urllib.request
@@ -73,6 +75,74 @@ for _ in range(2):
     assert json.load(opener.open(login, timeout=1))["username"] == "fixture"
     assert b"connect-hub" in opener.open(origin + "/", timeout=1).read().lower()
     subprocess.check_call(["systemctl", "restart", service])
+if os.getenv("CONNECT_HUB_RE_CI_TEST_BACKUP") == "1":
+    timer = "connect-hub-re-backup.timer"
+    backup_service = "connect-hub-re-backup.service"
+    assert subprocess.run(["systemctl", "is-enabled", "--quiet", timer]).returncode != 0
+    assert subprocess.run(["systemctl", "is-active", "--quiet", timer]).returncode != 0
+    subprocess.check_call(["systemd-analyze", "verify", timer, backup_service])
+    for _ in range(50):
+        try:
+            assert json.load(opener.open(origin + "/api/v1/health", timeout=1))["storage"] == "ready"
+            break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        raise RuntimeError("live service did not return before the backup")
+    marker = urllib.request.Request(origin + "/api/v1/network/nodes",
+        data=json.dumps({"name": "Snapshot fixture", "host": "snapshot.fixture.invalid", "port": 443}).encode(),
+        headers={"Origin": origin, "Content-Type": "application/json"})
+    with opener.open(marker, timeout=5) as response:
+        marker_id = json.load(response)["id"]
+    # Run only the opted-in one-shot on a live database in this disposable host.
+    subprocess.check_call(["systemctl", "start", backup_service])
+    vault = Path("/var/lib/connect-hub-re/backups")
+    snapshots = list(vault.glob("connect-hub-re-*.sqlite"))
+    assert len(snapshots) == 1
+    snapshot = snapshots[0]
+    assert stat.S_IMODE(vault.stat().st_mode) == 0o700
+    assert stat.S_IMODE(snapshot.stat().st_mode) == 0o600
+    with sqlite3.connect(f"{snapshot.as_uri()}?mode=ro", uri=True) as db:
+        assert db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM network_nodes WHERE id=?", (marker_id,)).fetchone()[0] == 1
+    snapshot_digest = hashlib.sha256(snapshot.read_bytes()).digest()
+    binary = "/usr/lib/connect-hub-re/connect-hub"
+    restored = vault / "restore-drill.sqlite"
+    service_user = ["runuser", "-u", "connect-hub-re", "--"]
+    subprocess.check_call([*service_user, binary, "--database", str(restored), "restore-db", "--source", str(snapshot)])
+    assert hashlib.sha256(snapshot.read_bytes()).digest() == snapshot_digest
+    recovery_origin = "http://127.0.0.1:18081"
+    exercise = subprocess.Popen([*service_user, binary, "--database", str(restored),
+        "serve", "--bind", "127.0.0.1:18081", "--origin", recovery_origin, "--api-only"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        # Keep the original and restored HTTP cookies isolated despite both
+        # instances listening on the same host with different ports.
+        recovered = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        for _ in range(50):
+            try:
+                assert json.load(recovered.open(recovery_origin + "/api/v1/health", timeout=1))["storage"] == "ready"
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            raise RuntimeError("restored service did not start")
+        login = urllib.request.Request(recovery_origin + "/api/v1/auth/login", data=payload,
+            headers={"Origin": recovery_origin, "Content-Type": "application/json"})
+        assert json.load(recovered.open(login, timeout=5))["username"] == "fixture"
+        nodes = json.load(recovered.open(recovery_origin + "/api/v1/network/nodes", timeout=5))
+        assert any(node["id"] == marker_id for node in nodes)
+        assert json.load(opener.open(origin + "/api/v1/auth/session", timeout=5))["username"] == "fixture"
+    finally:
+        exercise.terminate()
+        try:
+            exercise.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            exercise.kill()
+            exercise.wait(timeout=5)
+    print("Installed Debian managed backup: timer disabled by default, private online snapshot, fresh restore and login; live service unchanged")
+
 subprocess.check_call(["systemctl", "disable", "--now", service])
 assert original.read_text() == "original deployment fixture"
 print("Debian 13 systemd: real installer, login, persisted restart, and stop succeeded")

@@ -148,3 +148,31 @@ async fn unsupported_source_leaves_no_destination() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("unsupported triggers or views"));
     assert!(!out.exists());
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn managed_snapshot_caps_output_without_pruning_or_following_links() {
+    use std::{fs, os::unix::fs::{DirBuilderExt, symlink}};
+    let dir = tempfile::tempdir().unwrap();
+    let live = dir.path().join("live.sqlite");
+    let store = data::open(&live).await.unwrap();
+    auth::create_admin(&store, "admin", PASSWORD.into()).await.unwrap();
+    let vault = dir.path().join("backups");
+    fs::DirBuilder::new().mode(0o700).create(&vault).unwrap();
+    let alias = dir.path().join("alias");
+    symlink(&vault, &alias).unwrap();
+    assert!(!command(&live, "backup-managed", "--directory", &alias).await.status.success());
+    assert_eq!(successful(command(&live, "backup-managed", "--directory", &vault).await)["administrators"], 1);
+    let first = fs::read_dir(&vault).unwrap().filter_map(Result::ok)
+        .find(|path| path.path().extension().is_some_and(|ext| ext == "sqlite"))
+        .unwrap().path();
+    let original = fs::read(&first).unwrap();
+    for index in 0..13 {
+        fs::write(vault.join(format!("connect-hub-re-1-{index:032x}.sqlite")), b"fixture").unwrap();
+    }
+    let capped = command(&live, "backup-managed", "--directory", &vault).await;
+    assert!(!capped.status.success());
+    assert!(String::from_utf8_lossy(&capped.stderr).contains("managed backup limit reached"));
+    assert_eq!(fs::read(&first).unwrap(), original);
+    assert_eq!(fs::read_dir(&vault).unwrap().count(), 15); // 14 snapshots plus the lock.
+}

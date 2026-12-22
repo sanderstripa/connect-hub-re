@@ -12,6 +12,8 @@ install -d "$root/DEBIAN" "$root/usr/lib/connect-hub-re" "$root/usr/share/connec
 install -m 0755 "$bin" "$root/usr/lib/connect-hub-re/connect-hub"
 install -m 0644 "$script_dir/connect-hub-re.service" "$root/usr/lib/systemd/system/connect-hub-re.service"
 install -m 0644 "$script_dir/connect-hub-re-https.service" "$root/usr/lib/systemd/system/connect-hub-re-https.service"
+install -m 0644 "$script_dir/connect-hub-re-backup.service" "$root/usr/lib/systemd/system/connect-hub-re-backup.service"
+install -m 0644 "$script_dir/connect-hub-re-backup.timer" "$root/usr/lib/systemd/system/connect-hub-re-backup.timer"
 install -m 0755 "$script_dir/setup-https.sh" "$root/usr/lib/connect-hub-re/setup-https.sh"
 install -m 0755 "$script_dir/render-https.sh" "$root/usr/lib/connect-hub-re/render-https.sh"
 install -m 0755 "$script_dir/setup-vless-engine.sh" "$root/usr/lib/connect-hub-re/setup-vless-engine.sh"

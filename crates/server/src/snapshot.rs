@@ -147,3 +147,71 @@ pub async fn copy_private(source: &Path, destination: &Path) -> Result<SnapshotR
         network_nodes,
     })
 }
+
+#[cfg(target_os = "linux")]
+const MANAGED_MAX: usize = 14;
+
+#[cfg(target_os = "linux")]
+pub async fn managed(source: &Path, directory: &Path) -> Result<SnapshotReport> {
+    use rustix::fs::{FileType, FlockOperation, Mode, OFlags, flock, fstat, open};
+    use std::os::unix::fs::PermissionsExt;
+
+    let metadata = std::fs::symlink_metadata(directory).context("open private backup directory")?;
+    ensure!(
+        metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0,
+        "managed backup directory must be a private directory, not a symlink"
+    );
+    let directory = directory.canonicalize()?;
+    let lock = open(
+        directory.join(".backup-lock"),
+        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    let info = fstat(&lock)?;
+    ensure!(
+        FileType::from_raw_mode(info.st_mode) == FileType::RegularFile && info.st_mode & 0o077 == 0,
+        "managed backup lock must be a private regular file"
+    );
+    flock(&lock, FlockOperation::NonBlockingLockExclusive)
+        .context("another managed backup is running")?;
+
+    let mut previous = 0;
+    for (index, item) in std::fs::read_dir(&directory)?.enumerate() {
+        ensure!(
+            index < 4096,
+            "managed backup directory has too many entries"
+        );
+        let item = item?;
+        if item.file_name().to_str().is_some_and(managed_name) {
+            previous += 1;
+            ensure!(
+                previous < MANAGED_MAX,
+                "managed backup limit reached; move older backups to a protected location"
+            );
+        }
+    }
+    let destination = directory.join(format!(
+        "connect-hub-re-{}-{}.sqlite",
+        crate::now(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    // Keep the lock across the durable copy. No managed snapshot is ever overwritten
+    // or pruned automatically; an operator chooses how and where to archive it.
+    let result = copy_private(source, &destination).await;
+    drop(lock);
+    result
+}
+
+#[cfg(target_os = "linux")]
+fn managed_name(filename: &str) -> bool {
+    filename
+        .strip_prefix("connect-hub-re-")
+        .and_then(|name| name.strip_suffix(".sqlite"))
+        .and_then(|parts| parts.split_once('-'))
+        .is_some_and(|(stamp, id)| {
+            stamp.bytes().all(|b| b.is_ascii_digit())
+                && !stamp.is_empty()
+                && id.len() == 32
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+}

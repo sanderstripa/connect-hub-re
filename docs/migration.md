@@ -6,7 +6,7 @@ Functional baseline: Connect Hub 1.3.1. This document distinguishes implemented 
 |---|---|---|
 | Rust workspace, versioned control plane | Initial implementation | Build Linux amd64/arm64; graceful shutdown |
 | Authentication | Same-origin password rotation in Settings confirms the current password and transactionally revokes sessions on SQLite or PostgreSQL | End-to-end account recovery; production TLS and brute-force controls |
-| SQLite | Persistence and private backup/restore into a fresh path via the native CLI | Larger data and failure recovery, operational restore procedure, automatic scheduling |
+| SQLite | Native private backup/restore into a fresh path; optional packaged [Debian backup timer](debian-backup.md) | Larger data and failure recovery; automatic off-host retention and operator-approved cutover |
 | PostgreSQL | Initial typed PostgreSQL storage via local Unix socket, schema migration, consistent snapshots and offline SQLite-to-PostgreSQL copy | Remote verified TLS, production backup/restore, larger datasets, multi-process deployment, original database import mapping |
 | Connections and clients | Metadata and CRUD implemented | Preserve real protocol parameters and secret values; quota, expiry, statistics, link generation and enforcement |
 | Xray — SOCKS, VLESS, HTTP | Local adapter and authenticated process-control API; installed Debian package verified VLESS/WS traffic, expiry and reconnect with eligible keys | Other public transports, full TLS/REALITY interoperability, atomic apply/rollback, stats and quotas; seamless per-client revocation |

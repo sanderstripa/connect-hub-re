@@ -130,6 +130,12 @@ enum Command {
         #[arg(long)]
         destination: PathBuf,
     },
+    /// Create a private scheduled SQLite snapshot in an existing managed directory.
+    #[cfg(target_os = "linux")]
+    BackupManaged {
+        #[arg(long)]
+        directory: PathBuf,
+    },
     /// Restore a Rust Edition SQLite backup to a new --database path, never in place.
     RestoreDb {
         #[arg(long)]
@@ -185,6 +191,14 @@ async fn main() -> anyhow::Result<()> {
                 anyhow::bail!("backup-db only supports the SQLite storage backend");
             };
             let report = snapshot::copy_private(&source, &destination).await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        #[cfg(target_os = "linux")]
+        Command::BackupManaged { directory } => {
+            let Storage::Sqlite(source) = storage else {
+                anyhow::bail!("backup-managed only supports the SQLite storage backend");
+            };
+            let report = snapshot::managed(&source, &directory).await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::RestoreDb { source } => {

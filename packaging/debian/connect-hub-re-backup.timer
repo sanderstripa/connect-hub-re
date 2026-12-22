@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily private SQLite backup for Connect Hub Rust Edition
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15min
+Persistent=true
+Unit=connect-hub-re-backup.service
+
+[Install]
+WantedBy=timers.target

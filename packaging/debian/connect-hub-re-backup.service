@@ -1,0 +1,27 @@
+[Unit]
+Description=Connect Hub Rust Edition private SQLite backup
+ConditionPathIsDirectory=/var/lib/connect-hub-re
+
+[Service]
+Type=oneshot
+User=connect-hub-re
+Group=connect-hub-re
+StateDirectory=connect-hub-re/backups
+StateDirectoryMode=0700
+Environment=CONNECT_HUB_DATABASE=/var/lib/connect-hub-re/connect-hub.sqlite
+EnvironmentFile=/etc/connect-hub-re/environment
+ExecStart=/usr/lib/connect-hub-re/connect-hub backup-managed --directory /var/lib/connect-hub-re/backups
+TimeoutStartSec=10min
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
