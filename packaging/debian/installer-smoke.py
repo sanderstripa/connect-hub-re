@@ -77,6 +77,9 @@ for _ in range(2):
     assert json.load(opener.open(login, timeout=1))["username"] == "fixture"
     assert b"connect-hub" in opener.open(origin + "/", timeout=1).read().lower()
     subprocess.check_call(["systemctl", "restart", service])
+if os.getenv("CONNECT_HUB_RE_CI_TEST_APT_PLAN") == "1":
+    import runpy
+    runpy.run_path("/packaging/apt-plan-smoke.py")["apt_plan_fixture"](opener, origin)
 if os.getenv("CONNECT_HUB_RE_CI_TEST_BACKUP") == "1":
     timer = "connect-hub-re-backup.timer"
     backup_service = "connect-hub-re-backup.service"

@@ -71,3 +71,73 @@ pub(crate) fn ComponentVersions() -> impl IntoView {
         </section>
     }
 }
+
+#[component]
+pub(crate) fn OsUpgradePlan() -> impl IntoView {
+    use connect_hub_domain::AptUpgradePlan;
+    let plan=RwSignal::new(None::<AptUpgradePlan>);
+    let busy=RwSignal::new(false);
+    let error=RwSignal::new(String::new());
+    let check=move |_| {
+        if busy.get_untracked(){return;}
+        busy.set(true); error.set(String::new()); plan.set(None);
+        spawn_local(async move {
+            match api::get::<AptUpgradePlan>("/maintenance/os-plan").await {
+                Ok(data)=>{let _=plan.try_set(Some(data));}
+                Err(message)=>{let _=error.try_set(message);}
+            }
+            let _=busy.try_set(false);
+        });
+    };
+    view! {
+        <section class="card status" aria-labelledby="apt-plan-heading">
+            <div class="section-heading">
+                <h2 id="apt-plan-heading">"Обновления ОС"</h2>
+                <button type="button" disabled=move || busy.get() on:click=check>
+                    {move || if busy.get() {"Проверяю…"} else {"Проверить план APT"}}
+                </button>
+            </div>
+            <p class="muted">"Только локальные индексы APT. Пакеты не скачиваются и не устанавливаются. План может измениться после обновления индексов."</p>
+            <p class="error" role="alert">{move || error.get()}</p>
+            {move || plan.get().map(|data| {
+                if data.state!="local_cache" {
+                    return view!{<p data-os-plan="unknown" role="status">"Нет надёжных данных локального APT. Нулевое количество обновлений не подтверждено."</p>}.into_any();
+                }
+                let total=data.upgrades.len();
+                let seconds=data.checked_at.rem_euclid(86400);
+                let check_time=format!("{:02}:{:02}:{:02} UTC",seconds/3600,seconds/60%60,seconds%60);
+                let security=data.upgrades.iter().filter(|x|x.security).count();
+                let held=data.upgrades.iter().filter(|x|x.plan=="held").count();
+                view!{
+                    <div data-os-plan="local_cache">
+                        <p class="muted">"Время проверки: " {check_time}</p>
+                        <p>"Всего кандидатов: " <strong>{total}</strong>" · Безопасность по APT: " <strong>{security}</strong>" · Отложены: " <strong>{held}</strong></p>
+                        <details open={total > 0}>
+                            <summary>"Список пакетов"</summary>
+                            {data.upgrades.into_iter().map(|row|{
+                                let label=match row.plan.as_str() {
+                                    "direct"=>"Без новых пакетов",
+                                    "expanded"=>"Доступен в плане с новыми пакетами",
+                                    _=>"Отложен APT",
+                                };
+                                view!{
+                                    <div class="component-version">
+                                        <strong>{format!("{} ({})",row.package,row.architecture)}</strong>
+                                        <span><small>"Установлено"</small>{row.installed}</span>
+                                        <span><small>"Кандидат"</small>{row.candidate}</span>
+                                        <span>{label}{row.security.then_some(" · Безопасность")}</span>
+                                    </div>
+                                }
+                            }).collect_view()}
+                        </details>
+                        {(!data.new_dependencies.is_empty()).then(||view!{
+                            <details><summary>"Дополнительные пакеты в расширенном плане"</summary>
+                                {data.new_dependencies.into_iter().map(|row|view!{<p>{format!("{} ({}) {}",row.package,row.architecture,row.version)}</p>}).collect_view()}
+                            </details>
+                        })}
+                    </div>
+                }.into_any()
+            })}
+        </section>
+    }
+}

@@ -80,6 +80,7 @@ pub(crate) fn Settings(
             <PasswordForm session rotation_notice/>
         </section>
         <crate::maintenance::ComponentVersions/>
+        <crate::maintenance::OsUpgradePlan/>
     }
 }
 

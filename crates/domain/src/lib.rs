@@ -608,3 +608,31 @@ pub struct ComponentInventory {
     pub panel_version: String,
     pub items: Vec<ComponentVersion>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AptUpgrade {
+    pub package: String,
+    pub architecture: String,
+    pub installed: String,
+    pub candidate: String,
+    /// Identified by the local APT security pattern, not a vulnerability scan.
+    pub security: bool,
+    /// "direct", "expanded" (with new packages) or "held".
+    pub plan: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AptNewDependency {
+    pub package: String,
+    pub architecture: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AptUpgradePlan {
+    pub checked_at: i64,
+    /// "local_cache" is a simulation, never a fresh Internet check.
+    pub state: String,
+    pub upgrades: Vec<AptUpgrade>,
+    pub new_dependencies: Vec<AptNewDependency>,
+}

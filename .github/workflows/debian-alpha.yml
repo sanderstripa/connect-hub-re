@@ -79,7 +79,7 @@ jobs:
             sleep 1
           done
           if ! docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_TEST_BACKUP=1 \
-            -e CONNECT_HUB_RE_CI_TEST_RECOVERY=1 re-systemd-test python3 /packaging/installer-smoke.py; then
+            -e CONNECT_HUB_RE_CI_TEST_RECOVERY=1 -e CONNECT_HUB_RE_CI_TEST_APT_PLAN=1 re-systemd-test python3 /packaging/installer-smoke.py; then
             docker exec re-systemd-test journalctl -u connect-hub-re.service --no-pager || true
             exit 1
           fi

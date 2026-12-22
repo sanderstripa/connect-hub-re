@@ -232,6 +232,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/dashboard/host", get(host_metrics))
         .route("/dashboard/host/history", get(host_history))
         .route("/maintenance/components", get(component_inventory))
+        .route("/maintenance/os-plan",get(os_upgrade_plan))
         .route("/network/local", get(local_network))
         .route("/network/nodes", get(network_nodes).post(network_node_create))
         .route("/network/nodes/{id}", axum::routing::put(network_node_update).delete(network_node_delete))
@@ -449,6 +450,15 @@ async fn component_inventory(
         Ok::<_, ApiError>(Json(crate::maintenance::inventory().await))
     });
     task.await.map_err(|_| ApiError::internal())?
+}
+
+async fn os_upgrade_plan(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Json<connect_hub_domain::AptUpgradePlan>, ApiError> {
+    identity(&s, &headers).await?;
+    let task=tokio::spawn(async move {
+        let _slot=s.maintenance_slot.try_acquire().map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS,"maintenance check is busy".into()))?;
+        Ok::<_,ApiError>(Json(crate::apt_plan::plan().await))
+    });
+    task.await.map_err(|_|ApiError::internal())?
 }
 
 async fn connections(

@@ -854,4 +854,10 @@ async fn maintenance_inventory_is_auth_only_and_uses_a_fixed_component_list() {
     assert!(data.items.len() <= 7);
     #[cfg(target_os = "linux")]
     assert!(data.items.iter().any(|row| row.id == "caddy-managed" && row.candidate.is_none()));
+    let endpoint="/api/v1/maintenance/os-plan";
+    assert_eq!(call(&app,"GET",endpoint,None,None,None).await.status(),StatusCode::UNAUTHORIZED);
+    let plan:connect_hub_domain::AptUpgradePlan=body(call(&app,"GET",endpoint,Some(&cookie),None,None).await).await;
+    assert!(plan.checked_at>0 && matches!(plan.state.as_str(),"local_cache"|"unknown"));
+    if plan.state=="unknown" { assert!(plan.upgrades.is_empty() && plan.new_dependencies.is_empty()); }
+
 }
