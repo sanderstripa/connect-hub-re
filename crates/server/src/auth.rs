@@ -1,7 +1,7 @@
+use crate::data::{Store, with_pool};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
-use crate::data::{Store,with_pool};
 use uuid::Uuid;
 
 pub const SESSION_SECONDS: i64 = 12 * 60 * 60;
@@ -15,6 +15,8 @@ pub enum AuthError {
     Username,
     #[error("password must contain 12–1024 bytes")]
     Password,
+    #[error("choose a new password different from the current password")]
+    SamePassword,
     #[error("administrator already exists")]
     Exists,
     #[error("password processing failed")]
@@ -66,11 +68,7 @@ fn valid_token(token: &str) -> bool {
     token.len() == 64 && token.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-pub async fn create_admin(
-    db: &Store,
-    username: &str,
-    password: String,
-) -> Result<(), AuthError> {
+pub async fn create_admin(db: &Store, username: &str, password: String) -> Result<(), AuthError> {
     if !validate_username(username) {
         return Err(AuthError::Username);
     }
@@ -78,7 +76,8 @@ pub async fn create_admin(
         return Err(AuthError::Password);
     }
     let hash = hash(password).await?;
-    let result = with_pool!(db, |pool| sqlx::query(
+    let result = with_pool!(db, |pool| {
+        sqlx::query(
         "INSERT INTO administrators (id, username, password_hash, created_at) VALUES ($1, $2, $3, $4)",
     )
     .bind(Uuid::new_v4().to_string())
@@ -86,7 +85,8 @@ pub async fn create_admin(
     .bind(hash)
     .bind(crate::now())
     .execute(pool)
-    .await.map(|_|()));
+    .await.map(|_|())
+    });
     match result {
         Ok(_) => Ok(()),
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Err(AuthError::Exists),
@@ -103,31 +103,98 @@ pub async fn authenticate(
     if !validate_username(username) || !validate_password(&password) {
         return Err(AuthError::Invalid);
     }
-    let admin: Option<(String, String)> =
-        with_pool!(db, |pool| sqlx::query_as("SELECT id, password_hash FROM administrators WHERE username=$1").bind(username).fetch_optional(pool).await)?;
+    let admin: Option<(String, String)> = with_pool!(db, |pool| sqlx::query_as(
+        "SELECT id, password_hash FROM administrators WHERE username=$1"
+    )
+    .bind(username)
+    .fetch_optional(pool)
+    .await)?;
     let candidate = admin
         .as_ref()
         .map(|(_, hash)| hash.as_str())
         .unwrap_or(dummy_hash)
         .to_owned();
     let valid = verify(password, candidate).await?;
-    let (id, _) = admin.filter(|_| valid).ok_or(AuthError::Invalid)?;
+    let (id, verified_hash) = admin.filter(|_| valid).ok_or(AuthError::Invalid)?;
+    store_verified_session(db, &id, &verified_hash).await
+}
+
+async fn store_verified_session(
+    db: &Store,
+    id: &str,
+    verified_hash: &str,
+) -> Result<String, AuthError> {
     let token = token();
     with_pool!(db, |pool| {
-    let mut transaction = pool.begin().await?;
-    sqlx::query("DELETE FROM sessions WHERE expires_at <= $1")
-        .bind(crate::now())
-        .execute(&mut *transaction)
-        .await?;
-    sqlx::query("INSERT INTO sessions (token_hash, administrator_id, expires_at) VALUES($1, $2, $3)")
+        let mut transaction = pool.begin().await?;
+        // Serialize with password rotation on PostgreSQL's admin row and
+        // SQLite's writer lock. Recheck the exact verifier before minting.
+        let locked = sqlx::query("UPDATE administrators SET password_hash=password_hash WHERE id=$1 AND password_hash=$2")
+            .bind(id).bind(verified_hash).execute(&mut *transaction).await?;
+        if locked.rows_affected() != 1 {
+            return Err(AuthError::Invalid);
+        }
+        let now = crate::now();
+        sqlx::query("DELETE FROM sessions WHERE expires_at <= $1")
+            .bind(now)
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query(
+            "INSERT INTO sessions (token_hash, administrator_id, expires_at) VALUES($1, $2, $3)",
+        )
         .bind(fingerprint(&token))
         .bind(id)
-        .bind(crate::now() + SESSION_SECONDS)
+        .bind(now + SESSION_SECONDS)
         .execute(&mut *transaction)
         .await?;
-    transaction.commit().await
+        transaction.commit().await
     })?;
     Ok(token)
+}
+
+pub async fn rotate_password(
+    db: &Store,
+    token: &str,
+    current: String,
+    replacement: String,
+) -> Result<(), AuthError> {
+    if !valid_token(token) || !validate_password(&current) {
+        return Err(AuthError::Invalid);
+    }
+    if !validate_password(&replacement) {
+        return Err(AuthError::Password);
+    }
+    let token_hash = fingerprint(token);
+    let account: Option<(String, String)> = with_pool!(db, |pool| {
+        sqlx::query_as(
+        "SELECT a.id,a.password_hash FROM administrators a JOIN sessions s ON s.administrator_id=a.id WHERE s.token_hash=$1 AND s.expires_at>$2"
+    ).bind(&token_hash).bind(crate::now()).fetch_optional(pool).await
+    })?;
+    let (id, verified_hash) = account.ok_or(AuthError::Invalid)?;
+    let same_password = current == replacement;
+    if !verify(current, verified_hash.clone()).await? {
+        return Err(AuthError::Invalid);
+    }
+    if same_password {
+        return Err(AuthError::SamePassword);
+    }
+    let replacement_hash = hash(replacement).await?;
+    with_pool!(db, |pool| {
+        let mut transaction = pool.begin().await?;
+        let changed = sqlx::query(
+            "UPDATE administrators SET password_hash=$1 WHERE id=$2 AND password_hash=$3 AND EXISTS (SELECT 1 FROM sessions WHERE token_hash=$4 AND administrator_id=$2 AND expires_at>$5)"
+        ).bind(replacement_hash).bind(&id).bind(&verified_hash).bind(token_hash).bind(crate::now())
+         .execute(&mut *transaction).await?;
+        if changed.rows_affected() != 1 {
+            return Err(AuthError::Invalid);
+        }
+        sqlx::query("DELETE FROM sessions WHERE administrator_id=$1")
+            .bind(&id)
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await
+    })?;
+    Ok(())
 }
 
 pub async fn identity(db: &Store, token: &str) -> Result<String, AuthError> {
@@ -140,7 +207,13 @@ pub async fn revoke(db: &Store, token: &str) -> Result<(), AuthError> {
     if !valid_token(token) {
         return Err(AuthError::Invalid);
     }
-    with_pool!(db, |pool| sqlx::query("DELETE FROM sessions WHERE token_hash=$1").bind(fingerprint(token)).execute(pool).await.map(|_|()))?;
+    with_pool!(db, |pool| sqlx::query(
+        "DELETE FROM sessions WHERE token_hash=$1"
+    )
+    .bind(fingerprint(token))
+    .execute(pool)
+    .await
+    .map(|_| ()))?;
     Ok(())
 }
 pub fn cookie(token: &str, secure: bool, expired: bool) -> String {
@@ -150,4 +223,42 @@ pub fn cookie(token: &str, secure: bool, expired: bool) -> String {
         if expired { 0 } else { SESSION_SECONDS },
         if secure { "; Secure" } else { "" }
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stale_verified_password_cannot_mint_session_after_rotation() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = crate::data::open(&directory.path().join("rotation.sqlite"))
+            .await
+            .unwrap();
+        let old = "fixture-original-password";
+        let new = "fixture-replacement-password";
+        create_admin(&db, "fixture", old.into()).await.unwrap();
+        let (id, verified_hash): (String, String) =
+            sqlx::query_as("SELECT id,password_hash FROM administrators WHERE username='fixture'")
+                .fetch_one(db.sqlite().unwrap())
+                .await
+                .unwrap();
+        assert!(verify(old.into(), verified_hash.clone()).await.unwrap());
+        let prior = store_verified_session(&db, &id, &verified_hash)
+            .await
+            .unwrap();
+        rotate_password(&db, &prior, old.into(), new.into())
+            .await
+            .unwrap();
+        assert!(matches!(
+            identity(&db, &prior).await,
+            Err(AuthError::Invalid)
+        ));
+        // Simulates a login that has completed verification but was scheduled
+        // out before acquiring the administrator lock to create its session.
+        assert!(matches!(
+            store_verified_session(&db, &id, &verified_hash).await,
+            Err(AuthError::Invalid)
+        ));
+    }
 }

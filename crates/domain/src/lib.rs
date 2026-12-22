@@ -173,6 +173,13 @@ pub struct LoginRequest {
     pub username: String,
     pub password: String,
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordRotationRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Identity {
     pub username: String,

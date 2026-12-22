@@ -165,5 +165,21 @@ async fn postgres_copy_api_runtime_and_reopen(){
     assert_eq!(data::get_connection(&reopened,&created.id).await.unwrap(),created);
     assert_eq!(data::admin_count(&reopened).await.unwrap(),1);
     let after=data::dashboard(&reopened).await.unwrap();assert_eq!((after.connections,after.clients,after.enabled_connections),(13,12,1));
+    let second = auth::authenticate(&reopened, "admin", PASSWORD.into(), &dummy).await.unwrap();
+    let replacement = "postgres-new-fixture-password";
+    let (rotated, concurrent) = tokio::join!(
+        auth::rotate_password(&reopened, &second, PASSWORD.into(), replacement.into()),
+        auth::authenticate(&reopened, "admin", PASSWORD.into(), &dummy)
+    );
+    rotated.unwrap();
+    assert!(auth::identity(&reopened, &second).await.is_err());
+    match concurrent {
+        Ok(token) => assert!(auth::identity(&reopened, &token).await.is_err(), "old login survived commit"),
+        Err(auth::AuthError::Invalid) => {},
+        Err(error) => panic!("unexpected concurrent login failure: {error}"),
+    }
+    assert!(matches!(auth::authenticate(&reopened, "admin", PASSWORD.into(), &dummy).await, Err(auth::AuthError::Invalid)));
+    let current = auth::authenticate(&reopened, "admin", replacement.into(), &dummy).await.unwrap();
+    assert_eq!(auth::identity(&reopened, &current).await.unwrap(), "admin");
     reopened.close().await;
 }

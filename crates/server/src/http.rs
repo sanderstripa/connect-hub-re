@@ -8,7 +8,7 @@ use axum::{
 };
 use connect_hub_domain::{
     ForwardStats, Hy2Credentials, Hy2Profile, Hy2ProfileRequest, Hy2UserStats, AwgCredentials, AwgPeerStats, AwgProfile, AwgProfileRequest, Client, ClientDraft, Connection, ConnectionDraft, Dashboard, ErrorBody, Health, Identity,
-    LoginRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, RuntimeAction, RuntimeStatus, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKeyRequest, SudokuDeviceKey, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
+    LoginRequest, PasswordRotationRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, RuntimeAction, RuntimeStatus, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKeyRequest, SudokuDeviceKey, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
 };
 use crate::data::Store;
 use crate::xray::publication::Kind as PublishedKind;
@@ -156,6 +156,9 @@ impl From<auth::AuthError> for ApiError {
     fn from(error: auth::AuthError) -> Self {
         match error {
             auth::AuthError::Invalid => Self::unauthorized(),
+            e @ (auth::AuthError::Password | auth::AuthError::SamePassword) => {
+                Self(StatusCode::BAD_REQUEST, e.to_string())
+            }
             _ => {
                 tracing::error!("authentication storage or processing failed");
                 Self::internal()
@@ -204,6 +207,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/auth/login", post(login))
         .route("/auth/session", get(session))
         .route("/auth/logout", post(logout))
+        .route("/auth/password", post(rotate_password))
         .route("/dashboard", get(dashboard))
         .route("/network/local", get(local_network))
         .route("/network/nodes", get(network_nodes).post(network_node_create))
@@ -301,38 +305,52 @@ async fn health(State(s): State<Arc<AppState>>) -> Result<Json<Health>, ApiError
         runtime: "authentication_required".into(),
     }))
 }
+async fn credential_attempt(s: &AppState) -> Result<tokio::sync::SemaphorePermit<'_>, ApiError> {
+    let permit = s.login_slots.try_acquire().map_err(|_| ApiError::busy())?;
+    let mut attempts = s.login_attempts.lock().await;
+    let now = Instant::now();
+    while attempts.front().is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60)) {
+        attempts.pop_front();
+    }
+    if attempts.len() >= 12 {
+        return Err(ApiError::busy());
+    }
+    attempts.push_back(now);
+    Ok(permit)
+}
+
 async fn login(
     State(s): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Result<Response, ApiError> {
     require_origin(&s, &headers)?;
-    let _slot = s.login_slots.try_acquire().map_err(|_| ApiError::busy())?;
-    {
-        let mut attempts = s.login_attempts.lock().await;
-        let now = Instant::now();
-        while attempts
-            .front()
-            .is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60))
-        {
-            attempts.pop_front();
-        }
-        if attempts.len() >= 12 {
-            return Err(ApiError::busy());
-        }
-        attempts.push_back(now);
-    }
-    let token = auth::authenticate(&s.db, &body.username, body.password, &s.dummy_hash).await?;
-    let mut response = Json(Identity {
-        username: body.username,
-    })
-    .into_response();
-    response.headers_mut().insert(
-        header::SET_COOKIE,
-        cookie_header(&token, s.secure_cookie, false)?,
-    );
-    Ok(response)
+    // Keep the work and permit coupled even if the HTTP caller disconnects.
+    tokio::spawn(async move {
+        let _slot = credential_attempt(&s).await?;
+        let token = auth::authenticate(&s.db, &body.username, body.password, &s.dummy_hash).await?;
+        let mut response = Json(Identity { username: body.username }).into_response();
+        response.headers_mut().insert(header::SET_COOKIE, cookie_header(&token, s.secure_cookie, false)?);
+        Ok::<_, ApiError>(response)
+    }).await.map_err(|_| ApiError::internal())?
 }
+
+async fn rotate_password(
+    State(s): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<PasswordRotationRequest>,
+) -> Result<Response, ApiError> {
+    authorize_write(&s, &headers).await?;
+    let token = session_token(&headers)?.to_owned();
+    tokio::spawn(async move {
+        let _slot = credential_attempt(&s).await?;
+        auth::rotate_password(&s.db, &token, body.current_password, body.new_password).await?;
+        let mut response = StatusCode::NO_CONTENT.into_response();
+        response.headers_mut().insert(header::SET_COOKIE, cookie_header("", s.secure_cookie, true)?);
+        Ok::<_, ApiError>(response)
+    }).await.map_err(|_| ApiError::internal())?
+}
+
 async fn session(
     State(s): State<Arc<AppState>>,
     headers: HeaderMap,

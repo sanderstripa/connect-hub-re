@@ -610,3 +610,33 @@ async fn vmess_publication_uses_a_separate_opt_in_and_verified_tls_profile_shape
     assert!(data.get("allowInsecure").is_none());
     assert_eq!(uuid::Uuid::parse_str(data["id"].as_str().unwrap()).unwrap().get_version_num(), 4);
 }
+
+#[tokio::test]
+async fn password_rotation_requires_origin_and_current_password_then_revokes_every_session() {
+    let (_directory, app, _) = app().await;
+    let first = login(&app).await;
+    let second = login(&app).await;
+    let next = "local-rotated-fixture-password";
+    let path = "/api/v1/auth/password";
+    let payload = json!({"current_password":PASSWORD,"new_password":next});
+    assert_eq!(call(&app, "POST", path, None, Some(ORIGIN), Some(payload.clone())).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&app, "POST", path, Some(&first), Some("https://elsewhere.invalid"), Some(payload.clone())).await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(call(&app, "POST", path, Some(&first), Some(ORIGIN), Some(json!({
+        "current_password":"fixture-wrong-current-password","new_password":next
+    }))).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&app, "POST", path, Some(&first), Some(ORIGIN), Some(json!({
+        "current_password":PASSWORD,"new_password":"short"
+    }))).await.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(call(&app, "GET", "/api/v1/auth/session", Some(&second), None, None).await.status(), StatusCode::OK);
+    let response = call(&app, "POST", path, Some(&first), Some(ORIGIN), Some(payload)).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().contains("Max-Age=0"));
+    for cookie in [&first, &second] {
+        assert_eq!(call(&app, "GET", "/api/v1/auth/session", Some(cookie), None, None).await.status(), StatusCode::UNAUTHORIZED);
+    }
+    for (password, expected) in [(PASSWORD, StatusCode::UNAUTHORIZED), (next, StatusCode::OK)] {
+        assert_eq!(call(&app, "POST", "/api/v1/auth/login", None, Some(ORIGIN), Some(json!({
+            "username":"admin","password":password
+        }))).await.status(), expected);
+    }
+}
