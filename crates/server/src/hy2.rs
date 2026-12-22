@@ -339,6 +339,21 @@ impl Hy2Runtime{
     }
 }
 
+/// Exact address/name reported by the authenticated dedicated worker at
+/// panel startup. This conveys ownership, not a successful data connection.
+#[derive(Clone,Debug,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WorkerEndpoint {
+    pub listen: SocketAddr,
+    pub sni: String,
+}
+impl WorkerEndpoint {
+    pub(crate) fn owns(&self,record:&Connection)->bool {
+        record.config.protocol==Protocol::Hysteria2
+            && SocketAddr::new(record.config.listen,record.config.port)==self.listen
+            && Settings::parse(record).is_ok_and(|s|s.sni==self.sni)
+    }
+}
 pub enum Hy2Control {
     Local(Hy2Runtime),
     #[cfg(target_os="linux")]
@@ -348,6 +363,10 @@ impl Hy2Control {
     pub fn new(options:Option<Hy2Options>)->Self{Self::Local(Hy2Runtime::new(options))}
     #[cfg(target_os="linux")]
     pub async fn remote()->Result<Self>{Ok(Self::Worker(worker::WorkerClient::connect().await?))}
+    #[cfg(target_os="linux")]
+    pub(crate) fn worker_endpoint(&self)->Option<WorkerEndpoint>{
+        match self {Self::Worker(w)=>Some(w.endpoint().clone()),Self::Local(_)=>None}
+    }
     pub async fn status(&mut self)->RuntimeStatus{
         match self{
             Self::Local(r)=>r.status(),

@@ -425,6 +425,70 @@ mod tests {
         };
         (connection, vec![client])
     }
+    fn worker_fixture()->(Connection,Vec<Client>){
+        let (mut h,mut users)=record();
+        h.id="hy2".into();h.config.protocol=Protocol::Hysteria2;
+        h.config.listen="11.78.0.2".parse().unwrap();h.config.port=24443;
+        h.config.settings=json!({"sni":"hy2.test","udp_enabled":true});
+        users[0].connection_id=h.id.clone();users[0].id="hy2-user".into();
+        users[0].config.credentials=json!({"auth":"fixture-hy2-secret"});
+        (h,users)
+    }
+    #[test]
+    fn exact_authenticated_worker_ownership_keeps_xray_fail_closed(){
+        use crate::hy2::WorkerEndpoint;
+        let (mut x,mut xs)=record();
+        x.config.protocol=Protocol::Vless;x.config.port=publication::PUBLISHED_WS_PORT;
+        x.config.settings=json!({"transport":{"network":"websocket","path":publication::PUBLISHED_WS_PATH}});
+        xs[0].config.credentials=json!({"id":"93640058-3f65-43d9-820f-668c361d3055"});
+        xs[0].config.expires_at=Some(40);
+        let (h,mut hs)=worker_fixture();
+        hs[0].config.expires_at=Some(25); // Never governs an Xray generation.
+        let rows=vec![(x.clone(),xs.clone()),(h.clone(),hs.clone())];
+        let normal=publication::Publication::from_https_origin("https://panel.example:18443").unwrap();
+        assert!(normal.plan(&rows,20).is_err());
+        let edge=normal.with_hy2_worker(Some(WorkerEndpoint{listen:"11.78.0.2:24443".parse().unwrap(),sni:"hy2.test".into()}));
+        let (rendered,cutoff)=edge.plan(&rows,20).unwrap();
+        assert_eq!(cutoff,Some(40));
+        assert_eq!(rendered["inbounds"].as_array().unwrap().len(),1);
+        assert!(!rendered.to_string().contains("fixture-hy2-secret"));
+        assert_eq!(edge.xray_snapshot(&rows).unwrap().len(),1);
+        assert!(edge.profile(&rows,"c1","k1",20).is_ok());
+        let choices=crate::subscription::published::choices(&edge,&rows,20).unwrap();
+        assert_eq!(choices.len(),1);assert_eq!(choices[0].selection.connection_id,"c1");
+        assert!(crate::subscription::published::choices(&edge,&[(h.clone(),hs.clone())],20).unwrap().is_empty());
+        // Other protocols and mismatched endpoint ownership are never ignored.
+        let mut bad=h.clone();bad.config.protocol=Protocol::Tuic;
+        assert!(edge.plan(&[(x.clone(),xs.clone()),(bad,hs.clone())],20).is_err());
+        let mut bad=h.clone();bad.config.settings=json!({"sni":"different.test"});
+        assert!(edge.plan(&[(x.clone(),xs.clone()),(bad,hs.clone())],20).is_err());
+        let mut bad=h.clone();bad.config.port+=1;
+        assert!(edge.plan(&[(x.clone(),xs.clone()),(bad,hs.clone())],20).is_err());
+        let mut duplicate=h.clone();duplicate.id="second".into();
+        assert!(edge.plan(&[(x.clone(),xs.clone()),(h.clone(),hs.clone()),(duplicate,vec![])],20).is_err());
+        let mut collision=x;collision.config.port=h.config.port;
+        assert!(matches!(edge.plan(&[(collision,xs),(h,hs)],20),Err(EngineError::DuplicateBind(_))));
+    }
+    #[tokio::test]
+    async fn published_seed_transaction_allows_only_exact_worker_record(){
+        let dir=tempfile::tempdir().unwrap();
+        let db=crate::data::open(&dir.path().join("db.sqlite")).await.unwrap();
+        let (h,_)=worker_fixture();
+        let owned=crate::data::create_connection(&db,h.config).await.unwrap();
+        let kind=publication::Kind::Vless;
+        assert!(crate::data::seed_published_connection(&db,kind,false,None).await.is_err());
+        let mut stale=owned.clone();stale.config.settings=json!({"sni":"wrong.test"});
+        assert!(crate::data::seed_published_connection(&db,kind,false,Some(&stale)).await.is_err());
+        assert!(crate::data::seed_published_connection(&db,kind,false,Some(&owned)).await.is_ok());
+        assert!(crate::data::seed_published_connection(&db,kind,false,Some(&owned)).await.is_err());
+        db.close().await;
+        let db=crate::data::open(&dir.path().join("collision.sqlite")).await.unwrap();
+        let (mut h,_)=worker_fixture();
+        h.config.port=publication::PUBLISHED_WS_PORT;
+        let owned=crate::data::create_connection(&db,h.config).await.unwrap();
+        assert!(crate::data::seed_published_connection(&db,kind,false,Some(&owned)).await.is_err());
+        db.close().await;
+    }
     #[test]
     fn published_expiry_plan_requires_supervision_and_omits_expired_keys() {
         let (mut connection, mut clients) = record();

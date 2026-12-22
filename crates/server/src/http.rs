@@ -55,7 +55,11 @@ impl Engines{
 impl AppState {
     #[cfg(target_os="linux")]
     pub async fn configure_hy2_worker(&self)->anyhow::Result<()>{
-        self.runtime.lock().await.hy2=hy2::Hy2Control::remote().await.map_err(anyhow::Error::msg)?;
+        let worker=hy2::Hy2Control::remote().await.map_err(anyhow::Error::msg)?;
+        let endpoint=worker.worker_endpoint().ok_or_else(||anyhow::anyhow!("worker endpoint unavailable"))?;
+        let mut runtime=self.runtime.lock().await;
+        runtime.xray.set_hy2_worker_endpoint(endpoint)?;
+        runtime.hy2=worker;
         Ok(())
     }
     pub async fn enable_xray_publication(&self) -> anyhow::Result<()> {
@@ -708,14 +712,18 @@ async fn seed_published(
         return Err(ApiError(StatusCode::CONFLICT, "published WebSocket is unavailable or an engine is already running".into()));
     }
     let records = crate::xray::stored_records(&s.db).await?;
-    if records.iter().any(|(record, _)| record.config.enabled) {
-        let now = engines.xray.publication_now();
-        let publication = engines.xray.publication()
-            .ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
-        publication.plan(&records, now)
+    let now = engines.xray.publication_now();
+    let publication = engines.xray.publication()
+        .ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
+    let worker_record=publication.worker_record(&records)
+        .map_err(|err|ApiError(StatusCode::CONFLICT,err.to_string()))?;
+    let xray_records=publication.xray_snapshot(&records)
+        .map_err(|err|ApiError(StatusCode::CONFLICT,err.to_string()))?;
+    if xray_records.iter().any(|(record, _)| record.config.enabled) {
+        publication.plan(&xray_records, now)
             .map_err(|err| ApiError(StatusCode::CONFLICT, err.to_string()))?;
     }
-    let entry = data::seed_published_connection(&s.db, kind, grpc).await?;
+    let entry = data::seed_published_connection(&s.db, kind, grpc, worker_record).await?;
     Ok((StatusCode::CREATED, Json(entry)))
 }
 

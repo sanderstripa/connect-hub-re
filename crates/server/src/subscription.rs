@@ -201,13 +201,14 @@ pub(crate) mod published {
     }
 
     pub(crate) fn choices(publication: &Publication, snapshot: &[(Connection, Vec<Client>)], now: i64) -> Result<Vec<PublishedExportChoice>, Error> {
+        let snapshot=publication.xray_snapshot(snapshot).map_err(|_|Error::Invalid)?;
         let eligible = |c: &Client| c.config.enabled && c.config.expires_at.is_none_or(|t| t > now);
         if !snapshot.iter().any(|(record, clients)| record.config.enabled && clients.iter().any(eligible)) {
             return Ok(Vec::new());
         }
-        publication.plan(snapshot, now).map_err(|_| Error::Invalid)?;
+        publication.plan(&snapshot, now).map_err(|_| Error::Invalid)?;
         let mut result = Vec::new();
-        for (record, clients) in snapshot {
+        for (record, clients) in snapshot.iter() {
             if !record.config.enabled || !kind(record.config.protocol).is_some_and(|k| publication.supports(k)) { continue; }
             for c in clients.iter().filter(|c| eligible(c)) {
                 if c.connection_id != record.id || result.len() >= 4096 { return Err(Error::Size); }

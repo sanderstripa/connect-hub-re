@@ -139,6 +139,14 @@ def check_expiry():
             worker.join(timeout=3)
 
 
+def barrier(stage,other):
+    root=Path("/barrier")
+    (root/stage).touch(exist_ok=False)
+    deadline=time.monotonic()+15
+    while not (root/other).is_file():
+        if time.monotonic()>deadline:raise RuntimeError("coexistence barrier timed out")
+        time.sleep(.05)
+
 def fetch(port, addr):
     return subprocess.run(["curl", "--noproxy", "", "--proxy", f"socks5://127.0.0.1:{port}",
         "-fsS", "--max-time", "3", addr], text=True, capture_output=True)
@@ -177,6 +185,12 @@ try:
     else:
         raise AssertionError("installed panel did not relay traffic from separate host")
     assert all(process.poll() is None for process in processes)
+    if os.getenv("CONNECT_HUB_RE_CI_COEXIST")=="1":
+        assert grpc_mode and protocol=="vless"
+        barrier("xray-ready","hy2-ready")
+        assert fetch(19801,address).stdout.strip()=="installed-panel-independent-client-proof"
+        barrier("xray-done","hy2-done")
+        print("Coexistence Xray: repeated native gRPC TCP while both clients alive")
     assert fetch(19802, address).returncode != 0, "wrong fixture credential relayed traffic"
     print(f"Installed Debian {protocol}: trusted TLS, second host traffic, wrong credential rejected")
     if grpc_mode:

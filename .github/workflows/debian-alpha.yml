@@ -160,7 +160,7 @@ jobs:
           fixture=$(mktemp -d)
           net=re-package-vless-test
           box=re-package-vless-host
-          trap 'docker exec "$box" journalctl -u connect-hub-re --no-pager || true; docker rm -f "$box" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
+          trap 'docker exec "$box" journalctl -u connect-hub-re -u re-ci-hy2-worker.service --no-pager || true; docker rm -f "$box" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
           curl -fsSL https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o "$fixture/xray.zip"
           echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $fixture/xray.zip" | sha256sum --check
           unzip -q "$fixture/xray.zip" xray -d "$fixture"
@@ -222,10 +222,32 @@ jobs:
           docker rm -f "$box"
           # Fresh separate guest: standard VLESS gRPC alternative, no change to
           # the WebSocket acceptance or any real host configuration.
+          # A dedicated synthetic TLS identity for the worker. Neither
+          # actual user CA trust nor the existing panel key is changed.
+          curl -fsSL https://github.com/cfal/shoes/releases/download/v0.3.8/shoes-x86_64-unknown-linux-musl.tar.gz -o "$fixture/coexist-shoes.tar.gz"
+          echo "83a31e39a622b0a28d74b8c73488bb8aa42b1758251b355685f65c80f484e5a6  $fixture/coexist-shoes.tar.gz" | sha256sum --check
+          tar -xzf "$fixture/coexist-shoes.tar.gz" -C "$fixture" shoes
+          mv "$fixture/shoes" "$fixture/coexist-shoes"
+          echo "e075705f17f9fb553d1304a727c8f0aeabc9f810d29be778105cba7e53573eda  $fixture/coexist-shoes" | sha256sum --check
+          curl -fsSL https://github.com/HyNetworks/hysteria/releases/download/app/v2.14.1/hysteria-linux-amd64 -o "$fixture/coexist-hy2-client"
+          echo "365d2ad2c8c3c5318930ed85f9ed2c204154af4159da327d44253f66fc200115  $fixture/coexist-hy2-client" | sha256sum --check
+          chmod 755 "$fixture/coexist-shoes" "$fixture/coexist-hy2-client"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Disposable Coexistence Test CA' \
+            -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+            -keyout "$fixture/coexist-ca.key" -out "$fixture/coexist-ca.crt"
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=hy2.fixture.invalid' \
+            -keyout "$fixture/coexist-server.key" -out "$fixture/coexist.csr"
+          printf '%s\n' 'subjectAltName=DNS:hy2.fixture.invalid' 'basicConstraints=critical,CA:FALSE' \
+            'keyUsage=critical,digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' \
+            'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid,issuer' > "$fixture/coexist.ext"
+          openssl x509 -req -days 1 -in "$fixture/coexist.csr" -CA "$fixture/coexist-ca.crt" -CAkey "$fixture/coexist-ca.key" \
+            -CAcreateserial -extfile "$fixture/coexist.ext" -out "$fixture/coexist-leaf.pem"
+          cat "$fixture/coexist-leaf.pem" "$fixture/coexist-ca.crt" > "$fixture/coexist-fullchain.pem"
+          rm -- "$fixture/coexist-ca.key"
           docker run -d --name "$box" --privileged --cgroupns=private --network "$net" --ip 11.78.0.2 \
             --add-host panel.fixture.invalid:127.0.0.1 --tmpfs /run --tmpfs /run/lock \
             -v "$PWD/out:/package:ro" -v "$fixture:/fixture:ro" \
-            -v "$fixture/xray:/usr/local/bin/xray:ro" -v "$PWD/packaging/debian:/packaging:ro" \
+            -v "$fixture/xray:/usr/local/bin/xray:ro" -v "$PWD/packaging/debian:/packaging:ro" -v "$PWD/packaging/tests:/tests:ro" \
             connect-hub-re-test /sbin/init
           for i in {1..20}; do
             docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
@@ -240,15 +262,36 @@ jobs:
             install -D -m 0600 /fixture/fullchain.pem "$dir/fullchain.pem"
           '
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_PUBLICATION=1 \
-            -e CONNECT_HUB_RE_CI_PROTOCOL=vless -e CONNECT_HUB_RE_CI_GRPC=1 \
+            -e CONNECT_HUB_RE_CI_PROTOCOL=vless -e CONNECT_HUB_RE_CI_GRPC=1 -e CONNECT_HUB_RE_CI_COEXIST=1 \
             -e CONNECT_HUB_RE_CI_HOST=panel.fixture.invalid -e CONNECT_HUB_RE_CI_CA=/fixture/ca.crt \
             "$box" python3 /packaging/guided-smoke.py
           docker exec "$box" cat /var/tmp/re-ci-published-profile-vless > "$fixture/profile"
+          mkdir "$fixture/coexist-client" "$fixture/xray-client" "$fixture/barrier"
+          install -m 0600 "$fixture/profile" "$fixture/xray-client/profile"
+          install -m 0644 "$fixture/ca.crt" "$fixture/xray-client/ca.crt"
+          cp "$fixture/coexist-ca.crt" "$fixture/coexist-client/ca.crt"
+          cp "$fixture/coexist-hy2-client" "$fixture/coexist-client/hy2-client"
+          (umask 077; docker exec "$box" cat /var/tmp/re-ci-coexist-hy2-profile > "$fixture/coexist-client/profile")
+          docker run --rm --network "$net" --ip 11.78.0.3 -e CONNECT_HUB_RE_CI_PROTOCOL=vless \
+            -e CONNECT_HUB_RE_CI_GRPC=1 -e CONNECT_HUB_RE_CI_COEXIST=1 \
+            -v "$fixture/xray-client:/fixture:ro" -v "$fixture/barrier:/barrier" -v "$fixture/xray:/usr/local/bin/xray:ro" \
+            -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" \
+            connect-hub-re-test python3 /client.py &
+          xpid=$!
+          docker run --rm --network "$net" --ip 11.78.0.4 --add-host hy2.fixture.invalid:11.78.0.2 \
+            -e CONNECT_HUB_RE_CI_HY2_IP=11.78.0.4 -e CONNECT_HUB_RE_CI_COEXIST=1 \
+            -v "$fixture/coexist-client:/fixture:ro" -v "$fixture/barrier:/barrier" \
+            -v "$PWD/packaging/tests/package-hy2-client.py:/client.py:ro" \
+            connect-hub-re-test python3 /client.py &
+          hpid=$!
+          rc=0; wait "$xpid" || rc=1; wait "$hpid" || rc=1; test "$rc" = 0
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-coexist-verify.py stop-hy2
           docker run --rm --network "$net" --ip 11.78.0.3 -e CONNECT_HUB_RE_CI_PROTOCOL=vless \
             -e CONNECT_HUB_RE_CI_GRPC=1 \
-            -v "$fixture:/fixture:ro" -v "$fixture/xray:/usr/local/bin/xray:ro" \
+            -v "$fixture/xray-client:/fixture:ro" -v "$fixture/xray:/usr/local/bin/xray:ro" \
             -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" \
             connect-hub-re-test python3 /client.py
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-coexist-verify.py finish
           docker rm -f "$box"
       - name: Verify root-configured Hysteria2 with a separate native client on an isolated network
         run: |

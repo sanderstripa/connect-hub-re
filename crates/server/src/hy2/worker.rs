@@ -1,6 +1,6 @@
 //! Dedicated unprivileged Hysteria2 process boundary. Explicit, typed local
 //! IPC only: no shell, arbitrary paths, database, network management or root.
-use super::{Hy2Runtime, Result, managed};
+use super::{Hy2Runtime, Result, WorkerEndpoint, managed};
 use connect_hub_domain::{Client,Connection,Hy2Profile,Hy2ProfileRequest,Hy2UserStats,Protocol,RuntimeAction,RuntimeStatus};
 use serde::{Deserialize,Serialize,de::DeserializeOwned};
 use std::{io::Read,os::unix::fs::{FileTypeExt,MetadataExt,PermissionsExt},path::Path,time::Duration};
@@ -72,13 +72,14 @@ fn check_socket(panel:Account,worker:Account)->Result<()>{
 #[serde(tag="op",rename_all="snake_case",deny_unknown_fields)]
 enum Request {
     Status{},
+    Endpoint{},
     Stats{},
     Action{action:RuntimeAction,records:Vec<(Connection,Vec<Client>)>},
     Profile{record:Connection,clients:Vec<Client>,client_id:String,request:Hy2ProfileRequest},
 }
 #[derive(Serialize,Deserialize)]
 #[serde(tag="kind",content="value",rename_all="snake_case")]
-enum Reply { Status(RuntimeStatus), Stats(Vec<Hy2UserStats>), Profile(Hy2Profile), Error(String) }
+enum Reply { Status(RuntimeStatus), Endpoint(WorkerEndpoint), Stats(Vec<Hy2UserStats>), Profile(Hy2Profile), Error(String) }
 
 async fn read_frame<T:DeserializeOwned>(s:&mut UnixStream)->Result<T>{
     let length=s.read_u32().await.map_err(|_|"invalid worker frame header")? as usize;
@@ -100,6 +101,10 @@ fn allowed_records(records:&[(Connection,Vec<Client>)])->bool{
 async fn handle(runtime:&mut Hy2Runtime,request:Request)->Result<Reply>{
     match request{
         Request::Status{}=>Ok(Reply::Status(runtime.status())),
+        Request::Endpoint{}=>{
+            let e=runtime.options.as_ref().and_then(|o|o.managed.as_ref()).ok_or("managed worker endpoint unavailable")?;
+            Ok(Reply::Endpoint(WorkerEndpoint{listen:e.listen,sni:e.sni.clone()}))
+        },
         Request::Stats{}=>Ok(Reply::Stats(runtime.stats().await?)),
         Request::Action{action,records}=>{
             if matches!(action,RuntimeAction::Stop){
@@ -173,25 +178,32 @@ impl Drop for SocketGuard{
     }
 }
 
-pub struct WorkerClient{panel:Account,worker:Account}
+pub struct WorkerClient{panel:Account,worker:Account,endpoint:WorkerEndpoint}
 impl WorkerClient{
     pub async fn connect()->Result<Self>{
         let(panel,worker)=accounts()?;
         if euid()!=panel.uid||egid()!=panel.gid{return Err("worker client must run under the packaged panel account".into());}
-        let s=Self{panel,worker};
+        let endpoint=match Self::request(panel,worker,Request::Endpoint{}).await?{
+            Reply::Endpoint(e)=>e,_=>return Err("unexpected worker endpoint response".into()),
+        };
+        let s=Self{panel,worker,endpoint};
         s.status().await?;
         Ok(s)
     }
+    pub(super) fn endpoint(&self)->&WorkerEndpoint{&self.endpoint}
     async fn call(&self,request:Request)->Result<Reply>{
-        check_socket(self.panel,self.worker)?;
+        Self::request(self.panel,self.worker,request).await
+    }
+    async fn request(panel:Account,worker:Account,request:Request)->Result<Reply>{
+        check_socket(panel,worker)?;
         let seconds=match &request{
-            Request::Status{}=>4, Request::Stats{}=>8, Request::Profile{..}=>20,
+            Request::Status{}|Request::Endpoint{}=>4, Request::Stats{}=>8, Request::Profile{..}=>20,
             Request::Action{..}=>60,
         };
         let reply=timeout(Duration::from_secs(seconds),async{
             let mut s=UnixStream::connect(SOCKET).await.map_err(|_|"worker connection failed")?;
             let cred=s.peer_cred().map_err(|_|"worker identity unavailable")?;
-            if cred.uid()!=self.worker.uid||cred.gid()!=self.worker.gid{return Err("unexpected worker identity".into());}
+            if cred.uid()!=worker.uid||cred.gid()!=worker.gid{return Err("unexpected worker identity".into());}
             write_frame(&mut s,&request).await?;
             read_frame::<Reply>(&mut s).await
         }).await.map_err(|_|"worker request timed out; state is unknown")??;

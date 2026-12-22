@@ -201,6 +201,7 @@ pub struct Runtime {
     binary: Option<PathBuf>,
     engine: Option<SupervisedEngine>,
     publication: Option<xray::publication::Publication>,
+    worker_hy2:Option<crate::hy2::WorkerEndpoint>,
     status: RuntimeStatus,
     expiry_clock: ExpiryClock,
     pending_expiry: Option<Arc<()>>,
@@ -216,6 +217,7 @@ impl Runtime {
             binary,
             engine: None,
             publication: None,
+            worker_hy2:None,
             expiry_clock: ExpiryClock::new(),
             pending_expiry: None,
             status: RuntimeStatus {
@@ -225,6 +227,14 @@ impl Runtime {
                 message: None,
             },
         }
+    }
+
+    #[cfg(target_os="linux")]
+    pub(crate) fn set_hy2_worker_endpoint(&mut self,endpoint:crate::hy2::WorkerEndpoint)->anyhow::Result<()>{
+        anyhow::ensure!(self.engine.is_none()&&self.publication.is_none()&&self.worker_hy2.is_none(),
+            "configure the independent worker before Xray publication starts");
+        self.worker_hy2=Some(endpoint);
+        Ok(())
     }
 
     pub fn enable_publication(
@@ -240,7 +250,7 @@ impl Runtime {
         );
         self.publication = Some(xray::publication::Publication::with_transports(
             origin, trojan, vmess, grpc_vless,
-        )?);
+        )?.with_hy2_worker(self.worker_hy2.clone()));
         Ok(())
     }
 
@@ -395,6 +405,10 @@ impl Runtime {
             self.publication_now()
         } else {
             crate::now()
+        };
+        let records=match &self.publication {
+            Some(deployment)=>deployment.xray_snapshot(&records).map_err(|e|e.to_string())?,
+            None=>std::borrow::Cow::Borrowed(records.as_slice()),
         };
         let (mut config, cutoff) = match &self.publication {
             Some(deployment) => deployment.plan(&records, now),

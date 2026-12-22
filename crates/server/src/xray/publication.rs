@@ -68,6 +68,7 @@ pub struct Publication {
     trojan: bool,
     vmess: bool,
     grpc_vless: bool,
+    worker_hy2: Option<crate::hy2::WorkerEndpoint>,
 }
 
 impl Publication {
@@ -115,7 +116,38 @@ impl Publication {
             trojan,
             vmess,
             grpc_vless,
+            worker_hy2:None,
         })
+    }
+
+    pub(crate) fn with_hy2_worker(mut self,endpoint:Option<crate::hy2::WorkerEndpoint>)->Self{
+        self.worker_hy2=endpoint;
+        self
+    }
+
+    /// The one separately-owned enabled route, bound to the exact endpoint
+    /// announced by the authenticated worker. No other protocol is ignored.
+    pub(crate) fn worker_record<'a>(&self,records:&'a [(Connection,Vec<Client>)])->Result<Option<&'a Connection>,EngineError>{
+        let Some(endpoint)=&self.worker_hy2 else{return Ok(None);};
+        let mut found=None;
+        for (r,_) in records.iter().filter(|(r,_)|r.config.enabled&&r.config.protocol==Protocol::Hysteria2){
+            if found.is_some()||!endpoint.owns(r){
+                return Err(EngineError::UnsupportedSettings(r.id.clone()));
+            }
+            if records.iter().any(|(other,_)|other.id!=r.id&&other.config.enabled&&other.config.port==r.config.port){
+                return Err(EngineError::DuplicateBind(r.id.clone()));
+            }
+            found=Some(r);
+        }
+        Ok(found)
+    }
+
+    pub(crate) fn xray_snapshot<'a>(&self,records:&'a [(Connection,Vec<Client>)])
+        ->Result<std::borrow::Cow<'a,[(Connection,Vec<Client>)]>,EngineError>{
+        self.worker_record(records)?;
+        if self.worker_hy2.is_some()&&records.iter().any(|(r,_)|r.config.protocol==Protocol::Hysteria2){
+            Ok(std::borrow::Cow::Owned(records.iter().filter(|(r,_)|r.config.protocol!=Protocol::Hysteria2).cloned().collect()))
+        }else{Ok(std::borrow::Cow::Borrowed(records))}
     }
 
     pub fn render(
@@ -123,7 +155,7 @@ impl Publication {
         records: &[(Connection, Vec<Client>)],
         now: i64,
     ) -> Result<Value, EngineError> {
-        self.candidate(records, now, false)
+        self.candidate(&self.xray_snapshot(records)?, now, false)
     }
 
     pub(crate) fn plan(
@@ -131,8 +163,10 @@ impl Publication {
         records: &[(Connection, Vec<Client>)],
         now: i64,
     ) -> Result<(Value, Option<i64>), EngineError> {
-        // Validate every enabled route before omitting an exhausted one.
-        self.validate_routes(records)?;
+        // An explicitly owned independent worker route is not an Xray
+        // route. All other enabled records must still pass validation.
+        let records=self.xray_snapshot(records)?;
+        self.validate_routes(&records)?;
         let selected: Vec<_> = records.iter().filter(|(record, clients)| {
             if !record.config.enabled {
                 return true;

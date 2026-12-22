@@ -97,13 +97,24 @@ changing the panel's default IP policy. It requires separate key/database
 permissions and denial of IPC from the wrong UID, real native client
 traffic, retained running engine through a panel restart, and manual
 shutdown plus unknown-state mutation refusal. The existing packaged
-local-only setup/upgrade path is unchanged. Worker account/unit
-provisioning and package update integration, and simultaneous operation
-with published Xray, remain unimplemented; enabling a worker alongside
-an unsupported enabled route is not yet a supported deployment.
+local-only setup/upgrade path is unchanged.
+
+The worker announces its exact owned endpoint (address, port and TLS name)
+through the authenticated socket at panel startup; a root policy change requires a fresh panel handshake. Only that one enabled
+Hysteria2 record is partitioned out of the trusted Xray candidate, expiry,
+per-client statistics and private Xray subscription selection. Mismatched
+names/addresses, conflicting ports, duplicate managed records and any
+other unsupported enabled protocol still fail closed. The independent
+worker remains responsible for complete candidate validation and traffic.
+The disposable coexistence fixture runs trusted VLESS/gRPC and Hysteria2
+in distinct service cgroups and requires simultaneous native client
+traffic, separate byte counters, and independent shutdown. Existing
+published Xray network policy is not widened. Packaged worker
+account/unit provisioning and package upgrade integration remain
+unimplemented; this is a manually provisioned development stage.
 
 ## Unimplemented
 
-Automatic public exposure, shared trusted HTTPS/Xray deployment and certificate lifecycle, multiple accounts per port, server obfuscation and Brutal congestion parity, full routing and certificate automation, durable traffic counters, quotas, scheduled expiry and full external client matrix. The pinned server implements CUBIC; settings not supported by this adapter are rejected. The controller counts proxied flows rather than devices; byte counts are per running process.
+Automatic public exposure, packaged simultaneous trusted HTTPS/Xray provisioning, and certificate lifecycle, multiple accounts per port, server obfuscation and Brutal congestion parity, full routing and certificate automation, durable traffic counters, quotas, scheduled expiry and full external client matrix. The pinned server implements CUBIC; settings not supported by this adapter are rejected. The controller counts proxied flows rather than devices; byte counts are per running process.
 
 CI pins the server and independent native reference-client checksums, generates a disposable TLS CA, exercises TCP/UDP echo, denies unspecified targets, rejects wrong token/CA/SNI and cross-listener credentials, checks per-listener counters and process lifecycle within a loopback-only network namespace. A successful test is evidence for this limited contract, not production readiness.

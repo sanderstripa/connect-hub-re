@@ -120,5 +120,9 @@ A separate worker development fixture must additionally prove distinct
 unprivileged service identity/cgroup, wrong-UID IPC rejection, private key
 and database separation, and continued exact client traffic after a
 panel restart. Unreachable worker state must block configuration changes.
-This does not yet establish automatic worker deployment, package upgrade,
-or concurrent published Xray and Hysteria2 operation.
+An additional coexistence fixture requires the exact authenticated
+worker endpoint to be partitioned from published Xray records, while
+mismatched and unrelated enabled protocols still fail closed. It must
+prove concurrent real traffic from distinct native clients, separate
+counters and unaffected Xray traffic after stopping Hysteria2. This
+does not establish automated worker deployment or package upgrade.

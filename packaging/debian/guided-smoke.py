@@ -39,6 +39,8 @@ if pid == 0:
 host = os.getenv("CONNECT_HUB_RE_CI_HOST", "127.0.0.1")
 publication = os.getenv("CONNECT_HUB_RE_CI_PUBLICATION") == "1"
 grpc_fixture = os.getenv("CONNECT_HUB_RE_CI_GRPC") == "1"
+coexist_fixture = os.getenv("CONNECT_HUB_RE_CI_COEXIST") == "1"
+assert not coexist_fixture or grpc_fixture
 assert not grpc_fixture or (publication and not bootstrap and not schema_upgrade)
 transcript = b""
 status = None
@@ -175,10 +177,10 @@ if not bootstrap:
         grpc_status = json.load(opener.open(origin + "/api/v1/network/vless-grpc",timeout=5))
         assert grpc_status["available"] == publication
 
-def post(path, payload):
+def post(path, payload, timeout=8):
     req = urllib.request.Request(origin + path, data=json.dumps(payload).encode(),
         headers={"Origin": origin, "Content-Type": "application/json"})
-    return json.load(opener.open(req, timeout=8))
+    return json.load(opener.open(req, timeout=timeout))
 
 if upgrade_drill:
     # Only the disposable fixture, before any connection runtime is active.
@@ -402,6 +404,36 @@ if not bootstrap and not publication:
     else:
         raise AssertionError("subscription URL unexpectedly enabled on untrusted or legacy frontend")
 
+if coexist_fixture:
+    subprocess.run(["python3","/tests/package-hy2-coexist-setup.py"],check=True)
+    for _ in range(60):
+        try:
+            if json.load(opener.open(origin+"/api/v1/health",timeout=3))["storage"]=="ready":break
+        except (urllib.error.HTTPError,urllib.error.URLError):time.sleep(.25)
+    else:raise RuntimeError("trusted panel did not restart with the worker")
+    assert post("/api/v1/auth/login",{"username":username,"password":password})["username"]==username
+    assert json.load(opener.open(origin+"/api/v1/runtime/hy2",timeout=5))["phase"]=="stopped"
+    def hrecord(sni):
+        return {"name":"Independent Hysteria2 fixture","protocol":"hysteria2","listen":"11.78.0.2",
+            "port":24443,"enabled":True,"settings":{"sni":sni,"udp_enabled":True,"max_connections":32}}
+    invalid=post("/api/v1/connections",hrecord("wrong.fixture.invalid"))
+    try:
+        post("/api/v1/network/vless-grpc",None)
+        raise AssertionError("incorrect worker endpoint was excluded from Xray validation")
+    except urllib.error.HTTPError as error: assert error.code==409
+    with opener.open(urllib.request.Request(origin+"/api/v1/connections/"+invalid["id"],method="DELETE",
+        headers={"Origin":origin}),timeout=8) as response: assert response.status==204
+    hconn=post("/api/v1/connections",hrecord("hy2.fixture.invalid"))
+    hcreds=post("/api/v1/runtime/hy2/credentials",None)
+    hclient=post(f"/api/v1/connections/{hconn['id']}/clients",{"name":"Independent fixture client","enabled":True,"credentials":hcreds})
+    hselection={"connection_id":hconn["id"],"client_id":hclient["id"]}
+    profile=post(f"/api/v1/connections/{hconn['id']}/clients/{hclient['id']}/hy2-profile",
+        {"server_host":"hy2.fixture.invalid","local_port":19801},timeout=25)
+    fd=os.open("/var/tmp/re-ci-coexist-hy2-profile",os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+    with os.fdopen(fd,"w") as stream:stream.write(profile["link"])
+    assert json.load(opener.open(origin+"/api/v1/subscriptions/published/clients",timeout=5))["clients"]==[]
+    print("Trusted Debian coexistence: exact worker ownership, mismatched SNI rejected, Hysteria2-only Xray choice list empty")
+
 if publication:
     entries = {}
     for kind in protocols:
@@ -431,6 +463,10 @@ if publication:
     status = post("/api/v1/runtime/xray", "start")
     assert status["phase"] == "running"
     assert status["active_connections"] == len(entries)
+    if coexist_fixture:
+        assert post("/api/v1/runtime/hy2","start",timeout=65)["phase"]=="running"
+        assert json.load(opener.open(origin+"/api/v1/runtime/xray",timeout=5))["phase"]=="running"
+        print("Trusted Debian coexistence: both independently supervised engines running")
     for kind, ids in entries.items():
         path = "/api/v1/connections/{connection_id}/clients/{client_id}/published-".format(**ids)
         profile = post(path + kind, None)
@@ -445,6 +481,12 @@ if publication:
         choices = json.load(opener.open(origin + "/api/v1/subscriptions/published/clients", timeout=5))
         assert choices["available"]
         selection = [entries[k] for k in reversed(protocols)]
+        if coexist_fixture:
+            assert len(choices["clients"])==len(selection)
+            try:
+                post("/api/v1/subscriptions/published/export",{"format":"links","entries":[hselection]})
+                raise AssertionError("worker-owned credential exported as an Xray subscription")
+            except urllib.error.HTTPError as error:assert error.code==404
         assert all(any(row["selection"] == entry for row in choices["clients"]) for entry in selection)
         export_url = "/api/v1/subscriptions/published/export"
         expected = "".join(Path(f"/var/tmp/re-ci-published-profile-{k}").read_text() + "\n" for k in reversed(protocols))
@@ -622,6 +664,9 @@ if not bootstrap:
     with login_with(opener, new_password) as response:
         assert json.load(response)["username"] == username
         fixture_cookie = response.headers["Set-Cookie"].split(";", 1)[0]
+    if coexist_fixture:
+        fd=os.open("/var/tmp/re-ci-coexist-session",os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+        with os.fdopen(fd,"w") as stream:json.dump({"cookie":fixture_cookie,"xray":entries["vless"],"hy2":hselection},stream)
     if publication and expiry_client is not None:
         usage_url = origin + "/api/v1/runtime/xray/usage"
         try:

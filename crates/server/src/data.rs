@@ -504,6 +504,7 @@ pub(crate) async fn seed_published_connection(
     db: &Store,
     kind: crate::xray::publication::Kind,
     grpc: bool,
+    worker_record: Option<&Connection>,
 ) -> Result<connect_hub_domain::PublishedVlessEntry, StoreError> {
     let connection_id = Uuid::new_v4().to_string();
     let client_id = Uuid::new_v4().to_string();
@@ -519,6 +520,14 @@ pub(crate) async fn seed_published_connection(
         Kind::Vless | Kind::Vmess => serde_json::json!({"id":Uuid::new_v4().to_string()}),
         Kind::Trojan => serde_json::json!({"password":Uuid::new_v4().simple().to_string()}),
     }.to_string();
+    // The only exception for this transaction is the exact enabled record
+    // previously matched to the authenticated worker endpoint by Publication.
+    // Compare its stored fields under the existing transaction/lock; no
+    // browser flag or generic unsupported-protocol exception.
+    let owned_id=worker_record.map(|r|r.id.as_str()).unwrap_or("");
+    let owned_listen=worker_record.map(|r|r.config.listen.to_string()).unwrap_or_default();
+    let owned_port=worker_record.map(|r|i64::from(r.config.port)).unwrap_or_default();
+    let owned_settings=worker_record.map(|r|r.config.settings.to_string()).unwrap_or_default();
     let now = crate::now();
     let inserted = with_pool!(db, |pool| {
         let mut tx = pool.begin().await?;
@@ -530,10 +539,12 @@ pub(crate) async fn seed_published_connection(
             "INSERT INTO connections(id,name,protocol,listen,port,enabled,settings,created_at,updated_at)
              SELECT $1,$2,$3,'127.0.0.1',$4,$5,$6,$7,$7
              WHERE NOT EXISTS (SELECT 1 FROM connections WHERE enabled = $5
-                AND (protocol = $3 OR protocol NOT IN ('vless', 'trojan', 'vmess')))",
+                AND (protocol = $3 OR port = $4 OR
+                    (protocol NOT IN ('vless', 'trojan', 'vmess')
+                    AND NOT ($12 AND protocol='hysteria2' AND id=$8 AND listen=$9 AND port=$10 AND settings=$11))))",
         )
         .bind(&connection_id).bind(label).bind(kind.protocol().name()).bind(i64::from(port)).bind(true)
-        .bind(&settings).bind(now).execute(&mut *tx).await?.rows_affected();
+        .bind(&settings).bind(now).bind(owned_id).bind(&owned_listen).bind(owned_port).bind(&owned_settings).bind(worker_record.is_some()).execute(&mut *tx).await?.rows_affected();
         if rows != 1 {
             tx.rollback().await?;
             Ok::<_, sqlx::Error>(false)
