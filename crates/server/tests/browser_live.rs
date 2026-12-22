@@ -217,6 +217,8 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("css selector", "[data-component=connect-hub-re]").await;
         browser.click("xpath", "//button[normalize-space(.)='Проверить план APT']").await;
         browser.element("css selector", "[data-os-plan]").await;
+        browser.click("xpath", "//button[normalize-space(.)='Проверить сертификат']").await;
+        browser.element("css selector", "[data-https-status=not_configured]").await;
 
         browser.click("xpath", "//button[normalize-space(.)='Светлая тема']").await;
         browser.element("xpath", "//button[normalize-space(.)='Светлая тема' and @aria-pressed='true']").await;

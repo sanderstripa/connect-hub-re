@@ -859,5 +859,11 @@ async fn maintenance_inventory_is_auth_only_and_uses_a_fixed_component_list() {
     let plan:connect_hub_domain::AptUpgradePlan=body(call(&app,"GET",endpoint,Some(&cookie),None,None).await).await;
     assert!(plan.checked_at>0 && matches!(plan.state.as_str(),"local_cache"|"unknown"));
     if plan.state=="unknown" { assert!(plan.upgrades.is_empty() && plan.new_dependencies.is_empty()); }
+    let endpoint="/api/v1/maintenance/https-certificate";
+    assert_eq!(call(&app,"GET",endpoint,None,None,None).await.status(),StatusCode::UNAUTHORIZED);
+    let certificate:connect_hub_domain::HttpsCertificateStatus=body(call(&app,"GET",endpoint,Some(&cookie),None,None).await).await;
+    assert_eq!(certificate.state,"not_configured");
+    assert!(certificate.certificate.is_none() && certificate.verify_code.is_none());
+
 
 }

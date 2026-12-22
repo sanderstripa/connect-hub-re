@@ -81,6 +81,7 @@ pub(crate) fn Settings(
         </section>
         <crate::maintenance::ComponentVersions/>
         <crate::maintenance::OsUpgradePlan/>
+        <crate::maintenance::HttpsCertificateCard/>
     }
 }
 

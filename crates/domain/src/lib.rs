@@ -636,3 +636,23 @@ pub struct AptUpgradePlan {
     pub upgrades: Vec<AptUpgrade>,
     pub new_dependencies: Vec<AptNewDependency>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpsLeafCertificate {
+    pub subject: String,
+    pub issuer: String,
+    pub sha256_fingerprint: String,
+    pub not_before: String,
+    pub not_after: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpsCertificateStatus {
+    pub checked_at: i64,
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    /// Local TLS observation only: not_configured, unknown, trusted, untrusted.
+    pub state: String,
+    pub verify_code: Option<u32>,
+    pub certificate: Option<HttpsLeafCertificate>,
+}

@@ -102,6 +102,32 @@ with opener.open(request, timeout=5) as response:
 assert json.load(opener.open(origin + "/api/v1/auth/session", timeout=5))["username"] == username
 print("Guided Debian install: menus, generated credentials, verified HTTPS, real login and preserved older instance")
 
+# Inspect the actual local TLS leaf, not a file that might be stale. The
+# self-signed demo is deliberately not trusted by the system CA store.
+if not bootstrap and not schema_upgrade:
+    private_endpoint=origin+"/api/v1/maintenance/https-certificate"
+    anonymous=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPSHandler(context=context))
+    try:
+        anonymous.open(private_endpoint,timeout=12).close()
+    except urllib.error.HTTPError as error:
+        assert error.code == 401
+    else:
+        raise AssertionError("certificate status endpoint lacks authentication")
+    observation=json.load(opener.open(private_endpoint,timeout=12))
+    assert observation["host"]==host and observation["port"]==18443
+    assert observation["state"]==("trusted" if os.getenv("CONNECT_HUB_RE_CI_PUBLICATION")=="1" else "untrusted"), observation["state"]
+    assert observation["verify_code"]==(0 if os.getenv("CONNECT_HUB_RE_CI_PUBLICATION")=="1" else 18)
+    expected_leaf=subprocess.check_output(["openssl","x509","-in","/var/lib/connect-hub-re/tls/cert.pem",
+        "-noout","-sha256","-fingerprint","-dates","-dateopt","iso_8601"],text=True)
+    fields=dict(line.split("=",1) for line in expected_leaf.splitlines())
+    cert=observation["certificate"]
+    assert cert["sha256_fingerprint"]==fields["sha256 Fingerprint"]
+    assert cert["not_before"]==fields["notBefore"].replace(" ","T")
+    assert cert["not_after"]==fields["notAfter"].replace(" ","T")
+    assert cert["subject"] and cert["issuer"]
+    print("Installed Debian HTTPS certificate: presented fingerprint, dates and system trust state verified")
+
+
 protocol = os.getenv("CONNECT_HUB_RE_CI_PROTOCOL", "vless")
 assert protocol in {"vless", "trojan", "vmess", "both", "all"}
 protocols = {"both": ["vless", "trojan"], "all": ["vless", "trojan", "vmess"]}.get(protocol, [protocol])

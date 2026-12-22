@@ -35,3 +35,5 @@ mod saved_subscriptions;
 mod subscription_access;
 
 mod apt_plan;
+
+mod https_status;
