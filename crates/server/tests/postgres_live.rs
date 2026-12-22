@@ -84,6 +84,8 @@ async fn postgres_copy_api_runtime_and_reopen(){
         Some(json!({"name":"fixture node","host":"registry-fixture.invalid","port":443}))).await;
     assert_eq!(created_node.status(), StatusCode::CREATED);
     let expected_node: connect_hub_domain::NetworkNode = body(created_node).await;
+    sqlx::query("INSERT INTO node_heartbeat(node_id,token_hash,origin,issued_at,expires_at) VALUES($1,$2,'https://panel.fixture.invalid:18443',10,100)")
+        .bind(&expected_node.id).bind("c".repeat(64)).execute(sqlite.sqlite().unwrap()).await.unwrap();
     let observed_generation=uuid::Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO xray_observed_usage(client_id,generation,uplink_total,downlink_total,uplink_last,downlink_last,sampled_at) VALUES($1,$2,17,29,7,9,10)")
         .bind(&fixtures[0].1.id).bind(&observed_generation).execute(sqlite.sqlite().unwrap()).await.unwrap();
@@ -121,6 +123,8 @@ async fn postgres_copy_api_runtime_and_reopen(){
     assert_eq!(report.subscription_access_not_copied, 1);
     let access_count:i64=sqlx::query_scalar("SELECT count(*) FROM subscription_access").fetch_one(pg.postgres().unwrap()).await.unwrap();
     assert_eq!(access_count,0);
+    let pairing_count:i64=sqlx::query_scalar("SELECT count(*) FROM node_heartbeat").fetch_one(pg.postgres().unwrap()).await.unwrap();
+    assert_eq!(pairing_count,0);
     let saved:(String,String)=sqlx::query_as("SELECT id,entries FROM saved_subscriptions")
         .fetch_one(pg.postgres().unwrap()).await.unwrap();
     assert_eq!(saved,(group_id,members));

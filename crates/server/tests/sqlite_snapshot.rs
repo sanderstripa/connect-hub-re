@@ -77,6 +77,8 @@ async fn backup_online_wal_and_restore_with_login_but_without_prior_sessions() {
         .bind(&group_id).bind(&members).execute(source.sqlite().unwrap()).await.unwrap();
     sqlx::query("INSERT INTO subscription_access(group_id,token_hash,origin,issued_at,expires_at) VALUES(?1,?2,'https://panel.fixture.invalid:18443',10,100)")
         .bind(&group_id).bind("a".repeat(64)).execute(source.sqlite().unwrap()).await.unwrap();
+    sqlx::query("INSERT INTO node_heartbeat(node_id,token_hash,origin,issued_at,expires_at) VALUES(?1,?2,'https://panel.fixture.invalid:18443',10,100)")
+        .bind(&node_id).bind("c".repeat(64)).execute(source.sqlite().unwrap()).await.unwrap();
     assert!(dir.path().join("live.sqlite-wal").metadata().unwrap().len() > 0);
 
     let report = successful(command(&live, "backup-db", "--destination", &backup).await);
@@ -138,6 +140,9 @@ async fn backup_online_wal_and_restore_with_login_but_without_prior_sessions() {
     let copied_access:i64=sqlx::query_scalar("SELECT count(*) FROM subscription_access").fetch_one(restored.sqlite().unwrap()).await.unwrap();
     let original_access:i64=sqlx::query_scalar("SELECT count(*) FROM subscription_access").fetch_one(source.sqlite().unwrap()).await.unwrap();
     assert_eq!((original_access,copied_access),(1,0));
+    let copied_pair:i64=sqlx::query_scalar("SELECT count(*) FROM node_heartbeat").fetch_one(restored.sqlite().unwrap()).await.unwrap();
+    let original_pair:i64=sqlx::query_scalar("SELECT count(*) FROM node_heartbeat").fetch_one(source.sqlite().unwrap()).await.unwrap();
+    assert_eq!((original_pair,copied_pair),(1,0));
     assert!(auth::identity(&restored, &session).await.is_err());
     let fresh = auth::authenticate(&restored, "admin", PASSWORD.into(), &dummy)
         .await
@@ -193,9 +198,10 @@ async fn managed_snapshot_caps_output_without_pruning_or_following_links() {
 async fn known_prior_schema_is_restored_into_a_new_file_without_modifying_source() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("schema-two.sqlite");
-    let restored_path = dir.path().join("schema-five.sqlite");
+    let restored_path = dir.path().join("schema-six.sqlite");
     let previous = data::open(&source).await.unwrap();
     auth::create_admin(&previous, "admin", PASSWORD.into()).await.unwrap();
+    sqlx::query("DROP TABLE node_heartbeat").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DROP TABLE xray_observed_usage").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DROP TABLE subscription_access").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DROP TABLE saved_subscriptions").execute(previous.sqlite().unwrap()).await.unwrap();

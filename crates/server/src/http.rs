@@ -34,6 +34,8 @@ pub struct AppState {
     subscription_fetch_slot: Semaphore,
     subscription_fetch_attempts: Mutex<VecDeque<Instant>>,
     host_metrics_slots: Semaphore,
+    node_heartbeat_slot: Semaphore,
+    node_heartbeat_attempts: Mutex<VecDeque<Instant>>,
     maintenance_slot: Semaphore,
     observed_usage_started: std::sync::atomic::AtomicBool,
     host_history: Arc<crate::host_metrics::History>,
@@ -142,6 +144,8 @@ impl AppState {
             subscription_fetch_slot: Semaphore::new(1),
             subscription_fetch_attempts: Mutex::new(VecDeque::new()),
             host_metrics_slots: Semaphore::new(2),
+            node_heartbeat_slot: Semaphore::new(4),
+            node_heartbeat_attempts: Mutex::new(VecDeque::new()),
             maintenance_slot: Semaphore::new(1),
             observed_usage_started: std::sync::atomic::AtomicBool::new(false),
             host_history: crate::host_metrics::History::start(),
@@ -261,6 +265,9 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/network/local", get(local_network))
         .route("/network/nodes", get(network_nodes).post(network_node_create))
         .route("/network/nodes/{id}", axum::routing::put(network_node_update).delete(network_node_delete))
+        .route("/network/nodes/{id}/health",get(network_node_health))
+        .route("/network/nodes/{id}/pair",post(network_node_pair).delete(network_node_unpair))
+        .route("/network/nodes/{id}/heartbeat",post(network_node_heartbeat).layer(DefaultBodyLimit::max(2048)))
         .route("/subscriptions/export",post(subscription_export))
         .route("/subscriptions/published/clients",get(published_export_clients))
         .route("/subscriptions/published/export",post(published_export))
@@ -648,6 +655,49 @@ async fn network_node_delete(
 ) -> Result<StatusCode, ApiError> {
     authorize_write(&s, &headers).await?;
     crate::nodes::delete(&s.db, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn network_node_health(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>)
+    ->Result<Json<connect_hub_domain::NodeHealth>,ApiError>{
+    identity(&s,&headers).await?;
+    Ok(Json(crate::node_heartbeat::status(&s.db,&id,&s.origin,crate::now()).await?))
+}
+async fn network_node_pair(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>,
+    Json(input):Json<connect_hub_domain::NodePairRequest>)->Result<Json<connect_hub_domain::NodePairGrant>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    if !s.secure_cookie{return Err(ApiError(StatusCode::CONFLICT,"node pairing requires HTTPS".into()));}
+    if !(crate::node_heartbeat::MIN_LIFETIME..=crate::node_heartbeat::MAX_LIFETIME).contains(&input.lifetime_seconds){
+        return Err(ApiError(StatusCode::BAD_REQUEST,"pairing lifetime outside supported range".into()));
+    }
+    Ok(Json(crate::node_heartbeat::issue(&s.db,&id,&s.origin,crate::now(),input.lifetime_seconds).await?))
+}
+async fn network_node_unpair(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>)->Result<StatusCode,ApiError>{
+    authorize_write(&s,&headers).await?;
+    crate::node_heartbeat::revoke(&s.db,&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn network_node_heartbeat(State(s):State<Arc<AppState>>,headers:HeaderMap,uri:axum::http::Uri,
+    Path(id):Path<String>,Json(sample):Json<connect_hub_domain::NodeHeartbeat>)->Result<StatusCode,ApiError>{
+    if !s.secure_cookie || uri.query().is_some() || headers.contains_key(header::COOKIE) || headers.contains_key(header::ORIGIN) ||
+        !uuid::Uuid::parse_str(&id).is_ok_and(|v|v.to_string()==id){return Err(ApiError::unauthorized());}
+    let authorization=headers.get_all(header::AUTHORIZATION);
+    let mut values=authorization.iter();
+    let value=values.next().and_then(|v|v.to_str().ok()).and_then(|v|v.strip_prefix("Bearer ")).ok_or_else(ApiError::unauthorized)?;
+    if values.next().is_some(){return Err(ApiError::unauthorized());}
+    let hash=crate::node_heartbeat::fingerprint(value).ok_or_else(ApiError::unauthorized)?;
+    if !crate::node_heartbeat::validate(&sample){return Err(ApiError(StatusCode::BAD_REQUEST,"invalid node metrics".into()));}
+    let _slot=s.node_heartbeat_slot.try_acquire().map_err(|_|ApiError(StatusCode::TOO_MANY_REQUESTS,"node service busy".into()))?;
+    {
+        let mut attempts=s.node_heartbeat_attempts.lock().await;
+        let now=Instant::now();
+        while attempts.front().is_some_and(|t|now.duration_since(*t)>=Duration::from_secs(60)){attempts.pop_front();}
+        if attempts.len()>=600{return Err(ApiError(StatusCode::TOO_MANY_REQUESTS,"node service busy".into()));}
+        attempts.push_back(now);
+    }
+    if !crate::node_heartbeat::accept(&s.db,&id,&hash,&s.origin,crate::now(),&sample).await?{
+        return Err(ApiError::unauthorized());
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

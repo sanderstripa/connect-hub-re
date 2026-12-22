@@ -913,3 +913,44 @@ async fn maintenance_inventory_is_auth_only_and_uses_a_fixed_component_list() {
 
 
 }
+
+#[tokio::test]
+async fn node_heartbeat_rejects_admin_scope_wrong_origin_and_unauthorized_reports(){
+    const HTTPS:&str="https://master.invalid:18443";
+    let dir=tempfile::tempdir().unwrap();
+    let db=data::open(&dir.path().join("node-heartbeat.sqlite")).await.unwrap();
+    auth::create_admin(&db,"admin",PASSWORD.into()).await.unwrap();
+    let dummy=auth::hash("dummy fixture password".into()).await.unwrap();
+    let token=auth::authenticate(&db,"admin",PASSWORD.into(),&dummy).await.unwrap();
+    let cookie=format!("{}={token}",auth::COOKIE);
+    let server=http::router(http::AppState::new(db.clone(),HTTPS.into()).await.unwrap(),None);
+    let root="/api/v1/network/nodes";
+    let row:connect_hub_domain::NetworkNode=body(call(&server,"POST",root,Some(&cookie),Some(HTTPS),
+        Some(json!({"name":"fixture","host":"node.invalid","port":18443}))).await).await;
+    let base=format!("{root}/{}",row.id);
+    let pair=format!("{base}/pair");let ping=format!("{base}/heartbeat");let health=format!("{base}/health");
+    let draft=json!({"lifetime_seconds":600});
+    let sample=json!({"version":"1.0.0","cpu_busy_percent":31,"memory":{"total_bytes":1024,"available_bytes":512},"uptime_seconds":123});
+    assert_eq!(call(&server,"POST",&pair,None,Some(HTTPS),Some(draft.clone())).await.status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&server,"POST",&pair,Some(&cookie),Some(ORIGIN),Some(draft.clone())).await.status(),StatusCode::FORBIDDEN);
+    let grant:connect_hub_domain::NodePairGrant=body(call(&server,"POST",&pair,Some(&cookie),Some(HTTPS),Some(draft)).await).await;
+    assert_eq!(grant.endpoint,format!("{HTTPS}{ping}"));
+    async fn report(server:&Router,path:&str,token:&str,sample:Value)->StatusCode{
+        server.clone().oneshot(Request::builder().method("POST").uri(path)
+            .header(header::AUTHORIZATION,format!("Bearer {token}")).header(header::CONTENT_TYPE,"application/json")
+            .body(Body::from(sample.to_string())).unwrap()).await.unwrap().status()
+    }
+    assert_eq!(call(&server,"POST",&ping,Some(&cookie),Some(HTTPS),Some(sample.clone())).await.status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(report(&server,&ping,&"0".repeat(64),sample.clone()).await,StatusCode::UNAUTHORIZED);
+    assert_eq!(report(&server,&format!("{ping}?extra=1"),&grant.token,sample.clone()).await,StatusCode::UNAUTHORIZED);
+    let mut invalid=sample.clone();invalid["cpu_busy_percent"]=json!(101);
+    assert_eq!(report(&server,&ping,&grant.token,invalid).await,StatusCode::BAD_REQUEST);
+    assert_eq!(report(&server,&ping,&grant.token,sample.clone()).await,StatusCode::NO_CONTENT);
+    let observed:Value=body(call(&server,"GET",&health,Some(&cookie),None,None).await).await;
+    assert_eq!(observed["state"],"online");assert_eq!(observed["sample"],sample);
+    assert!(!observed.to_string().contains(&grant.token));
+    assert_eq!(server.clone().oneshot(Request::builder().uri("/api/v1/dashboard")
+        .header(header::AUTHORIZATION,format!("Bearer {}",grant.token)).body(Body::empty()).unwrap()).await.unwrap().status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&server,"DELETE",&pair,Some(&cookie),Some(HTTPS),None).await.status(),StatusCode::NO_CONTENT);
+    assert_eq!(report(&server,&ping,&grant.token,sample).await,StatusCode::UNAUTHORIZED);
+}

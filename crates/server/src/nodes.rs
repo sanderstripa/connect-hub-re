@@ -104,15 +104,18 @@ pub(crate) async fn update(
     draft: NodeDraft,
 ) -> Result<NetworkNode, StoreError> {
     let draft = normalize(draft)?;
-    let row =
-        with_pool!(db, |pool| {
-            sqlx::query_as::<_, Row>(
-        "UPDATE network_nodes SET name=$1,host=$2,port=$3 WHERE id=$4 RETURNING id,name,host,port"
-    ).bind(&draft.name).bind(&draft.host).bind(i32::from(draft.port)).bind(id)
-        .fetch_optional(pool).await
-        })
-        .map_err(write_error)?
-        .ok_or(StoreError::NotFound)?;
+    let row = with_pool!(db, |pool| {
+        let mut tx = pool.begin().await?;
+        let row=sqlx::query_as::<_, Row>(
+            "UPDATE network_nodes SET name=$1,host=$2,port=$3 WHERE id=$4 RETURNING id,name,host,port"
+        ).bind(&draft.name).bind(&draft.host).bind(i32::from(draft.port)).bind(id)
+            .fetch_optional(&mut *tx).await.map_err(write_error)?.ok_or(StoreError::NotFound)?;
+        // An edited record requires new pairing; a reverted endpoint must not
+        // resurrect the former capability or report a stale measurement.
+        sqlx::query("DELETE FROM node_heartbeat WHERE node_id=$1").bind(id).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok::<Row,StoreError>(row)
+    })?;
     row.try_into()
 }
 

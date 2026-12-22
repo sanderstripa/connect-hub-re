@@ -23,6 +23,7 @@ pub mod subscription;
 mod network;
 
 mod nodes;
+pub mod node_heartbeat;
 
 pub mod snapshot;
 

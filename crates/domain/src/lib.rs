@@ -499,6 +499,35 @@ pub struct NetworkNode {
     pub port: u16,
 }
 
+/// A paired node reports only its own host metrics, not credentials or traffic destinations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeHeartbeat {
+    pub version: String,
+    pub cpu_busy_percent: Option<u8>,
+    pub memory: Option<MemoryUsage>,
+    pub uptime_seconds: Option<u64>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeHealth {
+    pub node_id: String,
+    pub state: String,
+    pub received_at: Option<i64>,
+    pub expires_at: Option<i64>,
+    pub sample: Option<NodeHeartbeat>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodePairRequest {
+    pub lifetime_seconds: i64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodePairGrant {
+    pub endpoint: String,
+    pub token: String,
+    pub expires_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublishedVlessEntry {
     pub connection_id: String,

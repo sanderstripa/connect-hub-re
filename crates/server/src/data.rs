@@ -457,8 +457,8 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
     let mut write=pool.begin().await?;
     // Lock all destination tables before determining emptiness: another process
     // cannot insert into any of them between this check and commit.
-    sqlx::query("LOCK TABLE administrators, sessions, connections, clients, network_nodes, saved_subscriptions, subscription_access, xray_observed_usage IN EXCLUSIVE MODE").execute(&mut *write).await?;
-    let empty:bool=sqlx::query_scalar("SELECT NOT (EXISTS(SELECT 1 FROM administrators) OR EXISTS(SELECT 1 FROM sessions) OR EXISTS(SELECT 1 FROM connections) OR EXISTS(SELECT 1 FROM clients) OR EXISTS(SELECT 1 FROM network_nodes) OR EXISTS(SELECT 1 FROM saved_subscriptions) OR EXISTS(SELECT 1 FROM subscription_access) OR EXISTS(SELECT 1 FROM xray_observed_usage))").fetch_one(&mut *write).await?;
+    sqlx::query("LOCK TABLE administrators, sessions, connections, clients, network_nodes, saved_subscriptions, subscription_access, xray_observed_usage, node_heartbeat IN EXCLUSIVE MODE").execute(&mut *write).await?;
+    let empty:bool=sqlx::query_scalar("SELECT NOT (EXISTS(SELECT 1 FROM administrators) OR EXISTS(SELECT 1 FROM sessions) OR EXISTS(SELECT 1 FROM connections) OR EXISTS(SELECT 1 FROM clients) OR EXISTS(SELECT 1 FROM network_nodes) OR EXISTS(SELECT 1 FROM saved_subscriptions) OR EXISTS(SELECT 1 FROM subscription_access) OR EXISTS(SELECT 1 FROM xray_observed_usage) OR EXISTS(SELECT 1 FROM node_heartbeat))").fetch_one(&mut *write).await?;
     anyhow::ensure!(empty,"PostgreSQL destination is not empty; copy refused");
     // Map database errors to messages without query values or constraint details.
     for r in &admins{

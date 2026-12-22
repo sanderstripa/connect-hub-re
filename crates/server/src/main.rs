@@ -57,6 +57,14 @@ enum Command {
     /// Dedicated unprivileged TUIC worker, fixed private Unix socket only.
     #[cfg(target_os="linux")]
     ServeTuicWorker,
+    /// Report this host's health to an explicitly paired HTTPS receiver.
+    NodeHeartbeat {
+        #[arg(long)]
+        endpoint: String,
+        /// Read the pairing token from standard input, not arguments.
+        #[arg(long, required=true)]
+        token_stdin: bool,
+    },
     /// Run the local development/control-plane server.
     Serve {
         #[arg(long, env = "CONNECT_HUB_BIND", default_value = "127.0.0.1:8080")]
@@ -217,6 +225,15 @@ async fn main() -> anyhow::Result<()> {
         Command::ServeTuicWorker => connect_hub_server::tuic::worker::serve().await.map_err(anyhow::Error::msg)?,
         #[cfg(target_os = "linux")]
         Command::ServeHy2Worker => connect_hub_server::hy2::worker::serve().await.map_err(anyhow::Error::msg)?,
+        Command::NodeHeartbeat { endpoint, token_stdin:_ } => {
+            use std::io::{BufRead, Read};
+            let mut secret=zeroize::Zeroizing::new(String::new());
+            std::io::BufReader::new(std::io::stdin().take(66)).read_line(&mut secret)?;
+            anyhow::ensure!(secret.ends_with('\n'),"pairing token must end with newline");
+            secret.pop();
+            connect_hub_server::node_heartbeat::send(&endpoint,&secret).await?;
+            println!("Node heartbeat accepted.");
+        }
         Command::CreateAdmin { username, password_stdin } => {
             let pw = if password_stdin {
                 use std::io::{BufRead, Read};

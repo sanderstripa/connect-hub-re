@@ -286,6 +286,21 @@ jobs:
             -e CONNECT_HUB_RE_CI_PROTOCOL=vless -e CONNECT_HUB_RE_CI_GRPC=1 -e CONNECT_HUB_RE_CI_COEXIST=1 \
             -e CONNECT_HUB_RE_CI_HOST=panel.fixture.invalid -e CONNECT_HUB_RE_CI_CA=/fixture/ca.crt \
             "$box" python3 /packaging/guided-smoke.py
+          # A separate native sender receives only the explicitly issued node key.
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-node-heartbeat.py prepare
+          (umask 077; docker exec "$box" cat /var/tmp/re-ci-node-heartbeat.json > "$fixture/node-pair.json")
+          dpkg-deb -x out/connect-hub-re_amd64.deb "$fixture/node-sender-package"
+          for phase in sender sender-revoked; do
+            docker run --rm --network "$net" --ip 11.78.0.7 --add-host panel.fixture.invalid:11.78.0.2 \
+              -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -v "$fixture/node-pair.json:/fixture/node-pair.json:ro" \
+              -v "$fixture/ca.crt:/fixture/ca.crt:ro" \
+              -v "$fixture/node-sender-package/usr/lib/connect-hub-re/connect-hub:/node-sender:ro" \
+              -v "$PWD/packaging/tests/package-node-heartbeat.py:/test.py:ro" connect-hub-re-test python3 /test.py "$phase"
+            if [ "$phase" = sender ]; then
+              docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-node-heartbeat.py verify
+            fi
+          done
+          rm -- "$fixture/node-pair.json"
           docker exec "$box" cat /var/tmp/re-ci-published-profile-vless > "$fixture/profile"
           mkdir "$fixture/coexist-client" "$fixture/xray-client" "$fixture/barrier"
           install -m 0600 "$fixture/profile" "$fixture/xray-client/profile"

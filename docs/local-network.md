@@ -23,12 +23,37 @@ contact remote nodes, start adapters, or generate network probes.
 The **Реестр узлов** on the same page can add, edit and delete named endpoints.
 It accepts a DNS host or an IP literal plus a port; it does not store passwords
 or tokens. URLs, paths and combined host/port values are not accepted. The
-database rejects duplicate normalized addresses with the same port. HTTPS/SSH
-connections, remote pairing, DNS lookups, health probes and deployment are not
-performed by the registry.
+database rejects duplicate normalized addresses with the same port. The registry
+does not dial arbitrary endpoints, perform DNS lookups or deploy remote software.
 
 The normal API session is required to list records at `GET /api/v1/network/nodes`.
 Mutations additionally require the configured exact origin: `POST` to the list
 endpoint or `PUT`/`DELETE` to its `/{id}` path. Records are stored separately from
 routing rules and carried over by the offline SQLite-to-PostgreSQL copy.
-Changing routing and DNS policy and updating GeoData remain separate work.
+
+## Paired node health
+
+On a receiving panel with configured HTTPS, an administrator can issue or
+rotate a scoped pairing token, inspect the latest report or revoke the
+pairing. The private UI exposes the token only at issuance. It expires
+within 30 days, is stored as a SHA-256 fingerprint, and cannot authorize
+administrator actions or any other node. Editing/deleting the node record,
+rotating or revoking the pairing invalidates the previous credential.
+Snapshot restore and offline PostgreSQL copy retain registry records but
+never pairing grants or last reports.
+
+On the explicitly paired remote Debian host, the native CLI
+`connect-hub node-heartbeat --endpoint RECEIVER --token-stdin`
+takes the 64-character token followed by newline over standard input.
+It sends only the local version, CPU utilization, memory and uptime to the
+exact HTTPS receiver endpoint. System trust and hostname verification are
+required; the client follows no redirects and does not send arbitrary data
+or read the panel database. The token is not placed into argv, URLs or logs.
+The receiving server never initiates a connection to the recorded address.
+
+Health is based on the receipt time (90-second freshness), not proof of
+remote service availability, and metrics are self-reported. Reports cannot
+write faster than one per five seconds; bounded request sizes/concurrency
+apply. Use an operator-scheduled sender for repeated reports. Automatic
+sender setup, remote configuration synchronization, changing routing and
+DNS policy and updating GeoData remain separate work.
