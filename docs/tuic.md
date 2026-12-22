@@ -2,7 +2,7 @@
 
 The independent network engine is [Itsusinn/tuic](https://github.com/Itsusinn/tuic), release v2.5.0. The official Linux x86_64 musl server and client binaries are downloaded and SHA-256 verified only by CI. No external code or executable is bundled, and no service or network path is installed implicitly. The engine is supplied by the operator.
 
-The control plane supports a single enabled **loopback UDP** listener with multiple UUID/password client records. The engine is supervised by the Rust process; changes to connection/client records are locked while any managed engine is running. Unsupported settings are rejected, not ignored.
+The development control plane supports a single enabled **loopback UDP** listener with multiple UUID/password client records. The engine is supervised by the Rust process; changes to connection/client records are locked while any managed engine is running. Unsupported settings are rejected, not ignored.
 
 ## Explicit development activation
 
@@ -49,3 +49,32 @@ Traffic statistics are **process-scoped snapshots**, sampled periodically or on 
 ## Acceptance boundary
 
 CI covers native and stream-based UDP, TCP, TLS trust and hostname verification, bad credentials/disabled users, statistics, lifecycle, and browser config/profile flow with independent local fixtures. It does not assert public-Internet deployment, every third-party client, complete old-profile import, BBR/NewReno throughput, TLS issuance, advanced routing/Xray handoff, multi-listener behavior, durable usage or live quota/expiry enforcement. No live server is changed and no release is created.
+
+## Explicit managed endpoint candidate
+
+The Linux-only managed option is separate from the loopback test adapter.
+It is restricted to the standard packaged local-only panel service with
+no other configured engine. Root-controlled fixed policy, TLS full chain,
+key and pinned TUIC executable are read from their dedicated locations,
+not from the web UI. The policy accepts one exact non-reserved IPv4
+listener and TLS name and up to sixteen explicit non-reserved IPv4 host
+addresses. The host list is a **bidirectional address allowlist** (peers
+and destination hosts together), not a port-level ACL or unrestricted
+public Internet routing. The standard systemd default-deny remains;
+the root preflight renders the exact /32 allowlist and the runtime
+requires the packaged service cgroup and exact base/drop-in files.
+The native engine still rejects loopback/private destinations and
+disables early authentication and 0-RTT. No CA trust or network changes
+are performed by the runtime. Only the exact TLS hostname can be used
+for the managed direct native client profile; generic local export
+does not bypass the managed profile validator.
+
+The isolated installed-package fixture explicitly provisions these
+files in a disposable guest. It requires untrusted certificate,
+mismatched private key and wildcard listener refusal, and the actual
+pinned native clients in a separate container to exchange TCP and both
+UDP relay modes, refuse an independently reachable host outside the
+service address list plus an active loopback destination, and reject incorrect credentials/name/CA.
+It checks both real client byte counters and exact UDP listener
+shutdown. Root operator setup, package upgrades, coexistence with
+published Xray and public host acceptance remain separate gates.

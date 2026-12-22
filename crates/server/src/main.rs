@@ -48,6 +48,9 @@ enum Command {
     /// Read-only managed Hysteria2 deployment preflight (run as the service account).
     #[cfg(target_os = "linux")]
     CheckHy2Deployment,
+    /// Read-only managed TUIC deployment preflight (run as the service account).
+    #[cfg(target_os = "linux")]
+    CheckTuicDeployment,
     /// Dedicated unprivileged Hysteria2 worker, fixed private Unix socket only.
     #[cfg(target_os = "linux")]
     ServeHy2Worker,
@@ -102,6 +105,9 @@ enum Command {
         /// Local test fixtures only; disables the engine's private-destination protections.
         #[arg(long,requires="tuic_binary")]
         allow_tuic_local_destinations: bool,
+        /// Root-owned singleton TUIC policy for the local-only packaged service.
+        #[arg(long,env="CONNECT_HUB_TUIC_MANAGED",conflicts_with_all=["tuic_binary","tuic_cert","tuic_key","allow_tuic_local_destinations","xray_binary","sudoku_binary","telemt_binary","awg_binary","hy2_binary","hy2_managed","hy2_worker","wg_binary","forward_local_target"])]
+        tuic_managed: bool,
         /// Trusted Rust awgtun-cli, only for a dedicated isolated Linux network.
         #[arg(long, requires_all=["awg_ip_binary","allow_awg_isolated_network"])]
         awg_binary: Option<PathBuf>,
@@ -193,6 +199,10 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         #[cfg(target_os = "linux")]
         Command::OsMaintenance { action } => connect_hub_server::maintain(action).await?,
+        #[cfg(target_os = "linux")]
+        Command::CheckTuicDeployment => {
+            print!("{}",connect_hub_server::tuic::managed::deployment_dropin().await.map_err(anyhow::Error::msg)?);
+        }
         #[cfg(target_os = "linux")]
         Command::CheckHy2Deployment => {
             print!("{}",connect_hub_server::hy2::managed::deployment_dropin().await.map_err(anyhow::Error::msg)?);
@@ -305,7 +315,7 @@ async fn main() -> anyhow::Result<()> {
             sudoku_binary,
             allow_sudoku_wildcard,
             telemt_binary,
-            tuic_binary,tuic_cert,tuic_key,allow_tuic_local_destinations,
+            tuic_binary,tuic_cert,tuic_key,allow_tuic_local_destinations,tuic_managed,
             awg_binary,awg_ip_binary,allow_awg_isolated_network,
             hy2_binary,hy2_cert,hy2_key,hy2_local_target,hy2_managed,hy2_worker,
             wg_binary,wg_ip_binary,allow_wg_isolated_network,forward_local_target,
@@ -324,9 +334,15 @@ async fn main() -> anyhow::Result<()> {
                 admin_count > 0,
                 "create an administrator before starting: connect-hub create-admin --username admin"
             );
-            let tuic=match (tuic_binary,tuic_cert,tuic_key){
-                (Some(binary),Some(certificate),Some(private_key))=>Some(connect_hub_server::tuic::TuicOptions{binary,certificate,private_key,allow_local_destinations:allow_tuic_local_destinations}),
-                (None,None,None)=>None,
+            let tuic=match (tuic_binary,tuic_cert,tuic_key,tuic_managed){
+                (Some(binary),Some(certificate),Some(private_key),false)=>Some(connect_hub_server::tuic::TuicOptions{binary,certificate,private_key,allow_local_destinations:allow_tuic_local_destinations,managed:None}),
+                (None,None,None,false)=>None,
+                (None,None,None,true)=>{
+                    anyhow::ensure!(origin==format!("http://{bind}"),"managed TUIC only supports the local-only packaged panel");
+                    let o=connect_hub_server::tuic::managed::load().map_err(anyhow::Error::msg)?;
+                    connect_hub_server::tuic::managed::validate_deployment(&o).map_err(anyhow::Error::msg)?;
+                    Some(o)
+                },
                 _=>anyhow::bail!("TUIC requires an executable, certificate and private key"),
             };
             let awg=match (awg_binary,awg_ip_binary,allow_awg_isolated_network){

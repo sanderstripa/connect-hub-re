@@ -1,5 +1,6 @@
 //! Independent TUIC v5 adapter for the externally supplied Rust engine 2.5.0.
-//! Local listeners only; no automatic certificate issuance or installation.
+//! Local listeners or explicit managed singleton; no automatic certificate issuance or installation.
+pub mod managed;
 use connect_hub_domain::{Client, Connection, Protocol, RuntimeAction, RuntimePhase, RuntimeStatus, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats};
 use rand_core::{OsRng, RngCore};
 use serde::Deserialize;
@@ -19,6 +20,7 @@ pub struct TuicOptions {
     pub private_key: PathBuf,
     /// Explicit local-fixture permission. Never inferred from stored settings.
     pub allow_local_destinations: bool,
+    pub managed: Option<managed::Endpoint>,
 }
 #[derive(Clone,Copy,Deserialize)]
 #[serde(rename_all="snake_case")]
@@ -113,6 +115,10 @@ fn host(s:&str)->Result<String>{
     if domain(s){Ok(s.into())}else{Err("invalid TUIC server host".into())}
 }
 pub fn profile(record:&Connection,c:&Client,request:&TuicProfileRequest,now:i64)->Result<TuicProfile>{
+    if !record.config.listen.is_loopback(){return Err("managed TUIC profile requires verified runtime policy".into());}
+    profile_inner(record,c,request,now)
+}
+fn profile_inner(record:&Connection,c:&Client,request:&TuicProfileRequest,now:i64)->Result<TuicProfile>{
     if !record.config.enabled||c.connection_id!=record.id||!eligible(c,now){return Err("inactive TUIC connection or client".into());}
     if request.local_port==0||record.config.port==0{return Err("invalid local or server port".into());}
     check_policy(c)?;
@@ -142,10 +148,16 @@ struct Candidate {
     users:BTreeMap<Uuid,(String,String,Zeroizing<String>)>,
 }
 impl Candidate {
+    #[cfg(test)]
     fn new(record:&Connection,clients:&[Client],now:i64)->Result<Self>{
-        if !record.config.listen.is_loopback()||record.config.port==0{return Err("TUIC currently requires a loopback listener".into());}
+        Self::with_endpoint(record,clients,now,None)
+    }
+    fn with_endpoint(record:&Connection,clients:&[Client],now:i64,endpoint:Option<&managed::Endpoint>)->Result<Self>{
+        if record.config.port==0{return Err("invalid TUIC port".into());}
         if clients.len()>512{return Err("TUIC client inventory exceeds local milestone limit".into());}
         let settings=Settings::parse(record)?;
+        if let Some(e)=endpoint{e.validate(record,&settings)?;}
+        else if !record.config.listen.is_loopback(){return Err("local TUIC requires a loopback listener".into());}
         let mut users=BTreeMap::new();
         for c in clients.iter().filter(|c|eligible(c,now)){
             if c.connection_id!=record.id{return Err("invalid TUIC client ownership".into());}
@@ -178,6 +190,7 @@ fn regular(path:&Path)->Result<PathBuf>{
     Ok(p)
 }
 fn checked_options(options:&TuicOptions)->Result<TuicOptions>{
+    if options.managed.is_some(){managed::validate_deployment(options)?;return Ok(options.clone());}
     let binary=regular(&options.binary)?;
     let certificate=regular(&options.certificate)?;
     let private_key=regular(&options.private_key)?;
@@ -186,7 +199,7 @@ fn checked_options(options:&TuicOptions)->Result<TuicOptions>{
         if binary.metadata().map_err(|_|"cannot inspect TUIC executable")?.permissions().mode()&0o111==0{return Err("TUIC executable is not executable".into());}
         if private_key.metadata().map_err(|_|"cannot inspect TUIC private key")?.permissions().mode()&0o077!=0{return Err("TUIC private key must not be readable by group or others".into());}
     }
-    Ok(TuicOptions{binary,certificate,private_key,allow_local_destinations:options.allow_local_destinations})
+    Ok(TuicOptions{binary,certificate,private_key,allow_local_destinations:options.allow_local_destinations,managed:None})
 }
 async fn controller(port:u16,token:&str,path:&str)->Result<Value>{
     if !matches!(path,"/online"|"/traffic"){return Err("unsupported TUIC controller route".into());}
@@ -268,6 +281,17 @@ impl TuicRuntime{
     pub async fn stats(&mut self)->Result<Vec<TuicUserStats>>{
         self.status();self.active.as_ref().ok_or("TUIC engine is not running")?.stats().await
     }
+    pub async fn profile_for(&self,record:&Connection,c:&Client,request:&TuicProfileRequest,now:i64)->Result<TuicProfile>{
+        if let Some(o)=self.options.as_ref().filter(|o|o.managed.is_some()){
+            let o=checked_options(o)?;
+            let e=o.managed.as_ref().ok_or("missing managed TUIC endpoint")?;
+            e.validate(record,&Settings::parse(record)?)?;
+            if request.server_host!=e.server_name(){return Err("managed TUIC requires the exact root-owned hostname".into());}
+            managed::check_tls(&o).await?;
+            return profile_inner(record,c,request,now);
+        }
+        profile(record,c,request,now)
+    }
     pub async fn action(&mut self,db:&Store,action:RuntimeAction)->Result<RuntimeStatus>{
         self.status();
         let options=self.options.clone().ok_or("TUIC executable and certificate not configured")?;
@@ -283,7 +307,8 @@ impl TuicRuntime{
         if selected.next().is_some(){return Err("this milestone supports one enabled TUIC connection".into());}
         // Conservative conflict rule shared with the other process supervisors.
         if rows.iter().any(|(r,_)|r.id!=record.id&&r.config.enabled&&r.config.port==record.config.port){return Err("TUIC port conflicts with another enabled connection".into());}
-        let candidate=Candidate::new(record,clients,crate::now())?;
+        let candidate=Candidate::with_endpoint(record,clients,crate::now(),options.managed.as_ref())?;
+        if options.managed.is_some(){managed::check_tls(&options).await?;}
         if matches!(action,RuntimeAction::Validate){
             let mut observed=self.status();observed.message=Some("Rust settings and TLS file paths validated; actual engine acceptance requires startup".into());return Ok(observed);
         }
@@ -328,7 +353,7 @@ mod tests{
     }
     #[test]fn rendered_config_keeps_secure_defaults_and_operator_only_paths(){
         let (r,c)=fixture();let candidate=Candidate::new(&r,&[c],0).unwrap();
-        let opts=TuicOptions{binary:"/engine".into(),certificate:"/public.pem".into(),private_key:"/private.pem".into(),allow_local_destinations:false};
+        let opts=TuicOptions{binary:"/engine".into(),certificate:"/public.pem".into(),private_key:"/private.pem".into(),allow_local_destinations:false,managed:None};
         let raw=candidate.render(&opts,Path::new("/runtime"),23456,"token").unwrap();
         let v:Value=serde_json::from_str(&raw).unwrap();
         assert_eq!(v["tls"]["auto_ssl"],false);assert_eq!(v["security"]["drop_loopback"],true);

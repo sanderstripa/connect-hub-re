@@ -906,10 +906,10 @@ async fn tuic_credentials(State(s):State<Arc<AppState>>,headers:HeaderMap)->Resu
 }
 async fn tuic_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,client)):Path<(String,String)>,Json(request):Json<TuicProfileRequest>)->Result<Json<TuicProfile>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let _runtime=s.runtime.lock().await;
+    let runtime=s.runtime.lock().await;
     let record=data::get_connection(&s.db,&id).await?;
     let client=data::get_client(&s.db,&id,&client).await?;
-    Ok(Json(tuic::profile(&record,&client,&request,crate::now()).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?))
+    Ok(Json(runtime.tuic.profile_for(&record,&client,&request,crate::now()).await.map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?))
 }
 
 async fn awg_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<RuntimeStatus>,ApiError>{

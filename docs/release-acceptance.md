@@ -136,3 +136,15 @@ and changed-policy refusal without a service stop, exact prior package,
 TLS and DB-pointer restoration on failed startup, fresh trusted login,
 and independent real TCP/UDP with the original profiles after each
 transaction. ACME coexistence and public deployment remain separate gates.
+
+
+### Explicit TUIC endpoint
+
+The managed local-only candidate uses a fixed root-owned singleton TLS
+endpoint and explicit address allowlist, not a port ACL. The installed
+fixture must prove rejection of wildcard and mismatched TLS identity,
+untrusted certificate and mismatched key, followed by real native TCP
+and both UDP modes from another container, refusal of actual reachable
+unlisted and loopback targets, invalid client authentication/trust, both
+client counters and manual listener shutdown. Operator setup, packaged
+upgrade/rollback and coexistence/public-host acceptance remain required.

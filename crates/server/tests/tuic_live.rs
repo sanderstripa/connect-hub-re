@@ -135,7 +135,7 @@ async fn real_tuic_tcp_udp_tls_auth_stats_and_lifecycle(){
     let dir=tempfile::tempdir().unwrap();
     let (ca,certificate,private_key)=tls_fixture(dir.path());
     let db=data::open(&dir.path().join("db.sqlite")).await.unwrap();auth::create_admin(&db,"admin",PASSWORD.into()).await.unwrap();
-    let options=TuicOptions{binary:server_bin,certificate,private_key,allow_local_destinations:true};
+    let options=TuicOptions{binary:server_bin,certificate,private_key,allow_local_destinations:true,managed:None};
     let app=http::router(http::AppState::with_tuic(db,ORIGIN.into(),None,None,false,None,Some(options)).await.unwrap(),None);
     let cookie=login(&app).await;
     let port=free_udp();

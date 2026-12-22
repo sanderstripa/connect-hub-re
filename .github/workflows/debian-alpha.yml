@@ -405,6 +405,71 @@ jobs:
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-worker-host.py restart-panel
           run_client
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-worker-host.py finish
+      - name: Verify explicit managed TUIC with an independent native client and host allowlist
+        run: |
+          fixture=$(mktemp -d)
+          net=re-package-tuic-test
+          box=re-package-tuic-host
+          block=re-package-tuic-blocked-target
+          trap 'docker exec "$box" journalctl -u connect-hub-re --no-pager || true; docker rm -f "$box" "$block" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
+          curl -fsSL https://github.com/Itsusinn/tuic/releases/download/v2.5.0/tuic-server-x86_64-linux-musl -o "$fixture/server"
+          curl -fsSL https://github.com/Itsusinn/tuic/releases/download/v2.5.0/tuic-client-x86_64-linux-musl -o "$fixture/client"
+          echo "d056071a146c04ab8d4455a3798f31f39072f19e209e508595f1879e2d6b372c  $fixture/server" | sha256sum --check
+          echo "428023b242749767c5b955537f47ea54f93985caf95002246fe1b2cc90607a75  $fixture/client" | sha256sum --check
+          chmod 755 "$fixture/server" "$fixture/client"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Disposable TUIC Test CA' \
+            -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+            -keyout "$fixture/ca.key" -out "$fixture/ca.crt"
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=tuic.fixture.invalid' \
+            -keyout "$fixture/server.key" -out "$fixture/request.csr"
+          printf '%s\n' 'subjectAltName=DNS:tuic.fixture.invalid' 'basicConstraints=critical,CA:FALSE' \
+            'keyUsage=critical,digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' \
+            'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid,issuer' > "$fixture/leaf.ext"
+          openssl x509 -req -days 1 -in "$fixture/request.csr" -CA "$fixture/ca.crt" -CAkey "$fixture/ca.key" \
+            -CAcreateserial -extfile "$fixture/leaf.ext" -out "$fixture/leaf.pem"
+          cat "$fixture/leaf.pem" "$fixture/ca.crt" > "$fixture/fullchain.pem"
+          rm -- "$fixture/ca.key"
+          openssl genpkey -algorithm ED25519 -out "$fixture/wrong.key"
+          docker network create --internal --subnet 11.78.2.0/28 "$net"
+          docker run -d --name "$box" --privileged --cgroupns=private --network "$net" --ip 11.78.2.2 \
+            --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" -v "$fixture:/fixture:ro" \
+            -v "$PWD/packaging/debian:/packaging:ro" -v "$PWD/packaging/tests:/tests:ro" \
+            connect-hub-re-test /sbin/init
+          for i in {1..20}; do
+            docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec "$box" systemctl disable --now caddy.service || true
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /packaging/installer-smoke.py
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-tuic-host.py prepare
+          docker run -d --name "$block" --network "$net" --ip 11.78.2.4 connect-hub-re-test \
+            python3 -u -c 'import socketserver
+          class Echo(socketserver.BaseRequestHandler):
+              def handle(self):
+                  while data := self.request.recv(4096): self.request.sendall(data)
+          socketserver.ThreadingTCPServer(("11.78.2.4",19443),Echo).serve_forever()'
+          docker exec -d "$box" python3 -u -c 'import socketserver
+          class Echo(socketserver.BaseRequestHandler):
+              def handle(self):
+                  while data := self.request.recv(4096): self.request.sendall(data)
+          socketserver.ThreadingTCPServer(("127.0.0.1",19445),Echo).serve_forever()'
+          docker exec "$box" python3 -c 'import socket,time
+          for _ in range(30):
+              try:
+                  with socket.create_connection(("127.0.0.1",19445),timeout=1) as s:
+                      s.sendall(b"proof"); assert s.recv(5)==b"proof"
+                  break
+              except OSError: time.sleep(.2)
+          else: raise RuntimeError("local denied-target fixture missing")'
+          mkdir "$fixture/native-client"
+          cp "$fixture/client" "$fixture/ca.crt" "$fixture/native-client/"
+          for m in native quic; do
+            (umask 077; docker exec "$box" cat "/var/tmp/re-tuic-$m" > "$fixture/native-client/$m.json")
+          done
+          docker run --rm --network "$net" --ip 11.78.2.3 --add-host tuic.fixture.invalid:11.78.2.2 \
+            -v "$fixture/native-client:/fixture:ro" -v "$PWD/packaging/tests/package-tuic-client.py:/client.py:ro" \
+            connect-hub-re-test python3 /client.py
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-tuic-host.py verify
       - name: Add the verified guided launcher to the artifact
         run: |
           install -m 0644 packaging/debian/install.sh out/install-guided.sh
