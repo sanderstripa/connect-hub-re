@@ -10,6 +10,7 @@ import select
 import sqlite3
 from contextlib import closing
 import ssl
+import stat
 import subprocess
 import time
 import urllib.request
@@ -101,6 +102,36 @@ with opener.open(request, timeout=5) as response:
     assert "Secure" in response.headers["Set-Cookie"]
 assert json.load(opener.open(origin + "/api/v1/auth/session", timeout=5))["username"] == username
 print("Guided Debian install: menus, generated credentials, verified HTTPS, real login and preserved older instance")
+
+if bootstrap:
+    # The pinned bootstrap builds a local package, rather than installing
+    # the workflow's separate artifact. Verify its retained exact archive
+    # directly against the installed package version, not the CI artifact.
+    recovery = Path("/var/lib/connect-hub-re-recovery")
+    manifest = recovery / "current-package"
+    updater = Path("/usr/lib/connect-hub-re/update.sh")
+    assert updater.is_file() and not updater.is_symlink()
+    assert stat.S_IMODE(updater.stat().st_mode) == 0o755 and updater.stat().st_uid == 0
+    assert recovery.is_dir() and not recovery.is_symlink()
+    assert stat.S_IMODE(recovery.stat().st_mode) == 0o700 and recovery.stat().st_uid == 0
+    assert manifest.is_file() and not manifest.is_symlink()
+    assert stat.S_IMODE(manifest.stat().st_mode) == 0o600 and manifest.stat().st_uid == 0
+    directory, digest = manifest.read_text().split()
+    assert re.fullmatch(r"install\.[A-Za-z0-9]{8}", directory)
+    assert re.fullmatch(r"[a-f0-9]{64}", digest)
+    folder = recovery / directory
+    archive = folder / "next.deb"
+    assert folder.is_dir() and not folder.is_symlink()
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700 and folder.stat().st_uid == 0
+    assert archive.is_file() and not archive.is_symlink()
+    assert stat.S_IMODE(archive.stat().st_mode) == 0o600 and archive.stat().st_uid == 0
+    assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
+    version = subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", "connect-hub-re"],text=True).strip()
+    archived_version = subprocess.check_output(["dpkg-deb", "-f", archive, "Version"],text=True).strip()
+    pinned = re.search(r"^source_rev=([a-f0-9]{40})$", Path(bootstrap).read_text(), re.MULTILINE)
+    assert pinned and version == archived_version and version.endswith("+local.git"+pinned[1][:12])
+    assert subprocess.run(["runuser", "-u", "connect-hub-re", "--", "test", "-r", str(archive)]).returncode != 0
+    print("Guided Debian bootstrap: exact installed package retained in private root archive")
 
 # Inspect the actual local TLS leaf, not a file that might be stale. The
 # self-signed demo is deliberately not trusted by the system CA store.
