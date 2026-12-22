@@ -319,9 +319,9 @@ jobs:
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$control_node" python3 /test.py agent
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-node-control.py queue-start
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-node-control.py await-start
-          docker exec "$control_node" python3 /test.py probe-running
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$control_node" python3 /test.py probe-running
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-node-control.py stop
-          docker exec "$control_node" python3 /test.py probe-stopped
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$control_node" python3 /test.py probe-stopped
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-node-control.py revoke
           docker rm -f "$control_node"
           rm -- "$fixture/node-control.json"
