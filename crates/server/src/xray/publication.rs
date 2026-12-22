@@ -123,8 +123,23 @@ impl Publication {
         records: &[(Connection, Vec<Client>)],
         now: i64,
     ) -> Result<(Value, Option<i64>), EngineError> {
-        let config = self.candidate(records, now, true)?;
-        let cutoff = records.iter()
+        // Validate every enabled route before omitting an exhausted one.
+        self.validate_routes(records)?;
+        let selected: Vec<_> = records.iter().filter(|(record, clients)| {
+            if !record.config.enabled {
+                return true;
+            }
+            let mut active = clients.iter().filter(|client| client.config.enabled).peekable();
+            // An empty/misconfigured listener is still an error. Only a
+            // previously configured listener whose keys actually expired is omitted.
+            !(active.peek().is_some()
+                && active.all(|client| client.config.expires_at.is_some_and(|until| until <= now)))
+        }).cloned().collect();
+        if !selected.iter().any(|(record, _)| record.config.enabled) {
+            return Err(EngineError::NoClients("published WebSocket routes".into()));
+        }
+        let config = self.candidate(&selected, now, true)?;
+        let cutoff = selected.iter()
             .filter(|(record, _)| record.config.enabled)
             .flat_map(|(_, clients)| clients)
             .filter(|client| client.config.enabled)

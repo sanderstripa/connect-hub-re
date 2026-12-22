@@ -448,6 +448,28 @@ mod tests {
         assert!(matches!(route.plan(&records, 35), Err(EngineError::NoClients(_))));
     }
     #[test]
+    fn published_plan_omits_only_routes_exhausted_by_expiry() {
+        let (mut vless, mut users) = record();
+        vless.config.protocol = Protocol::Vless;
+        vless.config.port = publication::PUBLISHED_WS_PORT;
+        vless.config.settings = json!({"transport":{"network":"websocket","path":publication::PUBLISHED_WS_PATH}});
+        users[0].config.credentials = json!({"id":"93640058-3f65-43d9-820f-668c361d3055"});
+        users[0].config.expires_at = Some(25);
+        let (mut trojan, mut stable) = record();
+        trojan.id = "t1".into();
+        trojan.config.protocol = Protocol::Trojan;
+        trojan.config.port = publication::TROJAN_WS_PORT;
+        trojan.config.settings = json!({"transport":{"network":"websocket","path":publication::TROJAN_WS_PATH}});
+        stable[0].connection_id = trojan.id.clone();
+        stable[0].config.credentials = json!({"password":"disposable-fixture-password"});
+        let profile_edge = publication::Publication::with_trojan("https://panel.example:18443", true).unwrap();
+        let (after, cutoff) = profile_edge.plan(&[(vless.clone(), users), (trojan.clone(), stable)], 25).unwrap();
+        assert_eq!(after["inbounds"].as_array().unwrap().len(), 1);
+        assert_eq!(after["inbounds"][0]["protocol"], "trojan");
+        assert_eq!(cutoff, None);
+        assert!(matches!(profile_edge.plan(&[(vless, vec![]), (trojan, vec![])], 25), Err(EngineError::NoClients(_))));
+    }
+    #[test]
     fn renders_authenticated_listener_and_excludes_expired_devices() {
         let (connection, mut clients) = record();
         let mut expired = clients[0].clone();

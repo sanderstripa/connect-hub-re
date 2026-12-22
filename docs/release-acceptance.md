@@ -38,10 +38,11 @@ with AEAD (zero alter ID) and normal TLS verification.
 
 Published Xray clients with a future expiry use a fail-closed process
 deadline. The first due deadline disconnects existing streams and shuts all
-published routes, even without panel activity. An operator must restart
-the engine after reconciling expired clients; a route with no eligible
-clients is never opened. This is not a seamless per-client revocation, and
-traffic quotas are still refused rather than silently ignored.
+published routes, even without panel activity. The panel then re-reads the
+current records, revalidates the candidate and restarts only routes with
+still-eligible clients. A manual stop supersedes recovery. This is not
+seamless per-client revocation: eligible clients must reconnect, and quota
+policies are still refused rather than silently ignored.
 
 Published Xray configuration and profile exports use a nondecreasing expiry
 clock while the panel process lives. After an observed expiry, an in-process

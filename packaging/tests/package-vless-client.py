@@ -139,10 +139,25 @@ config["inbounds"][0]["port"] = 19802
 authentication[field] = "cec084ce-f2da-4a2d-b58c-ba94194eb78a"
 bad = Path("/var/tmp/re-client-bad.json")
 bad.write_text(json.dumps(config))
+extra = []
+expiry_fixture = os.getenv("CONNECT_HUB_RE_CI_TEST_EXPIRY") == "1"
+if expiry_fixture:
+    assert protocol == "vless"
+    active_uri = urllib.parse.urlsplit(Path("/fixture/survivor").read_text().strip())
+    assert (active_uri.scheme, active_uri.hostname, active_uri.port, active_uri.path, active_uri.query) == (
+        uri.scheme, uri.hostname, uri.port, uri.path, uri.query
+    )
+    surviving_key = urllib.parse.unquote(active_uri.username)
+    assert surviving_key != credential
+    config["inbounds"][0]["port"] = 19803
+    authentication[field] = surviving_key
+    survivor = Path("/var/tmp/re-client-survivor.json")
+    survivor.write_text(json.dumps(config))
+    extra.append(survivor)
 processes = []
 try:
     processes.append(subprocess.Popen(["python3", "-m", "http.server", "19443", "--bind", "11.78.0.3", "--directory", str(target)]))
-    for file in [good, bad]:
+    for file in [good, bad, *extra]:
         processes.append(subprocess.Popen(["/usr/local/bin/xray", "run", "-c", str(file)]))
     address = "http://11.78.0.3:19443/proof.txt"
     for _ in range(20):
@@ -154,8 +169,17 @@ try:
     assert all(process.poll() is None for process in processes)
     assert fetch(19802, address).returncode != 0, "wrong fixture credential relayed traffic"
     print(f"Installed Debian {protocol}: trusted TLS, second host traffic, wrong credential rejected")
-    if os.getenv("CONNECT_HUB_RE_CI_TEST_EXPIRY") == "1":
+    if expiry_fixture:
         check_expiry()
+        for _ in range(10):
+            if fetch(19803, address).stdout.strip() == "installed-panel-independent-client-proof":
+                break
+            time.sleep(0.25)
+        else:
+            raise AssertionError("unexpired client could not reconnect after expiry")
+        # Confirm the expired credential is still denied after recovery.
+        assert fetch(19801, address).returncode != 0, "expired key relayed after recovery"
+        print("Installed Debian expiry: the still-valid key reconnected; expired key remained denied")
 finally:
     for process in processes:
         process.terminate()

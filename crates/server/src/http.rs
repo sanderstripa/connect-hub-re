@@ -617,11 +617,31 @@ async fn runtime_action(State(s): State<Arc<AppState>>, headers: HeaderMap, Json
     authorize_write(&s,&headers).await?;
     // Own the action in a task: a browser disconnect must not interrupt a stop/start.
     let task=tokio::spawn(async move {
-        s.runtime.lock().await.xray.action(&s.db,action).await
+        let mut engines = s.runtime.lock().await;
+        let arm = matches!(action, RuntimeAction::Start | RuntimeAction::Restart);
+        let status = engines.xray.action(&s.db, action).await?;
+        let watch = arm.then(|| engines.xray.expiry_watch()).flatten();
+        drop(engines);
+        if let Some(watch) = watch {
+            arm_xray_expiry(&s, watch);
+        }
+        Ok::<_, String>(status)
     });
     let status=task.await.map_err(|_|ApiError::internal())?
         .map_err(|error|ApiError(StatusCode::CONFLICT,error))?;
     Ok(Json(status))
+}
+
+fn arm_xray_expiry(state: &Arc<AppState>, mut watch: crate::runtime::ExpiryWatch) {
+    let owner = Arc::downgrade(state);
+    tokio::spawn(async move {
+        while watch.expired().await {
+            let Some(state) = owner.upgrade() else { return };
+            let next = state.runtime.lock().await.xray.recover_expired(&state.db, &watch).await;
+            let Some(next) = next else { return };
+            watch = next;
+        }
+    });
 }
 
 async fn sudoku_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<RuntimeStatus>,ApiError>{

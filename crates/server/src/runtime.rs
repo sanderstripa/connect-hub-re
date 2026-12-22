@@ -6,6 +6,7 @@ use crate::{
 use connect_hub_domain::{RuntimeAction, RuntimePhase, RuntimeStatus};
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -97,11 +98,25 @@ impl Deadline {
     }
 }
 
+pub(crate) struct ExpiryWatch {
+    generation: Arc<()>,
+    end: watch::Receiver<Option<End>>,
+}
+impl ExpiryWatch {
+    pub(crate) async fn expired(&mut self) -> bool {
+        self.end
+            .wait_for(Option::is_some)
+            .await
+            .is_ok_and(|reason| *reason == Some(End::Expired))
+    }
+}
+
 struct SupervisedEngine {
     stop: Option<oneshot::Sender<()>>,
     end: watch::Receiver<Option<End>>,
     task: JoinHandle<End>,
     unix_cutoff: Option<i64>,
+    generation: Arc<()>,
 }
 impl SupervisedEngine {
     async fn start(
@@ -149,6 +164,7 @@ impl SupervisedEngine {
             end,
             task,
             unix_cutoff,
+            generation: Arc::new(()),
         };
         sleep(Duration::from_millis(300)).await;
         if let Some(reason) = result.observed_end() {
@@ -182,6 +198,7 @@ pub struct Runtime {
     publication: Option<xray::publication::Publication>,
     status: RuntimeStatus,
     expiry_clock: ExpiryClock,
+    pending_expiry: Option<Arc<()>>,
 }
 impl Runtime {
     pub fn new(binary: Option<PathBuf>) -> Self {
@@ -195,6 +212,7 @@ impl Runtime {
             engine: None,
             publication: None,
             expiry_clock: ExpiryClock::new(),
+            pending_expiry: None,
             status: RuntimeStatus {
                 phase,
                 active_connections: 0,
@@ -271,13 +289,16 @@ impl Runtime {
             .as_ref()
             .and_then(SupervisedEngine::observed_end)
         {
-            let cutoff = self.engine.take().and_then(|engine| engine.unix_cutoff);
-            self.record_stop(reason, cutoff);
+            let stopped = self.engine.take();
+            self.record_stop(
+                reason,
+                stopped.as_ref().and_then(|engine| engine.unix_cutoff),
+            );
+            if reason == End::Expired {
+                self.pending_expiry = stopped.map(|engine| engine.generation.clone());
+            }
             let (phase, message) = match reason {
-                End::Expired => (
-                    RuntimePhase::Stopped,
-                    "engine stopped at client expiry; reconcile expired clients before starting again",
-                ),
+                End::Expired => (RuntimePhase::Stopped, "engine stopped at client expiry"),
                 End::Stopped => (RuntimePhase::Stopped, "engine stopped"),
                 End::Exited | End::KillFailed => (
                     RuntimePhase::Failed,
@@ -287,6 +308,44 @@ impl Runtime {
             self.clear(phase, Some(message.into()));
         }
         self.status.clone()
+    }
+
+    pub(crate) fn expiry_watch(&self) -> Option<ExpiryWatch> {
+        let engine = self
+            .engine
+            .as_ref()
+            .filter(|engine| engine.unix_cutoff.is_some())?;
+        Some(ExpiryWatch {
+            generation: engine.generation.clone(),
+            end: engine.end.clone(),
+        })
+    }
+
+    pub(crate) async fn recover_expired(
+        &mut self,
+        db: &Store,
+        watch: &ExpiryWatch,
+    ) -> Option<ExpiryWatch> {
+        self.status();
+        if !self
+            .pending_expiry
+            .as_ref()
+            .is_some_and(|generation| Arc::ptr_eq(generation, &watch.generation))
+        {
+            return None;
+        }
+        // Consume once under the same runtime lock as manual actions.
+        self.pending_expiry = None;
+        match self.action(db, RuntimeAction::Start).await {
+            Ok(_) => self.expiry_watch(),
+            Err(message) => {
+                if self.status.phase == RuntimePhase::Stopped {
+                    self.status.message =
+                        Some(format!("Xray stopped at expiry; not restarted: {message}"));
+                }
+                None
+            }
+        }
     }
 
     pub fn running(&mut self) -> bool {
@@ -304,6 +363,7 @@ impl Runtime {
             .clone()
             .ok_or("engine executable is not configured")?;
         if matches!(action, RuntimeAction::Stop) {
+            self.pending_expiry = None;
             self.stop_owned_engine().await?;
             self.clear(RuntimePhase::Stopped, None);
             return Ok(self.status());
@@ -333,6 +393,7 @@ impl Runtime {
             observed.message = Some("engine accepted the candidate configuration".into());
             return Ok(observed);
         }
+        self.pending_expiry = None;
         self.stop_owned_engine().await?;
         self.clear(RuntimePhase::Stopped, None);
         // Re-sample after validation and old-process shutdown. This also accounts
@@ -394,6 +455,36 @@ mod tests {
             Deadline::new(cutoff - 1, effective),
             Err(EngineError::CutoffReached)
         ));
+    }
+
+    #[tokio::test]
+    async fn manual_stop_and_stale_generation_cannot_restart_expired_engine() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = crate::data::open(&directory.path().join("expiry.sqlite"))
+            .await
+            .unwrap();
+        let mut runtime = Runtime::new(Some(directory.path().join("must-not-run")));
+        let generation = Arc::new(());
+        runtime.pending_expiry = Some(generation.clone());
+        let (_report, end) = watch::channel(Some(End::Expired));
+        let stale = ExpiryWatch {
+            generation: Arc::new(()),
+            end: end.clone(),
+        };
+        assert!(runtime.recover_expired(&db, &stale).await.is_none());
+        assert!(runtime.pending_expiry.is_some());
+        assert_eq!(
+            runtime
+                .action(&db, RuntimeAction::Stop)
+                .await
+                .unwrap()
+                .phase,
+            RuntimePhase::Stopped
+        );
+        let matching = ExpiryWatch { generation, end };
+        assert!(runtime.recover_expired(&db, &matching).await.is_none());
+        assert!(runtime.pending_expiry.is_none());
+        assert!(runtime.status().message.is_none());
     }
 
     #[tokio::test]

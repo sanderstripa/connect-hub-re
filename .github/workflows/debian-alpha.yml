@@ -175,6 +175,7 @@ jobs:
               -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" \
               connect-hub-re-test python3 /client.py
           done
+          docker exec "$box" cat /var/tmp/re-ci-published-profile-vless > "$fixture/survivor"
           docker exec "$box" cat /var/tmp/re-ci-published-profile-expiring > "$fixture/profile"
           docker exec "$box" cat /var/tmp/re-ci-expiry-deadline > "$fixture/deadline"
           docker run --rm --network "$net" --ip 11.78.0.3 -e CONNECT_HUB_RE_CI_PROTOCOL=vless \
