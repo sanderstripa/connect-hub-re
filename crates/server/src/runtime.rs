@@ -22,19 +22,60 @@ enum End {
     KillFailed,
 }
 
+fn wall_deadline(unix: i64) -> Result<SystemTime, EngineError> {
+    u64::try_from(unix)
+        .ok()
+        .and_then(|seconds| UNIX_EPOCH.checked_add(Duration::from_secs(seconds)))
+        .ok_or(EngineError::Deadline)
+}
+
+// Retain trusted elapsed time and observed cutoff within this panel process.
+// A backwards clock step cannot revive a key that has already expired here.
+struct ExpiryClock {
+    wall: SystemTime,
+    at: Instant,
+}
+impl ExpiryClock {
+    fn new() -> Self {
+        Self {
+            wall: SystemTime::now(),
+            at: Instant::now(),
+        }
+    }
+
+    fn observe(&mut self, wall: SystemTime, at: Instant) -> SystemTime {
+        let carried = self
+            .wall
+            .checked_add(at.saturating_duration_since(self.at))
+            .unwrap_or(self.wall);
+        self.wall = carried.max(wall);
+        self.at = at;
+        self.wall
+    }
+
+    fn sample(&mut self) -> SystemTime {
+        self.observe(SystemTime::now(), Instant::now())
+    }
+
+    fn record_cutoff(&mut self, unix_cutoff: i64) {
+        if let Ok(wall) = wall_deadline(unix_cutoff) {
+            self.observe(wall, Instant::now());
+        }
+    }
+}
+
 struct Deadline {
     wall: SystemTime,
     monotonic: Instant,
 }
 impl Deadline {
-    fn new(unix: i64) -> Result<Self, EngineError> {
-        let wall = u64::try_from(unix)
-            .ok()
-            .and_then(|seconds| UNIX_EPOCH.checked_add(Duration::from_secs(seconds)))
-            .ok_or(EngineError::Deadline)?;
+    fn new(unix: i64, effective_now: SystemTime) -> Result<Self, EngineError> {
+        let wall = wall_deadline(unix)?;
         let delay = wall
-            .duration_since(SystemTime::now())
-            .map_err(|_| EngineError::Deadline)?;
+            .duration_since(effective_now.max(SystemTime::now()))
+            .ok()
+            .filter(|delay| !delay.is_zero())
+            .ok_or(EngineError::CutoffReached)?;
         let monotonic = Instant::now()
             .checked_add(delay)
             .ok_or(EngineError::Deadline)?;
@@ -60,14 +101,18 @@ struct SupervisedEngine {
     stop: Option<oneshot::Sender<()>>,
     end: watch::Receiver<Option<End>>,
     task: JoinHandle<End>,
+    unix_cutoff: Option<i64>,
 }
 impl SupervisedEngine {
     async fn start(
         binary: &Path,
         config: &serde_json::Value,
         unix_cutoff: Option<i64>,
+        effective_now: SystemTime,
     ) -> Result<Self, EngineError> {
-        let deadline = unix_cutoff.map(Deadline::new).transpose()?;
+        let deadline = unix_cutoff
+            .map(|cutoff| Deadline::new(cutoff, effective_now))
+            .transpose()?;
         let mut child = RunningEngine::launch(binary, config, || {
             deadline.as_ref().is_none_or(|cutoff| !cutoff.elapsed())
         })
@@ -103,11 +148,12 @@ impl SupervisedEngine {
             stop: Some(stop),
             end,
             task,
+            unix_cutoff,
         };
         sleep(Duration::from_millis(300)).await;
         if let Some(reason) = result.observed_end() {
             return Err(if reason == End::Expired {
-                EngineError::Deadline
+                EngineError::CutoffReached
             } else {
                 EngineError::Startup
             });
@@ -119,12 +165,12 @@ impl SupervisedEngine {
         (*self.end.borrow()).or_else(|| self.task.is_finished().then_some(End::KillFailed))
     }
 
-    async fn stop(&mut self) -> Result<(), &'static str> {
+    async fn stop(&mut self) -> Result<End, &'static str> {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
         match (&mut self.task).await {
-            Ok(End::Exited | End::Stopped | End::Expired) => Ok(()),
+            Ok(reason @ (End::Exited | End::Stopped | End::Expired)) => Ok(reason),
             _ => Err("could not stop engine"),
         }
     }
@@ -135,6 +181,7 @@ pub struct Runtime {
     engine: Option<SupervisedEngine>,
     publication: Option<xray::publication::Publication>,
     status: RuntimeStatus,
+    expiry_clock: ExpiryClock,
 }
 impl Runtime {
     pub fn new(binary: Option<PathBuf>) -> Self {
@@ -147,6 +194,7 @@ impl Runtime {
             binary,
             engine: None,
             publication: None,
+            expiry_clock: ExpiryClock::new(),
             status: RuntimeStatus {
                 phase,
                 active_connections: 0,
@@ -185,13 +233,46 @@ impl Runtime {
         };
     }
 
+    /// One clock for exports, eligibility and launches in this process.
+    pub(crate) fn publication_now(&mut self) -> i64 {
+        self.status();
+        self.expiry_clock
+            .sample()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            .min(i64::MAX as u64) as i64
+    }
+
+    fn record_stop(&mut self, reason: End, cutoff: Option<i64>) {
+        if reason == End::Expired {
+            if let Some(cutoff) = cutoff {
+                self.expiry_clock.record_cutoff(cutoff);
+            }
+        }
+    }
+
+    async fn stop_owned_engine(&mut self) -> Result<(), String> {
+        if let Some(mut engine) = self.engine.take() {
+            match engine.stop().await {
+                Ok(reason) => self.record_stop(reason, engine.unix_cutoff),
+                Err(message) => {
+                    self.clear(RuntimePhase::Failed, Some(message.into()));
+                    return Err(message.into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn status(&mut self) -> RuntimeStatus {
         if let Some(reason) = self
             .engine
             .as_ref()
             .and_then(SupervisedEngine::observed_end)
         {
-            self.engine = None;
+            let cutoff = self.engine.take().and_then(|engine| engine.unix_cutoff);
+            self.record_stop(reason, cutoff);
             let (phase, message) = match reason {
                 End::Expired => (
                     RuntimePhase::Stopped,
@@ -223,13 +304,7 @@ impl Runtime {
             .clone()
             .ok_or("engine executable is not configured")?;
         if matches!(action, RuntimeAction::Stop) {
-            let previous = self.engine.take();
-            if let Some(mut engine) = previous {
-                if let Err(message) = engine.stop().await {
-                    self.clear(RuntimePhase::Failed, Some(message.into()));
-                    return Err(message.into());
-                }
-            }
+            self.stop_owned_engine().await?;
             self.clear(RuntimePhase::Stopped, None);
             return Ok(self.status());
         }
@@ -239,7 +314,11 @@ impl Runtime {
         let records = xray::stored_records(db)
             .await
             .map_err(|_| "could not read configuration")?;
-        let now = crate::now();
+        let now = if self.publication.is_some() {
+            self.publication_now()
+        } else {
+            crate::now()
+        };
         let (config, cutoff) = match &self.publication {
             Some(deployment) => deployment.plan(&records, now),
             None => xray::render_local(&records, now).map(|config| (config, None)),
@@ -254,14 +333,12 @@ impl Runtime {
             observed.message = Some("engine accepted the candidate configuration".into());
             return Ok(observed);
         }
-        if let Some(mut engine) = self.engine.take() {
-            if let Err(message) = engine.stop().await {
-                self.clear(RuntimePhase::Failed, Some(message.into()));
-                return Err(message.into());
-            }
-        }
+        self.stop_owned_engine().await?;
         self.clear(RuntimePhase::Stopped, None);
-        match SupervisedEngine::start(&binary, &config, cutoff).await {
+        // Re-sample after validation and old-process shutdown. This also accounts
+        // for an expiry observed while those operations were in flight.
+        let effective_now = self.expiry_clock.sample();
+        match SupervisedEngine::start(&binary, &config, cutoff, effective_now).await {
             Ok(engine) => {
                 self.engine = Some(engine);
                 self.status = RuntimeStatus {
@@ -273,6 +350,9 @@ impl Runtime {
                 Ok(self.status())
             }
             Err(err) => {
+                if matches!(err, EngineError::CutoffReached) {
+                    self.record_stop(End::Expired, cutoff);
+                }
                 let message = err.to_string();
                 self.clear(RuntimePhase::Failed, Some(message.clone()));
                 Err(message)
@@ -290,6 +370,31 @@ mod tests {
         net::{TcpListener, TcpStream},
         time::timeout,
     };
+
+    #[test]
+    fn rollback_cannot_revive_observed_or_elapsed_deadlines() {
+        let baseline = Instant::now();
+        let start = SystemTime::now();
+        let mut clock = ExpiryClock {
+            wall: start,
+            at: baseline,
+        };
+        assert_eq!(
+            clock.observe(
+                start - Duration::from_secs(30),
+                baseline + Duration::from_secs(2)
+            ),
+            start + Duration::from_secs(2)
+        );
+        let cutoff = start.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64 + 50;
+        clock.record_cutoff(cutoff);
+        let effective = clock.sample();
+        assert!(effective >= wall_deadline(cutoff).unwrap());
+        assert!(matches!(
+            Deadline::new(cutoff - 1, effective),
+            Err(EngineError::CutoffReached)
+        ));
+    }
 
     #[tokio::test]
     #[ignore = "requires the checksum-verified independent Xray binary"]
@@ -317,7 +422,7 @@ mod tests {
                 {"action":"allow", "ip":["127.0.0.1/32"],"port":target_port,"network":"tcp"}]}}]
         });
         let cutoff = crate::now() + 6;
-        let mut engine = SupervisedEngine::start(&binary, &config, Some(cutoff))
+        let mut engine = SupervisedEngine::start(&binary, &config, Some(cutoff), SystemTime::now())
             .await
             .unwrap();
         let mut stream = timeout(
@@ -376,8 +481,8 @@ mod tests {
         assert!(engine.observed_end() == Some(End::Expired));
         assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
         assert!(matches!(
-            SupervisedEngine::start(&binary, &config, Some(cutoff)).await,
-            Err(EngineError::Deadline)
+            SupervisedEngine::start(&binary, &config, Some(cutoff), SystemTime::now()).await,
+            Err(EngineError::CutoffReached)
         ));
         timeout(Duration::from_secs(2), echo)
             .await

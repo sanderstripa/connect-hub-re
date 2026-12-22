@@ -46,8 +46,10 @@ pub enum EngineError {
     Rejected,
     #[error("engine process exited during startup")]
     Startup,
-    #[error("a client expiry deadline passed before startup")]
+    #[error("the client expiry deadline is out of range")]
     Deadline,
+    #[error("a client expiry deadline passed before startup")]
+    CutoffReached,
     #[error("engine operation exceeded its timeout")]
     Timeout,
     #[error(transparent)]
@@ -370,7 +372,7 @@ impl RunningEngine {
         let file = private_config(config)?;
         check_file(&binary, file.path()).await?;
         if !may_start() {
-            return Err(EngineError::Deadline);
+            return Err(EngineError::CutoffReached);
         }
         let child = command(&binary, file.path(), false).spawn()?;
         Ok(Self { child, _config: file })

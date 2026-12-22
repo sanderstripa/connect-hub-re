@@ -559,14 +559,15 @@ async fn published_state(
     use connect_hub_domain::PublishedVlessState;
     identity(&s, &headers).await?;
     let mut engines = s.runtime.lock().await;
-    let phase = engines.xray.status().phase;
-    let Some(publication) = engines.xray.publication().filter(|p| p.supports(kind)) else {
+    if !engines.xray.publication().is_some_and(|p| p.supports(kind)) {
+        let phase = engines.xray.status().phase;
         return Ok(Json(PublishedVlessState { available: false, phase, entry: None }));
-    };
+    }
     let records = crate::xray::stored_records(&s.db).await?;
-    Ok(Json(PublishedVlessState {
-        available: true, phase, entry: publication.first_client(kind, &records, crate::now()),
-    }))
+    let now = engines.xray.publication_now();
+    let phase = engines.xray.status().phase;
+    let entry = engines.xray.publication().and_then(|p| p.first_client(kind, &records, now));
+    Ok(Json(PublishedVlessState { available: true, phase, entry }))
 }
 
 async fn seed_published(
@@ -581,9 +582,10 @@ async fn seed_published(
     }
     let records = crate::xray::stored_records(&s.db).await?;
     if records.iter().any(|(record, _)| record.config.enabled) {
+        let now = engines.xray.publication_now();
         let publication = engines.xray.publication()
             .ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
-        publication.plan(&records, crate::now())
+        publication.plan(&records, now)
             .map_err(|err| ApiError(StatusCode::CONFLICT, err.to_string()))?;
     }
     let entry = data::seed_published_websocket(&s.db, kind).await?;
@@ -597,11 +599,12 @@ async fn published_profile(
     kind: PublishedKind,
 ) -> Result<Json<connect_hub_domain::PublishedVlessProfile>, ApiError> {
     authorize_write(&s, &headers).await?;
-    let engines = s.runtime.lock().await;
+    let mut engines = s.runtime.lock().await;
+    let records = crate::xray::stored_records(&s.db).await?;
+    let now = engines.xray.publication_now();
     let publication = engines.xray.publication().filter(|p| p.supports(kind))
         .ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
-    let records = crate::xray::stored_records(&s.db).await?;
-    let profile = publication.profile_for(kind, &records, &connection, &client, crate::now())
+    let profile = publication.profile_for(kind, &records, &connection, &client, now)
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
     Ok(Json(profile))
 }

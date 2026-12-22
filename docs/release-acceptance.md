@@ -42,3 +42,9 @@ published routes, even without panel activity. An operator must restart
 the engine after reconciling expired clients; a route with no eligible
 clients is never opened. This is not a seamless per-client revocation, and
 traffic quotas are still refused rather than silently ignored.
+
+Published Xray configuration and profile exports use a nondecreasing expiry
+clock while the panel process lives. After an observed expiry, an in-process
+wall-clock rollback does not make that key eligible again. This is not a
+persistent trusted clock across panel or host restarts; accurate system time
+is still required during service startup.
