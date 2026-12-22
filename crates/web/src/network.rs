@@ -1,4 +1,4 @@
-use crate::{api, network_policy::NetworkPolicy, nodes::Nodes, published_vless::PublishedWebsocket, published_export::PublishedExportCard};
+use crate::{private_tunnel::PrivateTunnel,api, network_policy::NetworkPolicy, nodes::Nodes, published_vless::PublishedWebsocket, published_export::PublishedExportCard};
 use connect_hub_domain::{LocalNetworkSnapshot, NetworkEngine, NetworkRoute, RuntimePhase};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
@@ -105,6 +105,7 @@ pub(crate) fn LocalNetwork() -> impl IntoView {
             </section>
         })}
         <NetworkPolicy/>
+        <PrivateTunnel/>
         <PublishedWebsocket/>
         <PublishedExportCard/>
         <Nodes/>

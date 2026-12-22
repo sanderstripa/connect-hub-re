@@ -23,6 +23,7 @@ pub mod subscription;
 mod network;
 pub mod network_policy;
 pub mod geodata;
+pub mod private_tunnel;
 
 mod nodes;
 pub mod node_heartbeat;

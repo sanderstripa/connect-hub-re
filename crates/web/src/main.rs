@@ -2,6 +2,7 @@ mod api;
 mod settings;
 mod network;
 mod network_policy;
+mod private_tunnel;
 mod nodes;
 mod published_vless;
 mod published_export;

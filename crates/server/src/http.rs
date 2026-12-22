@@ -50,6 +50,7 @@ struct Engines {
     hy2: hy2::Hy2Control,
     wg: awg::AwgRuntime,
     forward: forward::ForwardRuntime,
+    tunnel: crate::private_tunnel::Runtime,
 }
 impl Engines{
     async fn running(&mut self)->bool{self.xray.running()||self.sudoku.running()||self.mtproto.running()||self.tuic.running_or_unknown().await||self.awg.running()||self.wg.running()||self.forward.running()||self.hy2.running_or_unknown().await}
@@ -72,6 +73,13 @@ impl AppState {
         runtime.xray.set_hy2_worker_endpoint(endpoint)?;
         runtime.hy2=worker;
         Ok(())
+    }
+    /// Startup-only local policy. No HTTP endpoint can change addresses, trust, keys or targets.
+    pub async fn configure_private_tunnel(&self,policy:&std::path::Path)->anyhow::Result<()>{
+        let approved=crate::private_tunnel::Runtime::from_policy(policy).map_err(anyhow::Error::msg)?;
+        let mut engines=self.runtime.lock().await;
+        anyhow::ensure!(engines.tunnel.status().phase==connect_hub_domain::RuntimePhase::NotConfigured,"private tunnel already configured");
+        engines.tunnel=approved;Ok(())
     }
     pub async fn enable_xray_publication(&self) -> anyhow::Result<()> {
         self.configure_xray_publication(false).await
@@ -149,7 +157,7 @@ impl AppState {
             maintenance_slot: Semaphore::new(1),
             observed_usage_started: std::sync::atomic::AtomicBool::new(false),
             host_history: crate::host_metrics::History::start(),
-            runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard),mtproto:mtproto::MtprotoRuntime::new(mtproto),tuic:tuic::TuicControl::new(tuic),awg:awg::AwgRuntime::new(awg),hy2:hy2::Hy2Control::new(hy2),wg:awg::AwgRuntime::new_wireguard(wg),forward:forward::ForwardRuntime::new(forward)}),
+            runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard),mtproto:mtproto::MtprotoRuntime::new(mtproto),tuic:tuic::TuicControl::new(tuic),awg:awg::AwgRuntime::new(awg),hy2:hy2::Hy2Control::new(hy2),wg:awg::AwgRuntime::new_wireguard(wg),forward:forward::ForwardRuntime::new(forward),tunnel:crate::private_tunnel::Runtime::default()}),
         }))
     }
 }
@@ -303,6 +311,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/runtime/wg/settings",post(wg_settings))
         .route("/connections/{id}/clients/{client}/wg-profile",post(wg_profile))
         .route("/connections/{id}/clients/{client}/wg-parameters",post(wg_parameters))
+        .route("/network/private-tunnel",get(private_tunnel_status).post(private_tunnel_action).layer(DefaultBodyLimit::max(1024)))
         .route("/runtime/forward",get(forward_status).post(forward_action))
         .route("/runtime/forward/stats",get(forward_stats))
         .route("/runtime/hy2",get(hy2_status).post(hy2_action))
@@ -1093,6 +1102,14 @@ async fn wg_settings(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Js
 }
 
 
+async fn private_tunnel_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<connect_hub_domain::PrivateTunnelStatus>,ApiError>{
+    identity(&s,&headers).await?;Ok(Json(s.runtime.lock().await.tunnel.status()))
+}
+async fn private_tunnel_action(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(action):Json<RuntimeAction>)->Result<Json<connect_hub_domain::PrivateTunnelStatus>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    let task=tokio::spawn(async move{s.runtime.lock().await.tunnel.action(action).await});
+    Ok(Json(task.await.map_err(|_|ApiError::internal())?.map_err(|e|ApiError(StatusCode::CONFLICT,e.into()))?))
+}
 async fn forward_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<RuntimeStatus>,ApiError>{
     identity(&s,&headers).await?;Ok(Json(s.runtime.lock().await.forward.status()))
 }

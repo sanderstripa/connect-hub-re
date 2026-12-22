@@ -472,6 +472,22 @@ pub struct NetworkRoute {
     pub metric: u32,
 }
 
+/// A locally approved, fixed mTLS service tunnel; no remote destination selection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrivateTunnelStatus {
+    pub name: Option<String>,
+    pub role: Option<String>,
+    pub listen: Option<std::net::SocketAddr>,
+    pub fixed_endpoint: Option<std::net::SocketAddr>,
+    pub phase: RuntimePhase,
+    pub started_at: Option<i64>,
+    pub active_sessions: usize,
+    pub accepted_sessions: u64,
+    pub denied_sessions: u64,
+    pub sent_bytes: u64,
+    pub received_bytes: u64,
+}
+
 /// Ordered Xray destination rules, not system-wide firewall rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

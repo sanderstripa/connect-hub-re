@@ -68,6 +68,11 @@ enum Command {
         #[arg(long)]
         repeat: bool,
     },
+    /// Run one locally approved, fixed-service mutual-TLS tunnel until interrupted.
+    PrivateTunnel {
+        #[arg(long)]
+        policy: PathBuf,
+    },
     /// Run the local development/control-plane server.
     Serve {
         #[arg(long, env = "CONNECT_HUB_BIND", default_value = "127.0.0.1:8080")]
@@ -161,6 +166,9 @@ enum Command {
         /// Explicit local test destination(s) for native TCP/UDP forwarding.
         #[arg(long)]
         forward_local_target: Vec<SocketAddr>,
+        /// Explicit local operator policy for a fixed private mTLS service tunnel.
+        #[arg(long)]
+        tunnel_policy: Option<PathBuf>,
     },
     /// Validate enabled loopback SOCKS/VLESS records using an explicitly provided Xray core.
     CheckXray {
@@ -241,6 +249,7 @@ async fn main() -> anyhow::Result<()> {
                 tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             }
         }
+        Command::PrivateTunnel { policy } => connect_hub_server::private_tunnel::cli(&policy).await?,
         Command::CreateAdmin { username, password_stdin } => {
             let pw = if password_stdin {
                 use std::io::{BufRead, Read};
@@ -350,7 +359,7 @@ async fn main() -> anyhow::Result<()> {
             tuic_binary,tuic_cert,tuic_key,allow_tuic_local_destinations,tuic_managed,tuic_worker,
             awg_binary,awg_ip_binary,allow_awg_isolated_network,
             hy2_binary,hy2_cert,hy2_key,hy2_local_target,hy2_managed,hy2_worker,
-            wg_binary,wg_ip_binary,allow_wg_isolated_network,forward_local_target,
+            wg_binary,wg_ip_binary,allow_wg_isolated_network,forward_local_target,tunnel_policy,
         } => {
             anyhow::ensure!(
                 bind.ip().is_loopback(),
@@ -401,6 +410,7 @@ async fn main() -> anyhow::Result<()> {
                 anyhow::ensure!(local||combined,"TUIC worker requires local-only panel or explicit trusted three-engine topology");
             }
             let mut state = http::AppState::with_networks(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard, telemt_binary,tuic,awg,hy2,wg,forward).await?;
+            if let Some(policy)=tunnel_policy{state.configure_private_tunnel(&policy).await?;}
             if tuic_worker {
                 #[cfg(target_os="linux")]
                 state.configure_tuic_worker().await?;

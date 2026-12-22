@@ -54,6 +54,8 @@ jobs:
               useradd --system --user-group --no-create-home --shell /usr/sbin/nologin re-fixture
               runuser -u re-fixture -- env CONNECT_HUB_RE_DISPOSABLE_CI=1 python3 /smoke.py
             '
+      - name: Verify the native private mTLS tunnel on two independent Debian hosts
+        run: python3 packaging/tests/private-tunnel-two-hosts.py out/connect-hub-re_amd64.deb
       - name: Validate the production ACME configuration with Debian Caddy
         run: |
           docker run --rm --network none \

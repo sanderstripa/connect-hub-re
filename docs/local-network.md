@@ -116,3 +116,38 @@ restrictions remain unchanged. No update is performed on inspection.
 The package updater preserves the exact GeoData pair (or both absent in a
 legacy installation). Independent GeoData package updates are separate from
 the frozen engine-archive installation flow.
+
+## Private service tunnel
+
+A native Rust fixed-service TCP tunnel can connect two operator-controlled
+nodes using TLS 1.3, a trusted CA and a separately verified certificate
+fingerprint for each peer. There is no remote destination selection or
+dynamic proxy. The server role binds an explicit address and allows one
+peer IP; its only target is a fixed loopback service. The client exposes
+only an explicit high-port loopback listener and connects to one fixed peer
+IP and TLS name. Authentication and the peer readiness exchange must pass
+before the server contacts the target. Each role verifies the peer leaf
+fingerprint in addition to the complete TLS validation; the client also
+verifies the server name. Files are loaded locally, not through the web
+interface. No wildcard listen, route changes, or additional privileges.
+
+A local operator provisions the two identities and verifies their certificate
+fingerprints out of band. Each policy JSON contains `name`, `endpoint`
+(role, listen, peer IP/target or remote/server name), `certificate`,
+`private_key`, `peer_ca`, `peer_leaf_sha256` (64 hexadecimal digits),
+and `max_sessions` (1–32). Key files must be private (mode 0600 on Linux).
+A policy belongs to one process and maps exactly one TCP service. A standalone
+operator can run `connect-hub private-tunnel --policy POLICY.json` or
+explicitly enable the same local operator policy in a panel process using
+`serve --tunnel-policy POLICY.json`. Both start in a fixed local configuration;
+the panel exposes status and authenticated start/stop/restart only, not
+certificate keys, target editing, or a remote shell. A stop closes active
+sessions. The transport caps each session at an hour and reports actual
+forwarded bytes and accepted/refused sessions since startup. A running
+listener is not a guarantee of peer availability until a session succeeds.
+
+The normal Debian panel remains network-restricted and this optional runtime
+does not change that policy or start automatically; a managed deployment
+must separately authorize the exact peer and local service. A system service
+may supervise the standalone unprivileged process. Do not copy CA private
+keys between nodes or enable insecure TLS validation.

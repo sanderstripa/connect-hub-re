@@ -197,6 +197,7 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("xpath", "//h2[normalize-space(.)='Маршруты по умолчанию']").await;
         browser.element("xpath", "//h2[normalize-space(.)='Системные DNS-серверы']").await;
         browser.element("xpath", "//h2[normalize-space(.)='Маршрутизация и DNS Xray']").await;
+        browser.element("css selector","[data-private-tunnel-unconfigured=true]").await;
         browser.type_text("fieldset:not([disabled]) textarea[name=xray-route-rules]","reject domain browser.fixture.invalid").await;
         browser.type_text("fieldset:not([disabled]) textarea[name=xray-dns-servers]","192.0.2.53:53").await;
         browser.click("xpath","//button[normalize-space(.)='Сохранить политику Xray']").await;

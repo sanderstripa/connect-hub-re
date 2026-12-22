@@ -972,3 +972,15 @@ async fn xray_network_policy_requires_admin_and_exact_origin_and_persists(){
     assert_eq!(call(&app,"PUT",path,Some(&cookie),Some(ORIGIN),Some(invalid)).await.status(),StatusCode::BAD_REQUEST);
     assert_eq!(serde_json::to_value(connect_hub_server::network_policy::load(&db).await.unwrap()).unwrap(),policy);
 }
+
+#[tokio::test]
+async fn private_tunnel_is_disabled_without_local_policy_and_admin_scope(){
+    let (_directory,app,_db)=app().await;
+    let path="/api/v1/network/private-tunnel";
+    assert_eq!(call(&app,"GET",path,None,None,None).await.status(),StatusCode::UNAUTHORIZED);
+    let cookie=login(&app).await;
+    let value:Value=body(call(&app,"GET",path,Some(&cookie),None,None).await).await;
+    assert_eq!(value["phase"],"not_configured");
+    assert_eq!(call(&app,"POST",path,Some(&cookie),Some("http://other.invalid"),Some(json!("start"))).await.status(),StatusCode::FORBIDDEN);
+    assert_eq!(call(&app,"POST",path,Some(&cookie),Some(ORIGIN),Some(json!("start"))).await.status(),StatusCode::CONFLICT);
+}

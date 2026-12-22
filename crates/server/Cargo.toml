@@ -32,6 +32,8 @@ uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
 curve25519-dalek = "=5.1.0"
 zeroize = "1"
+tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring"] }
+rustls-pemfile = "=2.2.0"
 
 [dev-dependencies]
 hmac = "0.12"
