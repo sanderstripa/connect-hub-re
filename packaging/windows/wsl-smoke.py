@@ -202,6 +202,24 @@ def verify_https(distro, username, password):
         if data["total_bytes"] <= 0 or not 0 <= data["available_bytes"] <= data["total_bytes"]:
             raise RuntimeError(f"The installed package did not report valid {name}.")
 
+    history_url = ORIGIN + "/api/v1/dashboard/host/history"
+    deadline = time.monotonic() + 22
+    while time.monotonic() < deadline:
+        with opener.open(history_url, timeout=10) as res:
+            history = json.load(res)
+        if len(history) >= 2:
+            break
+        time.sleep(0.5)
+    if not 2 <= len(history) <= 241 or history[-1]["sampled_at"] <= history[-2]["sampled_at"]:
+        raise RuntimeError("The installed host did not report repeated real measurements.")
+    with opener.open(ORIGIN + "/api/v1/maintenance/components", timeout=30) as res:
+        inventory = json.load(res)
+    rows = {row["id"]: row for row in inventory["items"]}
+    installed = wsl(distro, "/usr/bin/dpkg-query", "-W", "-f=${Version}", "connect-hub-re").decode().strip()
+    if rows["connect-hub-re"]["installed"] != installed:
+        raise RuntimeError("The installed package version was not observed by the maintenance API.")
+    print("Windows-installed Debian: repeated host history and exact installed package version verified.")
+
     timer = "connect-hub-re-backup.timer"
     if wsl(distro, "systemctl", "show", "-p", "UnitFileState", "--value", timer).strip() != b"disabled":
         raise RuntimeError("The installed backup timer is missing or enabled by default.")
