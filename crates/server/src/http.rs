@@ -45,14 +45,19 @@ struct Engines {
     mtproto: mtproto::MtprotoRuntime,
     tuic: tuic::TuicRuntime,
     awg: awg::AwgRuntime,
-    hy2: hy2::Hy2Runtime,
+    hy2: hy2::Hy2Control,
     wg: awg::AwgRuntime,
     forward: forward::ForwardRuntime,
 }
 impl Engines{
-    fn running(&mut self)->bool{self.xray.running()||self.sudoku.running()||self.mtproto.running()||self.tuic.running()||self.awg.running()||self.hy2.running()||self.wg.running()||self.forward.running()}
+    async fn running(&mut self)->bool{self.xray.running()||self.sudoku.running()||self.mtproto.running()||self.tuic.running()||self.awg.running()||self.wg.running()||self.forward.running()||self.hy2.running_or_unknown().await}
 }
 impl AppState {
+    #[cfg(target_os="linux")]
+    pub async fn configure_hy2_worker(&self)->anyhow::Result<()>{
+        self.runtime.lock().await.hy2=hy2::Hy2Control::remote().await.map_err(anyhow::Error::msg)?;
+        Ok(())
+    }
     pub async fn enable_xray_publication(&self) -> anyhow::Result<()> {
         self.configure_xray_publication(false).await
     }
@@ -127,7 +132,7 @@ impl AppState {
             maintenance_slot: Semaphore::new(1),
             observed_usage_started: std::sync::atomic::AtomicBool::new(false),
             host_history: crate::host_metrics::History::start(),
-            runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard),mtproto:mtproto::MtprotoRuntime::new(mtproto),tuic:tuic::TuicRuntime::new(tuic),awg:awg::AwgRuntime::new(awg),hy2:hy2::Hy2Runtime::new(hy2),wg:awg::AwgRuntime::new_wireguard(wg),forward:forward::ForwardRuntime::new(forward)}),
+            runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard),mtproto:mtproto::MtprotoRuntime::new(mtproto),tuic:tuic::TuicRuntime::new(tuic),awg:awg::AwgRuntime::new(awg),hy2:hy2::Hy2Control::new(hy2),wg:awg::AwgRuntime::new_wireguard(wg),forward:forward::ForwardRuntime::new(forward)}),
         }))
     }
 }
@@ -503,7 +508,7 @@ async fn connection_create(
 ) -> Result<(StatusCode, Json<Connection>), ApiError> {
     authorize_write(&s, &headers).await?;
     let mut runtime=s.runtime.lock().await;
-    if runtime.running() {
+    if runtime.running().await {
         return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     Ok((
@@ -519,7 +524,7 @@ async fn connection_update(
 ) -> Result<Json<Connection>, ApiError> {
     authorize_write(&s, &headers).await?;
     let mut runtime=s.runtime.lock().await;
-    if runtime.running() {
+    if runtime.running().await {
         return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     Ok(Json(data::update_connection(&s.db, &id, input).await?))
@@ -531,7 +536,7 @@ async fn connection_delete(
 ) -> Result<StatusCode, ApiError> {
     authorize_write(&s, &headers).await?;
     let mut runtime=s.runtime.lock().await;
-    if runtime.running() {
+    if runtime.running().await {
         return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     data::delete_connection(&s.db, &id).await?;
@@ -561,7 +566,7 @@ async fn client_create(
 ) -> Result<(StatusCode, Json<Client>), ApiError> {
     authorize_write(&s, &headers).await?;
     let mut runtime=s.runtime.lock().await;
-    if runtime.running() {
+    if runtime.running().await {
         return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     Ok((
@@ -577,7 +582,7 @@ async fn client_update(
 ) -> Result<Json<Client>, ApiError> {
     authorize_write(&s, &headers).await?;
     let mut runtime=s.runtime.lock().await;
-    if runtime.running() {
+    if runtime.running().await {
         return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     Ok(Json(data::update_client(&s.db, &id, &client, input).await?))
@@ -589,7 +594,7 @@ async fn client_delete(
 ) -> Result<StatusCode, ApiError> {
     authorize_write(&s, &headers).await?;
     let mut runtime=s.runtime.lock().await;
-    if runtime.running() {
+    if runtime.running().await {
         return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     data::delete_client(&s.db, &id, &client).await?;
@@ -651,7 +656,7 @@ async fn local_network(
         (NetworkEngine::Mtproto, local.mtproto.status()),
         (NetworkEngine::Tuic, local.tuic.status()),
         (NetworkEngine::AmneziaWg, local.awg.status()),
-        (NetworkEngine::Hysteria2, local.hy2.status()),
+        (NetworkEngine::Hysteria2, local.hy2.status().await),
         (NetworkEngine::WireGuard, local.wg.status()),
         (NetworkEngine::Forward, local.forward.status()),
     ]
@@ -699,7 +704,7 @@ async fn seed_published(
 ) -> Result<(StatusCode, Json<connect_hub_domain::PublishedVlessEntry>), ApiError> {
     authorize_write(&s, &headers).await?;
     let mut engines = s.runtime.lock().await;
-    if !engines.xray.publication().is_some_and(|p| p.supports(kind) && (!grpc || p.supports_vless_grpc())) || engines.running() {
+    if !engines.xray.publication().is_some_and(|p| p.supports(kind) && (!grpc || p.supports_vless_grpc())) || engines.running().await {
         return Err(ApiError(StatusCode::CONFLICT, "published WebSocket is unavailable or an engine is already running".into()));
     }
     let records = crate::xray::stored_records(&s.db).await?;
@@ -931,7 +936,7 @@ async fn awg_settings(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<J
 
 async fn hy2_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<RuntimeStatus>,ApiError>{
     identity(&s,&headers).await?;
-    Ok(Json(s.runtime.lock().await.hy2.status()))
+    Ok(Json(s.runtime.lock().await.hy2.status().await))
 }
 async fn hy2_action(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(action):Json<RuntimeAction>)->Result<Json<RuntimeStatus>,ApiError>{
     authorize_write(&s,&headers).await?;

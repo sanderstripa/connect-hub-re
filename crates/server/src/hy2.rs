@@ -1,6 +1,8 @@
 //! Independent Hysteria2 adapter to the Rust Shoes CLI, pinned protocol contract 0.3.8.
 //! Local fixture mode or one explicitly managed endpoint with a default-deny allowlist.
 pub mod managed;
+#[cfg(target_os="linux")]
+pub mod worker;
 use connect_hub_domain::{Client,Connection,Protocol,RuntimeAction,RuntimePhase,RuntimeStatus,Hy2Credentials,Hy2Profile,Hy2ProfileRequest,Hy2UserStats};
 use rand_core::{OsRng,RngCore};
 use serde::Deserialize;
@@ -296,6 +298,13 @@ impl Hy2Runtime{
         profile(r,client,request,now)
     }
     pub async fn action(&mut self,db:&Store,action:RuntimeAction)->Result<RuntimeStatus>{
+        self.options.as_ref().ok_or("Hysteria2 executable, TLS and local targets are not configured")?;
+        let rows=if matches!(action,RuntimeAction::Stop){vec![]}else{
+            crate::data::runtime_snapshot(db).await.map_err(|_|"cannot read Hysteria2 configuration")?
+        };
+        self.action_with_rows(&rows,action).await
+    }
+    async fn action_with_rows(&mut self,rows:&[(Connection,Vec<Client>)],action:RuntimeAction)->Result<RuntimeStatus>{
         self.status();
         let options=self.options.clone().ok_or("Hysteria2 executable, TLS and local targets are not configured")?;
         if matches!(action,RuntimeAction::Stop){self.stop_all().await?;self.clear(RuntimePhase::Stopped,None);return Ok(self.status());}
@@ -303,7 +312,6 @@ impl Hy2Runtime{
         let o=checked_options(&options)?;
         if o.managed.is_some(){managed::check_trust(&o).await?;}
         if matches!(action,RuntimeAction::Start)&&self.running(){return Err("Hysteria2 already running".into());}
-        let rows=crate::data::runtime_snapshot(db).await.map_err(|_|"cannot read Hysteria2 configuration")?;
         let mut candidates=Vec::new();
         let mut tokens=HashSet::new();
         for (r,clients) in rows.iter().filter(|(r,_)|r.config.enabled&&r.config.protocol==Protocol::Hysteria2){
@@ -328,6 +336,55 @@ impl Hy2Runtime{
         }
         self.status=RuntimeStatus{phase:RuntimePhase::Running,active_connections:self.active.len(),started_at:Some(crate::now()),message:Some(if o.managed.is_some(){"Hysteria2 managed UDP endpoint and private controller observed; one client"}else{"Hysteria2 local UDP listeners and private controllers observed; one client per listener"}.into())};
         Ok(self.status())
+    }
+}
+
+pub enum Hy2Control {
+    Local(Hy2Runtime),
+    #[cfg(target_os="linux")]
+    Worker(worker::WorkerClient),
+}
+impl Hy2Control {
+    pub fn new(options:Option<Hy2Options>)->Self{Self::Local(Hy2Runtime::new(options))}
+    #[cfg(target_os="linux")]
+    pub async fn remote()->Result<Self>{Ok(Self::Worker(worker::WorkerClient::connect().await?))}
+    pub async fn status(&mut self)->RuntimeStatus{
+        match self{
+            Self::Local(r)=>r.status(),
+            #[cfg(target_os="linux")]
+            Self::Worker(w)=>w.status().await.unwrap_or(RuntimeStatus{
+                phase:RuntimePhase::Failed,active_connections:0,started_at:None,
+                message:Some("Hysteria2 worker unavailable; runtime state unknown".into()),
+            }),
+        }
+    }
+    pub async fn running_or_unknown(&mut self)->bool{
+        match self{
+            Self::Local(r)=>r.running(),
+            #[cfg(target_os="linux")]
+            Self::Worker(w)=>w.status().await.map_or(true,|s|s.phase==RuntimePhase::Running),
+        }
+    }
+    pub async fn action(&mut self,db:&Store,action:RuntimeAction)->Result<RuntimeStatus>{
+        match self{
+            Self::Local(r)=>r.action(db,action).await,
+            #[cfg(target_os="linux")]
+            Self::Worker(w)=>w.action(db,action).await,
+        }
+    }
+    pub async fn stats(&mut self)->Result<Vec<Hy2UserStats>>{
+        match self{
+            Self::Local(r)=>r.stats().await,
+            #[cfg(target_os="linux")]
+            Self::Worker(w)=>w.stats().await,
+        }
+    }
+    pub async fn profile_for(&self,r:&Connection,clients:&[Client],client:&Client,request:&Hy2ProfileRequest,now:i64)->Result<Hy2Profile>{
+        match self{
+            Self::Local(v)=>v.profile_for(r,clients,client,request,now).await,
+            #[cfg(target_os="linux")]
+            Self::Worker(w)=>w.profile_for(r,clients,client,request).await,
+        }
     }
 }
 

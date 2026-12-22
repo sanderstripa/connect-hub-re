@@ -48,6 +48,9 @@ enum Command {
     /// Read-only managed Hysteria2 deployment preflight (run as the service account).
     #[cfg(target_os = "linux")]
     CheckHy2Deployment,
+    /// Dedicated unprivileged Hysteria2 worker, fixed private Unix socket only.
+    #[cfg(target_os = "linux")]
+    ServeHy2Worker,
     /// Run the local development/control-plane server.
     Serve {
         #[arg(long, env = "CONNECT_HUB_BIND", default_value = "127.0.0.1:8080")]
@@ -121,6 +124,9 @@ enum Command {
         /// Root-owned explicit Hysteria2 endpoint policy and dedicated trusted TLS files.
         #[arg(long,env="CONNECT_HUB_HY2_MANAGED",conflicts_with_all=["hy2_binary","hy2_cert","hy2_key","hy2_local_target"])]
         hy2_managed: bool,
+        /// Use the separate dedicated Hysteria2 worker account and Unix socket.
+        #[arg(long,env="CONNECT_HUB_HY2_WORKER",conflicts_with_all=["hy2_binary","hy2_cert","hy2_key","hy2_local_target","hy2_managed"])]
+        hy2_worker: bool,
 
         /// Trusted Rust CLI for standard WireGuard, with isolated-network acknowledgement.
         #[arg(long, requires_all=["wg_ip_binary","allow_wg_isolated_network"])]
@@ -191,6 +197,8 @@ async fn main() -> anyhow::Result<()> {
         Command::CheckHy2Deployment => {
             print!("{}",connect_hub_server::hy2::managed::deployment_dropin().await.map_err(anyhow::Error::msg)?);
         }
+        #[cfg(target_os = "linux")]
+        Command::ServeHy2Worker => connect_hub_server::hy2::worker::serve().await.map_err(anyhow::Error::msg)?,
         Command::CreateAdmin { username, password_stdin } => {
             let pw = if password_stdin {
                 use std::io::{BufRead, Read};
@@ -299,7 +307,7 @@ async fn main() -> anyhow::Result<()> {
             telemt_binary,
             tuic_binary,tuic_cert,tuic_key,allow_tuic_local_destinations,
             awg_binary,awg_ip_binary,allow_awg_isolated_network,
-            hy2_binary,hy2_cert,hy2_key,hy2_local_target,hy2_managed,
+            hy2_binary,hy2_cert,hy2_key,hy2_local_target,hy2_managed,hy2_worker,
             wg_binary,wg_ip_binary,allow_wg_isolated_network,forward_local_target,
         } => {
             anyhow::ensure!(
@@ -339,6 +347,12 @@ async fn main() -> anyhow::Result<()> {
             };
             let forward=(!forward_local_target.is_empty()).then_some(connect_hub_server::forward::ForwardOptions{local_targets:forward_local_target});
             let mut state = http::AppState::with_networks(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard, telemt_binary,tuic,awg,hy2,wg,forward).await?;
+            if hy2_worker {
+                #[cfg(target_os="linux")]
+                state.configure_hy2_worker().await?;
+                #[cfg(not(target_os="linux"))]
+                anyhow::bail!("managed Hysteria2 worker requires Linux");
+            }
             if xray_published_ws {
                 state.configure_xray_transports(xray_published_trojan, xray_published_vmess, xray_published_grpc).await?;
             }

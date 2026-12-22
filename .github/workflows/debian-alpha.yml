@@ -256,7 +256,7 @@ jobs:
           stage=$(mktemp -d)
           net=re-package-hy2-test
           box=re-package-hy2-host
-          trap 'docker exec "$box" journalctl -u connect-hub-re --no-pager || true; docker rm -f "$box" || true; docker network rm "$net" || true; rm -rf "$fixture" "$stage"' EXIT
+          trap 'docker exec "$box" journalctl -u connect-hub-re -u re-ci-hy2-worker.service --no-pager || true; docker rm -f "$box" || true; docker network rm "$net" || true; rm -rf "$fixture" "$stage"' EXIT
           curl -fsSL https://github.com/cfal/shoes/releases/download/v0.3.8/shoes-x86_64-unknown-linux-musl.tar.gz -o "$fixture/shoes.tar.gz"
           echo "83a31e39a622b0a28d74b8c73488bb8aa42b1758251b355685f65c80f484e5a6  $fixture/shoes.tar.gz" | sha256sum --check
           tar -xzf "$fixture/shoes.tar.gz" -C "$fixture" shoes
@@ -312,6 +312,25 @@ jobs:
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-host.py rollback
           run_client
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-host.py verify-final
+          # Separate fresh guest: independent unprivileged worker boundary,
+          # leaving the panel's own IPAddressDeny=any service unchanged.
+          docker rm -f "$box"
+          docker run -d --name "$box" --privileged --cgroupns=private --network "$net" --ip 11.78.1.2 \
+            --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" -v "$fixture:/fixture:ro" \
+            -v "$PWD/packaging/debian:/packaging:ro" -v "$PWD/packaging/tests:/tests:ro" \
+            connect-hub-re-test /sbin/init
+          for i in {1..20}; do
+            docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec "$box" systemctl disable --now caddy.service || true
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /packaging/installer-smoke.py
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-worker-host.py prepare
+          (umask 077; docker exec "$box" cat /var/tmp/re-hy2-worker-profile > "$fixture/client/profile")
+          run_client
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-worker-host.py restart-panel
+          run_client
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-worker-host.py finish
       - name: Add the verified guided launcher to the artifact
         run: |
           install -m 0644 packaging/debian/install.sh out/install-guided.sh

@@ -72,6 +72,36 @@ private targets, counters and shutdown. It is not a public Internet test.
 The direct Hysteria2 profile requires the configured hostname; general
 subscription export remains local-mode only.
 
+## Separate worker development boundary
+
+A separate Linux-only opt-in `serve-hy2-worker` run under the dedicated
+local `connect-hub-re-hy2` account can own the managed Shoes process,
+private TLS key and runtime configuration without access to the panel
+database. The panel account uses `serve --hy2-worker`
+(`CONNECT_HUB_HY2_WORKER=true`) instead of its local engine options.
+Both the worker and panel validate the other endpoint's local UID; worker
+IPC accepts only the panel UID on the fixed, group-restricted Unix socket
+in the worker's runtime directory. There is no network control endpoint,
+root operation, arbitrary command or path, or database access in the
+worker. Structured, size-limited requests contain only the selected
+Hysteria2 record and its clients; the worker independently checks exact
+root policy, TLS trust and the existing destination/authentication rules.
+The finite response describes actual process state. A missing, invalid
+or unresponsive worker is displayed as unknown and blocks connection
+and client mutations instead of treating it as safely stopped. Manual
+Stop remains available; restarting a worker does not auto-start traffic.
+
+The isolated installed-package fixture runs the worker in a dedicated,
+unprivileged systemd cgroup with its own address allowance, without
+changing the panel's default IP policy. It requires separate key/database
+permissions and denial of IPC from the wrong UID, real native client
+traffic, retained running engine through a panel restart, and manual
+shutdown plus unknown-state mutation refusal. The existing packaged
+local-only setup/upgrade path is unchanged. Worker account/unit
+provisioning and package update integration, and simultaneous operation
+with published Xray, remain unimplemented; enabling a worker alongside
+an unsupported enabled route is not yet a supported deployment.
+
 ## Unimplemented
 
 Automatic public exposure, shared trusted HTTPS/Xray deployment and certificate lifecycle, multiple accounts per port, server obfuscation and Brutal congestion parity, full routing and certificate automation, durable traffic counters, quotas, scheduled expiry and full external client matrix. The pinned server implements CUBIC; settings not supported by this adapter are rejected. The controller counts proxied flows rather than devices; byte counts are per running process.

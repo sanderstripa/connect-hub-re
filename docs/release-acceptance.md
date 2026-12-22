@@ -114,3 +114,11 @@ cover the standard local-only service with explicit root policy. This is
 a bounded deployment stage, not automated public exposure, unrestricted
 Internet routing, managed certificate renewal, or simultaneous published
 Xray and Hysteria2 service acceptance.
+
+
+A separate worker development fixture must additionally prove distinct
+unprivileged service identity/cgroup, wrong-UID IPC rejection, private key
+and database separation, and continued exact client traffic after a
+panel restart. Unreachable worker state must block configuration changes.
+This does not yet establish automatic worker deployment, package upgrade,
+or concurrent published Xray and Hysteria2 operation.
