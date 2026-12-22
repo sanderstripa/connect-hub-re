@@ -225,23 +225,50 @@ if upgrade_drill:
     assert json.load(opener.open(origin + network_path, timeout=5))["available"] == publication
     print("Guided Debian HTTPS upgrade and rollback: exact TLS identity and frontend unchanged; configuration and fresh login retained")
     if schema_upgrade:
-        # The disposable self-signed fixture has no running connection engines.
-        # Exercise frontend upstream failure with a *synthetic* Authorization
-        # marker. It must not enter the actual Caddy journal.
+        # This disposable self-signed fixture has no running engines.
+        # The packaged HTTPS unit Requires= the panel; stopping the panel
+        # also stops that unit. Use the exact same Caddy executable, config
+        # and service identity in a transient independent unit to exercise
+        # an upstream error without weakening the packaged dependencies.
         marker_secret = os.urandom(32).hex()
-        subprocess.run(["systemctl", "stop", "connect-hub-re.service"], check=True)
+        marker_path = "/api/v1/subscriptions/fetch?fixture=authorization-journal-" + os.urandom(8).hex()
+        proxy_probe = "chre-ci-proxy-failure.service"
+        proxy_opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+        subprocess.run(["systemctl", "stop", "connect-hub-re-https.service", "connect-hub-re.service"], check=True)
         try:
-            request = urllib.request.Request(origin + "/api/v1/subscriptions/fetch",
+            subprocess.run(["systemd-run", "--unit=" + proxy_probe,
+                "--property=Type=exec", "--property=User=connect-hub-re", "--property=Group=connect-hub-re",
+                "--setenv=HOME=/var/lib/connect-hub-re",
+                "/usr/lib/connect-hub-re/caddy", "run", "--config", str(frontend), "--adapter", "caddyfile"], check=True)
+            for _ in range(20):
+                try:
+                    proxy_opener.open(origin + "/api/v1/health",timeout=3).close()
+                except urllib.error.HTTPError as error:
+                    assert error.code == 502
+                    break
+                except urllib.error.URLError:
+                    time.sleep(0.5)
+                else:
+                    raise AssertionError("independent frontend unexpectedly reached a healthy upstream")
+            else:
+                raise AssertionError("independent frontend did not report upstream failure")
+            request = urllib.request.Request(origin + marker_path,
                 headers={"Authorization": "Bearer " + marker_secret})
             try:
-                opener.open(request,timeout=5).close()
+                proxy_opener.open(request,timeout=5).close()
             except urllib.error.HTTPError as error:
                 assert error.code == 502
             else:
                 raise AssertionError("frontend did not report the expected upstream failure")
         finally:
-            subprocess.run(["systemctl", "start", "connect-hub-re.service"], check=True)
-        # Wait for the real service rather than disabling certificate validation.
+            subprocess.run(["systemctl", "stop", proxy_probe], check=False)
+            subprocess.run(["systemctl", "start", "connect-hub-re.service", "connect-hub-re-https.service"], check=True)
+        subprocess.run(["journalctl", "--sync"], check=True)
+        log = subprocess.check_output(["journalctl", "-u", proxy_probe, "--no-pager"])
+        assert marker_path.encode() in log and b"connection refused" in log, "upstream-error request was not observed in the journal"
+        assert marker_secret.encode() not in log, "synthetic Authorization marker appeared in frontend journal"
+        # Probe both restored managed units using unchanged certificate trust.
         for _ in range(20):
             try:
                 opener.open(origin + "/api/v1/health",timeout=3).close()
@@ -250,8 +277,10 @@ if upgrade_drill:
                 time.sleep(0.5)
         else:
             raise AssertionError("restored service did not start")
-        assert marker_secret.encode() not in subprocess.check_output(
-            ["journalctl", "-u", "connect-hub-re-https.service", "--no-pager"])
+        opener = fresh_login()
+        assert marker in json.load(opener.open(origin + "/api/v1/network/nodes", timeout=5))
+        assert hashlib.sha256(cert.read_bytes()).digest() == original_tls
+        assert frontend.read_bytes() == original_frontend
         print("Guided Debian HTTPS upstream failure: synthetic Authorization marker absent from frontend journal")
 
 if publication:
