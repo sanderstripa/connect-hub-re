@@ -474,6 +474,17 @@ stop_panel() {
     if ((worker_mode)); then systemctl stop "$worker" || return 1; fi
     if ((tuic_worker)); then systemctl stop "$tw" || return 1; fi
 }
+reset_start_budget() {
+    local unit=$1 loaded diagnostic
+    # list-units only reports loaded units. A garbage-collected inactive
+    # unit has no retained start-rate counter and reset-failed rejects it.
+    # Do not suppress errors from a loaded unit or an unavailable manager.
+    if diagnostic=$(systemctl reset-failed "$unit" 2>&1); then return 0; fi
+    loaded=$(systemctl list-units --all --plain --no-legend --no-pager "$unit") || return 1
+    if [[ -z $loaded ]]; then return 0; fi
+    printf '%s\n' "$diagnostic" >&2
+    return 1
+}
 start_panel() {
     # A verified maintenance transaction may replace a process that exhausted
     # systemd's start-rate limit on the failed candidate. Clear the counters
@@ -483,7 +494,8 @@ start_panel() {
     if ((https)); then units+=("$proxy"); fi
     if ((worker_mode)); then units+=("$worker"); fi
     if ((tuic_worker)); then units+=("$tw"); fi
-    systemctl reset-failed "${units[@]}" || return 1
+    local unit
+    for unit in "${units[@]}"; do reset_start_budget "$unit" || return 1; done
     if ((worker_mode)); then systemctl start "$worker" || return 1; fi
     if ((tuic_worker)); then systemctl start "$tw" || return 1; fi
     systemctl start "$service" || return 1
