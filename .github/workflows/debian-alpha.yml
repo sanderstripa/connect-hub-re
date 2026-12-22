@@ -122,7 +122,7 @@ jobs:
           # The installed Caddy package is a fixture for the same Debian binary;
           # do not run its system-wide service in this isolated test.
           docker exec re-guided-test systemctl disable --now caddy.service || true
-          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 re-guided-test python3 /packaging/guided-smoke.py
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_GUIDED_UPGRADE=1 re-guided-test python3 /packaging/guided-smoke.py
       - name: Install trusted HTTPS and test concurrent VLESS, Trojan and VMess from separate containers
         run: |
           fixture=$(mktemp -d)
@@ -167,6 +167,7 @@ jobs:
           '
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_PUBLICATION=1 \
             -e CONNECT_HUB_RE_CI_PROTOCOL=all -e CONNECT_HUB_RE_CI_TEST_EXPIRY=1 \
+            -e CONNECT_HUB_RE_CI_GUIDED_UPGRADE=1 \
             -e CONNECT_HUB_RE_CI_HOST=panel.fixture.invalid -e CONNECT_HUB_RE_CI_CA=/fixture/ca.crt \
             "$box" python3 /packaging/guided-smoke.py
           for protocol in vless trojan vmess; do

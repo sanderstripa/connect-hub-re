@@ -16,7 +16,8 @@ import urllib.error
 assert os.getenv("CONNECT_HUB_RE_DISPOSABLE_CI") == "1"
 assert os.geteuid() == 0
 assert Path("/proc/1/comm").read_text().strip() == "systemd"
-package = "/package/connect-hub-re_amd64.deb"
+upgrade_drill = os.getenv("CONNECT_HUB_RE_CI_GUIDED_UPGRADE") == "1"
+package = "/package/fixture-before.deb" if upgrade_drill else "/package/connect-hub-re_amd64.deb"
 bootstrap = os.getenv("CONNECT_HUB_RE_CI_BOOTSTRAP")
 if bootstrap:
     command = ["bash", bootstrap]
@@ -111,6 +112,76 @@ def post(path, payload):
     req = urllib.request.Request(origin + path, data=json.dumps(payload).encode(),
         headers={"Origin": origin, "Content-Type": "application/json"})
     return json.load(opener.open(req, timeout=8))
+
+if upgrade_drill:
+    # Only the disposable fixture, before any connection runtime is active.
+    assert not bootstrap
+    base = Path("/var/lib/connect-hub-re")
+    configuration = Path("/etc/connect-hub-re/environment")
+    cert = base / "tls/cert.pem"
+    frontend = Path("/etc/connect-hub-re/https.caddy")
+    original_tls = hashlib.sha256(cert.read_bytes()).digest()
+    original_frontend = frontend.read_bytes()
+    marker = post("/api/v1/network/nodes", {
+        "name": "HTTPS upgrade fixture", "host": "upgrade.fixture.invalid", "port": 443})
+    old_package = Path("/package/fixture-before.deb")
+    new_package = Path("/package/connect-hub-re_amd64.deb")
+    bad_package = Path("/package/fixture-broken.deb")
+
+    def checksum(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def upgrade(target, previous, digest=None):
+        return subprocess.run(["bash", "/packaging/update.sh", "--package", str(target),
+            "--sha256", digest or checksum(target), "--rollback-package", str(previous),
+            "--rollback-sha256", checksum(previous)], text=True, capture_output=True, timeout=110)
+
+    def fresh_login():
+        client = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context),
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        req = urllib.request.Request(origin + "/api/v1/auth/login",
+            data=json.dumps({"username": username, "password": password}).encode(),
+            headers={"Origin": origin, "Content-Type": "application/json"})
+        assert json.load(client.open(req, timeout=8))["username"] == username
+        return client
+
+    before = configuration.read_bytes()
+    # A custom frontend must be refused without changing service or data.
+    frontend.write_bytes(original_frontend + b"\n# disposable custom configuration\n")
+    try:
+        custom = upgrade(new_package, old_package)
+        assert custom.returncode != 0 and configuration.read_bytes() == before
+    finally:
+        frontend.write_bytes(original_frontend)
+    assert json.load(opener.open(origin + "/api/v1/auth/session", timeout=5))["username"] == username
+    rejected = upgrade(new_package, old_package, "0" * 64)
+    assert rejected.returncode != 0 and configuration.read_bytes() == before
+    assert json.load(opener.open(origin + "/api/v1/auth/session", timeout=5))["username"] == username
+    success = upgrade(new_package, old_package)
+    assert success.returncode == 0, (success.stdout, success.stderr)
+    try:
+        opener.open(origin + "/api/v1/auth/session", timeout=5).close()
+    except urllib.error.HTTPError as error:
+        assert error.code == 401
+    else:
+        raise AssertionError("an old session survived the upgrade")
+    opener = fresh_login()
+    assert marker in json.load(opener.open(origin + "/api/v1/network/nodes", timeout=5))
+    assert base.joinpath("connect-hub.sqlite").is_file()
+    upgraded = configuration.read_bytes()
+    assert all(line in upgraded.splitlines() for line in before.splitlines() if not line.startswith(b"CONNECT_HUB_DATABASE="))
+    assert any(line.startswith(b"CONNECT_HUB_DATABASE=/var/lib/connect-hub-re/upgrade-") for line in upgraded.splitlines())
+    failure = upgrade(bad_package, new_package)
+    assert failure.returncode == 1, (failure.stdout, failure.stderr)
+    assert "Предыдущая версия снова отвечает" in failure.stderr
+    assert configuration.read_bytes() == upgraded
+    opener = fresh_login()
+    assert marker in json.load(opener.open(origin + "/api/v1/network/nodes", timeout=5))
+    assert hashlib.sha256(cert.read_bytes()).digest() == original_tls
+    assert frontend.read_bytes() == original_frontend
+    assert json.load(opener.open(origin + network_path, timeout=5))["available"] == publication
+    print("Guided Debian HTTPS upgrade and rollback: exact TLS identity and frontend unchanged; configuration and fresh login retained")
 
 if publication:
     entries = {}

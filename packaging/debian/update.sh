@@ -4,6 +4,8 @@ set -Eeuo pipefail
 umask 077
 name=connect-hub-re
 service=$name.service
+proxy=$name-https.service
+https=0
 state=/var/lib/$name
 recovery=/var/lib/$name-recovery
 config_dir=/etc/$name
@@ -45,7 +47,7 @@ flock -n 9 || die "другой экземпляр установки или о�
 [[ $(stat -c '%u:%a' "$config_dir") == 0:755 && $(stat -c '%u:%a' "$config") == 0:600 ]] || die "нестандартные права на конфигурацию RE; не меняю её"
 fragment=$(systemctl show -p FragmentPath --value "$service")
 [[ -n $fragment && $(readlink -f -- "$fragment") == /usr/lib/systemd/system/connect-hub-re.service ]] || die "установлена нестандартная служба RE"
-[[ -z $(systemctl show -p DropInPaths --value "$service") ]] || die "есть переопределения службы; автоматическое обновление не подходит"
+panel_dropins=$(systemctl show -p DropInPaths --value "$service")
 systemctl is-active --quiet "$service" || die "отдельная служба RE должна работать до обновления"
 installed=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$name")
 [[ $installed == "installed "* ]] || die "пакет RE не установлен"
@@ -53,6 +55,7 @@ installed=${installed#installed }
 
 # Only the installer-managed environment declaration, not arbitrary shell code.
 port= origin= active=$state/connect-hub.sqlite seen_db=0
+engine=0 vless=0 trojan=0 vmess=0
 while IFS= read -r line || [[ -n $line ]]; do
     case $line in
         CONNECT_HUB_BIND=127.0.0.1:*)
@@ -65,19 +68,104 @@ while IFS= read -r line || [[ -n $line ]]; do
             ((seen_db == 0)) || die "повторяющийся параметр базы"
             active=${line#CONNECT_HUB_DATABASE=}
             seen_db=1 ;;
+        CONNECT_HUB_XRAY_BINARY=/usr/lib/connect-hub-re/xray)
+            ((engine == 0)) || die "повторяющийся параметр Xray"
+            engine=1 ;;
+        CONNECT_HUB_XRAY_PUBLISHED_WS=true)
+            ((vless == 0)) || die "повторяющийся параметр VLESS"
+            vless=1 ;;
+        CONNECT_HUB_XRAY_PUBLISHED_TROJAN=true)
+            ((trojan == 0)) || die "повторяющийся параметр Trojan"
+            trojan=1 ;;
+        CONNECT_HUB_XRAY_PUBLISHED_VMESS=true)
+            ((vmess == 0)) || die "повторяющийся параметр VMess"
+            vmess=1 ;;
         ""|"#"*) ;;
         *) die "неизвестный параметр службы RE; конфигурацию не меняю" ;;
     esac
 done <"$config"
-[[ $port =~ ^[1-9][0-9]{3,4}$ ]] && ((port >= 1024 && port <= 65535)) &&
-    [[ $origin == "http://127.0.0.1:$port" ]] || die "панель должна быть настроена на localhost"
+[[ $port =~ ^[1-9][0-9]{3,4}$ ]] && ((port >= 1024 && port <= 65535)) ||
+    die "некорректный локальный порт панели"
 file=${active#"$state/"}
 [[ $active == "$state/$file" && $file =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*\.sqlite$ && -f $active && ! -L $active ]] || die "не найден отдельный SQLite RE"
+ca=()
+owned_file() {
+    [[ -f $1 && ! -L $1 && $(stat -c '%u:%a' "$1") == "$2" ]]
+}
+known_dropin() {
+    owned_file "$1" 0:644 &&
+        printf '%s  %s\n' "$2" "$1" | sha256sum -c --status
+}
+if [[ $origin == "http://127.0.0.1:$port" ]]; then
+    [[ -z $panel_dropins && $engine$vless$trojan$vmess == 0000 ]] ||
+        die "нестандартная настройка локальной службы"
+elif [[ $origin =~ ^https://([a-z0-9.-]+):([1-9][0-9]{3,4})$ ]]; then
+    https=1
+    host=${BASH_REMATCH[1]} public_port=${BASH_REMATCH[2]}
+    [[ ${#host} -le 253 && $host =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] &&
+        ((public_port >= 1024 && public_port <= 65535 && public_port != port)) ||
+        die "некорректный управляемый адрес HTTPS"
+    fragment=$(systemctl show -p FragmentPath --value "$proxy")
+    [[ -n $fragment && $(readlink -f -- "$fragment") == /usr/lib/systemd/system/connect-hub-re-https.service ]] &&
+        systemctl is-active --quiet "$proxy" || die "не найдена работающая отдельная служба HTTPS RE"
+    proxy_dropins=$(systemctl show -p DropInPaths --value "$proxy")
+    acme=0 trusted=0
+    if [[ -n $proxy_dropins ]]; then
+        [[ $proxy_dropins == /etc/systemd/system/connect-hub-re-https.service.d/30-acme.conf ]] &&
+            known_dropin "$proxy_dropins" 2d49cae300b9984e53b0c2d5977140cb1acb0fce313f0da9c6f5bbc2f7ba74a5 ||
+            die "нестандартное переопределение HTTPS; не меняю его"
+        acme=1
+    fi
+    if [[ $engine$vless$trojan$vmess == 1111 ]]; then
+        [[ $panel_dropins == /etc/systemd/system/connect-hub-re.service.d/30-published-vless.conf ]] &&
+            known_dropin "$panel_dropins" 45fad884bbafff98cd9d9f8e686d5db98bef9a0667ec4a4a637230d1f503db77 ||
+            die "нестандартное переопределение панели; не меняю его"
+        # Managed ACME uses the same published routes; the fixed-certificate
+        # renderer needs the trusted flag only when ACME is off.
+        trusted=$((1-acme))
+    else
+        [[ $engine$vless$trojan$vmess == 0000 && -z $panel_dropins && $acme == 0 ]] ||
+            die "нестандартная конфигурация сетевых компонентов"
+    fi
+    renderer=/usr/lib/connect-hub-re/render-https.sh
+    owned_file "$renderer" 0:755 &&
+        printf '%s  %s\n' a03abaa8c7071d1c2340f87e8ce3a0c964e2d3ec0f39a7e6800d4d795e29015e "$renderer" | sha256sum -c --status ||
+        die "неизвестный шаблон HTTPS; не меняю его"
+    owned_file "$config_dir/https.caddy" 0:644 &&
+        cmp -s "$config_dir/https.caddy" <(bash "$renderer" \
+            "$host" "$public_port" "$port" "$state/tls" "$acme" "$trusted") ||
+        die "HTTPS не совпадает с конфигурацией мастера; не меняю её"
+    if ((acme == 0 && trusted == 0)); then
+        [[ $host =~ ^[0-9]+(\.[0-9]+){3}$ && -f $state/tls/cert.pem && ! -L $state/tls/cert.pem ]] ||
+            die "демонстрационный сертификат не найден"
+        ca=(--cacert "$state/tls/cert.pem")
+    fi
+else
+    die "неизвестный адрес панели"
+fi
+
+health_ok() {
+    [[ $1 == *'"product":"Connect Hub Rust Edition"'* && $1 == *'"storage":"ready"'* ]]
+}
 probe() {
     local health
     systemctl is-active --quiet "$service" || return 1
-    health=$(curl --noproxy '*' -fsS --max-time 2 "$origin/api/v1/health") || return 1
-    [[ $health == *'"product":"Connect Hub Rust Edition"'* && $health == *'"storage":"ready"'* ]]
+    health=$(curl --noproxy '*' -fsS --max-time 2 "http://127.0.0.1:$port/api/v1/health") || return 1
+    health_ok "$health" || return 1
+    if ((https)); then
+        systemctl is-active --quiet "$proxy" || return 1
+        health=$(curl --noproxy '*' -fsS --max-time 2 "${ca[@]}" \
+            --connect-to "$host:$public_port:127.0.0.1:$public_port" "$origin/api/v1/health") || return 1
+        health_ok "$health" || return 1
+    fi
+}
+stop_panel() {
+    if ((https)); then systemctl stop "$proxy" || return 1; fi
+    systemctl stop "$service"
+}
+start_panel() {
+    systemctl start "$service" || return 1
+    if ((https)); then systemctl start "$proxy" || return 1; fi
 }
 wait_for_panel() {
     local i
@@ -111,11 +199,11 @@ recover() {
         rm -rf -- "$tx"
     elif [[ $phase == updating ]]; then
         echo 'Обновление не прошло. Восстанавливаю предыдущий пакет и его базу.' >&2
-        if systemctl stop "$service" &&
+        if stop_panel &&
             { ((changed == 0)) || dpkg -i --force-downgrade "$tx/previous.deb"; } &&
             atomic_env "$tx/previous.env" &&
             systemctl daemon-reload &&
-            systemctl start "$service" &&
+            start_panel &&
             wait_for_panel; then
             echo 'Предыдущая версия снова отвечает. Исходная база не заменялась.' >&2
         else
@@ -143,16 +231,20 @@ dpkg --compare-versions "$next" gt "$installed" || die "новый пакет д
 install -m 0600 "$config" "$tx/previous.env"
 printf '%s\n' "$active" >"$tx/previous-database"
 new_db=$state/upgrade-${tx##*.}.sqlite
-printf 'CONNECT_HUB_BIND=127.0.0.1:%s\nCONNECT_HUB_ORIGIN=%s\nCONNECT_HUB_DATABASE=%s\n'     "$port" "$origin" "$new_db" >"$tx/next.env"
+# Retain the exact recognized installer configuration; change only the
+# active SQLite path. The original source is copied by the OLD binary
+# before the package is replaced, so validation uses the old schema.
+awk '!/^CONNECT_HUB_DATABASE=/' "$tx/previous.env" >"$tx/next.env"
+printf 'CONNECT_HUB_DATABASE=%s\n' "$new_db" >>"$tx/next.env"
 
 phase=updating
-systemctl stop "$service"
+stop_panel
+runuser -u "$name" -- "$bin" --database "$active" backup-db --destination "$new_db"
 changed=1
 dpkg -i "$tx/next.deb"
-runuser -u "$name" -- "$bin" --database "$active" backup-db --destination "$new_db"
 atomic_env "$tx/next.env"
 systemctl daemon-reload
-systemctl start "$service"
+start_panel
 wait_for_panel || die "новая версия не отвечает (journalctl -u $service)"
 phase=complete
 printf 'Обновлено: %s. Войди снова: предыдущие сеансы не переносились.\n' "$next"

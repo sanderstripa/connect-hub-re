@@ -26,7 +26,7 @@ Functional baseline: Connect Hub 1.3.1. This document distinguishes implemented 
 | Component updates | Authenticated read-only installed package versions and local APT candidates; managed Xray version identified by pinned hash | Fresh checks, independent Rust release channel, version comparisons, checksum verification, failure and rollback behavior |
 | Migration | Read-only SQLite inventory implemented | Independently specified field mapping, import into new schema, preserve IDs/keys/settings/certificates/statistics, transactional rollback, exact parity reports |
 | Web UI | Initial login, dashboard and configuration workspace | Full route and feature parity, current visual design, localization, both themes, responsive layouts, browser validation |
-| Linux installer and service | Debian 13 amd64 no-token bootstrap, guided menus with generated credentials, isolated fresh install, and same-schema upgrades with startup rollback | Production host acceptance including opt-in BBR, swap and Fail2ban; schema-changing upgrades; arm64 |
+| Linux installer and service | Debian 13 amd64 no-token bootstrap, guided menus with generated credentials, isolated fresh install, and managed loopback/HTTPS same-schema upgrade with retained configuration and startup rollback | Production host acceptance including opt-in BBR, swap and Fail2ban; schema-changing upgrades; arm64 |
 | Windows installer | Native Rust GUI passed end-to-end installation from Windows into disposable Debian 13, with SSH host verification and trusted HTTPS login | Production host testing and installable release; Windows-driven update/uninstall acceptance |
 
 ## Data migration policy

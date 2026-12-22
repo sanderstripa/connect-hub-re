@@ -45,8 +45,7 @@ data or undo separately approved host-wide options. Package removal is not part 
 
 ## Upgrade a running test instance
 
-Upgrades support only the managed Debian 13 amd64 RE service shown above and
-the currently compatible SQLite schema. They are intentionally separate from
+Upgrades support only the managed Debian 13 amd64 RE service, including the guided HTTPS setup, and the currently verified compatible SQLite schema. They are intentionally separate from
 the first-install command. Download the new package and the exact installed
 package from their verified workflow runs. Keep their two published SHA-256
 values. The previous package is required for rollback even if the new
@@ -62,13 +61,10 @@ bash update.sh --package ./next.deb --sha256 NEW_SHA256 \
 ```
 
 The check rejects a missing, mismatched or older target before stopping anything.
-It stops only the test service, makes a dedicated SQLite snapshot with no
-active sessions, starts the new version on the copy, and checks its local
-health endpoint. If the startup fails it installs the previous package,
+It stops only the RE service (and its own HTTPS frontend if configured), creates a dedicated SQLite snapshot with the installed binary and no active sessions, installs the newer package, and starts it using the copy. It verifies the local health endpoint and the original HTTPS address when applicable, without skipping certificate verification. If the startup fails it installs the previous package,
 restores the original service environment and checks that the original
 instance comes back. It never replaces the earlier database or changes BBR,
-swap, SSH, Fail2ban or the old Connect Hub service. Sign in again after
-successful upgrades.
+swap, SSH, Fail2ban, the original HTTPS configuration and certificate, or the old Connect Hub service. Stop active connection engines before running the updater; the panel and HTTPS frontend restart. Sign in again after successful upgrades. Custom systemd drop-ins and custom HTTPS configurations are refused.
 
 The transaction's two packages, previous environment and old database path
 are retained in a root-only recovery directory; the old database remains in
@@ -100,8 +96,7 @@ may be supplied instead, and must be renewed outside this installer.
 For isolated IPv4 development without a matching trusted certificate, the
 wizard temporarily uses a self-signed certificate and displays its SHA-256
 fingerprint. This is not a production certificate or a public protocol mode.
-The guided HTTPS upgrade and real-domain certificate lifecycle still need
-end-to-end verification.
+The guided HTTPS upgrade is exercised with the existing isolated certificate and unchanged frontend. Real-domain public certificate lifecycle still requires an authorized deployment and independent acceptance.
 
 The top-level launcher builds locally without redistributing the binary or changing the project license.
 
