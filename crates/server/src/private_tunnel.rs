@@ -126,6 +126,14 @@ fn load(path:&Path)->Result<Approved>{
     };
     Ok(Approved{name:policy.name,endpoint:policy.endpoint,transport,pin,limit:policy.max_sessions})
 }
+#[cfg(target_os="linux")]
+pub(crate) fn managed_peer(root:&Path)->anyhow::Result<std::net::IpAddr>{
+    let path=root.join("tunnel.json");
+    let policy:Policy=serde_json::from_slice(&read(&path,false).map_err(anyhow::Error::msg)?).map_err(|_|anyhow::anyhow!("invalid tunnel policy"))?;
+    anyhow::ensure!(policy.certificate==root.join("tunnel.pem")&&policy.private_key==root.join("tunnel.key")&&policy.peer_ca==root.join("tunnel-ca.pem"),"managed TLS files must be in the fixed policy directory");
+    let approved=load(&path).map_err(anyhow::Error::msg)?;
+    Ok(match approved.endpoint{Endpoint::Server{peer_ip,..}=>peer_ip,Endpoint::Client{remote,..}=>remote.ip()})
+}
 fn pinned(chain:Option<&[CertificateDer<'_>]>,pin:&[u8;32])->bool{
     chain.and_then(|v|v.first()).is_some_and(|cert|Sha256::digest(cert.as_ref()).as_slice()==pin)
 }
@@ -193,12 +201,15 @@ async fn serve(listener:TcpListener,policy:Approved,c:Arc<Counters>,mut stop:one
     }
 }
 pub struct Runtime{
-    policy:Option<Approved>,task:Option<JoinHandle<std::io::Result<()>>>,stop:Option<oneshot::Sender<()>>,c:Arc<Counters>,started:Option<i64>,failed:bool,
+    policy:Option<Approved>,task:Option<JoinHandle<std::io::Result<()>>>,stop:Option<oneshot::Sender<()>>,c:Arc<Counters>,started:Option<i64>,failed:bool,managed:bool,
 }
-impl Default for Runtime{fn default()->Self{Self{policy:None,task:None,stop:None,c:Arc::new(Counters::default()),started:None,failed:false}}}
+impl Default for Runtime{fn default()->Self{Self{policy:None,task:None,stop:None,c:Arc::new(Counters::default()),started:None,failed:false,managed:false}}}
 impl Drop for Runtime{fn drop(&mut self){if let Some(task)=self.task.take(){task.abort();}}}
 impl Runtime{
     pub fn from_policy(path:&Path)->Result<Self>{let mut runtime=Self::default();runtime.policy=Some(load(path)?);Ok(runtime)}
+    #[cfg(target_os="linux")]
+    pub(crate) fn enable_managed_marker(&mut self){self.managed=true;}
+
     pub fn status(&mut self)->PrivateTunnelStatus{
         if self.task.as_ref().is_some_and(|t|t.is_finished()){self.task.take();self.stop.take();self.started=None;self.failed=true;}
         let (role,listen,fixed_endpoint)=match self.policy.as_ref().map(|p|&p.endpoint){
@@ -217,6 +228,15 @@ impl Runtime{
         let policy=self.policy.clone().ok_or("tunnel is not configured by local operator")?;
         let addr=match &policy.endpoint{Endpoint::Server{listen,..}|Endpoint::Client{listen,..}=>*listen};
         let listener=TcpListener::bind(addr).await.map_err(|_|"approved tunnel listener unavailable")?;
+        #[cfg(target_os="linux")]
+        if self.managed{
+            if crate::managed_network::maintenance(){return Err("managed network maintenance in progress");}
+            crate::managed_network::mark_active().map_err(|_|"managed tunnel activity marker unavailable")?;
+            if crate::managed_network::maintenance(){
+                crate::managed_network::clear_active().map_err(|_|"managed tunnel activity marker unavailable")?;
+                return Err("managed network maintenance in progress");
+            }
+        }
         self.c=Arc::new(Counters::default());self.failed=false;self.started=Some(crate::now());
         let (stop,rx)=oneshot::channel();self.stop=Some(stop);
         self.task=Some(tokio::spawn(serve(listener,policy,self.c.clone(),rx)));
@@ -225,7 +245,10 @@ impl Runtime{
     pub async fn stop(&mut self)->PrivateTunnelStatus{
         if let Some(stop)=self.stop.take(){let _=stop.send(());}
         if let Some(mut task)=self.task.take(){if timeout(Duration::from_secs(3),&mut task).await.is_err(){task.abort();let _=task.await;}}
-        self.started=None;self.failed=false;self.status()
+        self.started=None;self.failed=false;
+        #[cfg(target_os="linux")]
+        if self.managed&&crate::managed_network::clear_active().is_err(){self.failed=true;}
+        self.status()
     }
     pub async fn action(&mut self,action:connect_hub_domain::RuntimeAction)->Result<PrivateTunnelStatus>{
         use connect_hub_domain::RuntimeAction::*;

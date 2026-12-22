@@ -81,6 +81,8 @@ impl AppState {
         anyhow::ensure!(engines.tunnel.status().phase==connect_hub_domain::RuntimePhase::NotConfigured,"private tunnel already configured");
         engines.tunnel=approved;Ok(())
     }
+    #[cfg(target_os="linux")]
+    pub async fn enable_managed_tunnel_marker(&self){self.runtime.lock().await.tunnel.enable_managed_marker();}
     pub async fn enable_xray_publication(&self) -> anyhow::Result<()> {
         self.configure_xray_publication(false).await
     }
@@ -753,13 +755,15 @@ async fn network_node_control_poll(State(s):State<Arc<AppState>>,headers:HeaderM
     let job=crate::node_control::poll(&s.db,&id,&hash,&s.origin,crate::now(),&input).await?.ok_or_else(ApiError::unauthorized)?;
     Ok(Json(job))
 }
-pub fn start_node_control_agent(state:&Arc<AppState>,agent:crate::node_control::Agent){
+pub fn start_node_control_agent(state:&Arc<AppState>,agent:crate::node_control::Agent,managed:bool){
     let weak=Arc::downgrade(state);
     tokio::spawn(async move{
         use connect_hub_domain::{NodeControlAck,NodeControlOutcome,NodeControlResult};
         let mut ack=None;let mut warned=false;let mut inventory_at:Option<Instant>=None;
         loop{
             let Some(state)=weak.upgrade() else{break;};
+            #[cfg(target_os="linux")]
+            if managed&&crate::managed_network::maintenance(){drop(state);tokio::time::sleep(Duration::from_secs(5)).await;continue;}
             let due=inventory_at.is_none_or(|t|t.elapsed()>=Duration::from_secs(60));
             let (inventory,captured)=if due{
                 match agent.inventory(&state.db).await{Ok(v)=>(v,true),Err(_)=>(None,false)}
@@ -769,7 +773,7 @@ pub fn start_node_control_agent(state:&Arc<AppState>,agent:crate::node_control::
                     warned=false;ack=None;if captured{inventory_at=Some(Instant::now());}
                     if let Some(job)=job{
                         let result=if agent.permitted(&job,crate::now()){
-                            execute_node_job(&state,&job).await
+                            execute_node_job(&state,&job,managed).await
                         }else{NodeControlResult{outcome:NodeControlOutcome::Denied,phase:None,active:None}};
                         ack=Some(NodeControlAck{id:job.id,result});
                     }
@@ -782,12 +786,14 @@ pub fn start_node_control_agent(state:&Arc<AppState>,agent:crate::node_control::
         }
     });
 }
-async fn execute_node_job(state:&Arc<AppState>,job:&connect_hub_domain::NodeControlJob)->connect_hub_domain::NodeControlResult{
+async fn execute_node_job(state:&Arc<AppState>,job:&connect_hub_domain::NodeControlJob,managed:bool)->connect_hub_domain::NodeControlResult{
     use connect_hub_domain::{NodeControlAction as A,NodeControlEngine as E,NodeControlOutcome as O,NodeControlResult as R};
     let failed=||R{outcome:O::Failed,phase:None,active:None};
     let action=match job.action{A::Status=>None,A::Start=>Some(RuntimeAction::Start),A::Stop=>Some(RuntimeAction::Stop),A::Restart=>Some(RuntimeAction::Restart)};
     let mut engines=state.runtime.lock().await;
     if job.expires_at<=crate::now(){return R{outcome:O::Denied,phase:None,active:None};}
+    #[cfg(target_os="linux")]
+    if managed&&crate::managed_network::maintenance(){return R{outcome:O::Denied,phase:None,active:None};}
     match job.engine{
         E::PrivateTunnel=>{
             let value=match action{None=>engines.tunnel.status(),Some(action)=>match engines.tunnel.action(action).await{Ok(v)=>v,Err(_)=>return failed()}};

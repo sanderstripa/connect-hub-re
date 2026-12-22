@@ -50,7 +50,24 @@ flock -n 9 || die "другой экземпляр установки или о�
 [[ $(stat -c '%u:%a' "$config_dir") == 0:755 && $(stat -c '%u:%a' "$config") == 0:600 ]] || die "нестандартные права на конфигурацию RE; не меняю её"
 fragment=$(systemctl show -p FragmentPath --value "$service")
 [[ -n $fragment && $(readlink -f -- "$fragment") == /usr/lib/systemd/system/connect-hub-re.service ]] || die "установлена нестандартная служба RE"
-panel_dropins=$(systemctl show -p DropInPaths --value "$service")
+private_dropin=/etc/systemd/system/$service.d/60-private-network.conf
+private_dir=$config_dir/private-network
+private_freeze=/run/lock/connect-hub-re-network-maintenance
+private_active=/run/connect-hub-re-network/active
+private_mode=0
+private_frozen=0
+raw_panel_dropins=$(systemctl show -p DropInPaths --value "$service")
+if [[ $raw_panel_dropins == "$private_dropin" || $raw_panel_dropins == *" $private_dropin" ]]; then private_mode=1; fi
+panel_engine_dropins(){
+    local paths
+    paths=$(systemctl show -p DropInPaths --value "$service") || return 1
+    if ((private_mode)); then
+        [[ $paths == "$private_dropin" || $paths == *" $private_dropin" ]] || return 1
+        paths=${paths%"$private_dropin"}; paths=${paths% }
+    fi
+    printf '%s' "$paths"
+}
+panel_dropins=$(panel_engine_dropins) || die "неизвестная политика личной сети"
 systemctl is-active --quiet "$service" || die "отдельная служба RE должна работать до обновления"
 installed=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$name")
 [[ $installed == "installed "* ]] || die "пакет RE не установлен"
@@ -150,6 +167,26 @@ known_dropin() {
     owned_file "$1" 0:644 &&
         printf '%s  %s\n' "$2" "$1" | sha256sum -c --status
 }
+
+private_network_files(){
+    local expected paths
+    paths=$(systemctl show -p DropInPaths --value "$service") || return 1
+    if ((!private_mode)); then
+        [[ ! -e $private_dropin && ! -L $private_dropin && $paths != *"$private_dropin"* ]] || return 1
+        return 0
+    fi
+    [[ $paths == "$private_dropin" || $paths == *" $private_dropin" ]] &&
+        owned_file "$private_dropin" 0:644 || return 1
+    expected=$(runuser -u "$name" -- env -i PATH=/usr/bin:/bin "$bin" check-private-network-deployment) || return 1
+    [[ -n $expected ]] && cmp -s "$private_dropin" <(printf '%s\n' "$expected") || return 1
+    sha256sum "$private_dropin" "$private_dir/"*
+}
+private_fingerprint=$(private_network_files) || die "неизвестная политика личной сети; обновление не начато"
+check_private_network(){
+    local actual
+    actual=$(private_network_files) || return 1
+    [[ $actual == "$private_fingerprint" ]]
+}
 # GeoData is root-managed alongside the engine, not replaced by a panel
 # upgrade. Preserve exact known files or the legacy absent pair.
 geodata_files() {
@@ -185,7 +222,7 @@ check_hy2_deployment() {
 }
 check_hy2_loaded() {
     ((hy2)) || return 0
-    [[ $(systemctl show -p DropInPaths --value "$service") == "$hy2_dropin" ]]
+    [[ $(panel_engine_dropins) == "$hy2_dropin" ]]
 }
 # Managed local-only TUIC: preserve its exact fixed endpoint, host allowlist,
 # native engine, TLS identity and service-account identity across the transaction.
@@ -221,7 +258,7 @@ check_tuic_deployment() {
 check_tuic_loaded() {
     ((tuic)) || return 0
     [[ $(readlink -f -- "$(systemctl show -p FragmentPath --value "$service")") == /usr/lib/systemd/system/connect-hub-re.service &&
-       $(systemctl show -p DropInPaths --value "$service") == "$tuic_dropin" ]]
+       $(panel_engine_dropins) == "$tuic_dropin" ]]
 }
 tuic_idle() {
     ((tuic)) || return 0
@@ -304,9 +341,10 @@ check_worker_deployment() {
         runuser -u "$worker_name" -g "$worker_name" -G "$name" -- test ! -r "$new_db" || return 1
     fi
     if ((tuic_worker)); then
-        local panel_dir=${xray_dropin%/*}
+        local panel_dir=${xray_dropin%/*} expected_files=$'30-published-vless.conf\n40-hy2-worker.conf\n50-tuic-worker.conf'
+        if ((private_mode)); then expected_files+=$'\n60-private-network.conf'; fi
         [[ -d $panel_dir && ! -L $panel_dir && $(stat -c '%u:%a' "$panel_dir") == 0:755 &&
-           $(find "$panel_dir" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort) == $'30-published-vless.conf\n40-hy2-worker.conf\n50-tuic-worker.conf' ]] || return 1
+           $(find "$panel_dir" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort) == "$expected_files" ]] || return 1
         known_dropin /usr/lib/connect-hub-re/connect-hub-re-tuic.service 1d3e5d13f943310577fc8193eedbfad348cb7bd0756c4f12fcedc49dd137be13 &&
             known_dropin "$tw_unit" 1d3e5d13f943310577fc8193eedbfad348cb7bd0756c4f12fcedc49dd137be13 &&
             known_dropin "$tw_dependency" 04edb54e410599647732a634db12e4c7d30ed180bf0524e7c1a47f43e5f12133 &&
@@ -335,7 +373,7 @@ check_worker_loaded() {
        $(systemctl show -p DropInPaths --value "$worker") == "$worker_policy" &&
        $(readlink -f -- "$(systemctl show -p FragmentPath --value "$service")") == /usr/lib/systemd/system/connect-hub-re.service &&
        $(readlink -f -- "$(systemctl show -p FragmentPath --value "$proxy")") == /usr/lib/systemd/system/connect-hub-re-https.service &&
-       $(systemctl show -p DropInPaths --value "$service") == "$expected_worker_dropins" &&
+       $(panel_engine_dropins) == "$expected_worker_dropins" &&
        -z $(systemctl show -p DropInPaths --value "$proxy") ]] || return 1
     if ((tuic_worker)); then
         [[ $(systemctl show -p FragmentPath --value "$tw") == "$tw_unit" &&
@@ -476,6 +514,7 @@ probe() {
     systemctl is-active --quiet "$service" || return 1
     health=$(curl --noproxy '*' -fsS --max-time 2 "http://127.0.0.1:$port/api/v1/health") || return 1
     health_ok "$health" || return 1
+    check_private_network || return 1
     if ((engine)); then
         local current_geodata
         current_geodata=$(geodata_files) || return 1
@@ -586,6 +625,13 @@ recover() {
             result=2
         fi
     fi
+    if ((private_frozen)); then
+        if ((result!=2)); then
+            rm -- "$private_freeze" || result=2
+        else
+            printf '%s\n' 'Личная сеть остаётся заблокированной до проверки оператором.' >&2
+        fi
+    fi
     exit "$result"
 }
 trap recover EXIT
@@ -614,6 +660,16 @@ new_db=$state/upgrade-${tx##*.}.sqlite
 awk '!/^CONNECT_HUB_DATABASE=/' "$tx/previous.env" >"$tx/next.env"
 printf 'CONNECT_HUB_DATABASE=%s\n' "$new_db" >>"$tx/next.env"
 
+# Block new locally approved tunnel starts and remote node operations before
+# checking active sessions; preserve the exact policy and restore on exit.
+if ((private_mode)); then
+    (set -o noclobber; : >"$private_freeze") || die "личная сеть уже в обслуживании"
+    private_frozen=1
+    [[ -d /run/connect-hub-re-network && ! -L /run/connect-hub-re-network &&
+        $(stat -c '%u:%a' /run/connect-hub-re-network) == "$(id -u "$name"):700" &&
+        ! -e $private_active && ! -L $private_active ]] || die "останови нативный TLS-туннель перед обновлением"
+fi
+check_private_network || die "политика личной сети изменилась"
 # Recheck immediately before the maintenance stop, after archive verification.
 worker_idle && check_worker_deployment && check_worker_loaded && worker_ready &&
     tuic_idle && check_tuic_deployment && check_tuic_loaded ||

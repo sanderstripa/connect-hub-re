@@ -24,6 +24,8 @@ mod network;
 pub mod network_policy;
 pub mod geodata;
 pub mod private_tunnel;
+#[cfg(target_os="linux")]
+pub mod managed_network;
 
 mod nodes;
 pub mod node_heartbeat;

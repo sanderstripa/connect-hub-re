@@ -147,9 +147,8 @@ forwarded bytes and accepted/refused sessions since startup. A running
 listener is not a guarantee of peer availability until a session succeeds.
 
 The normal Debian panel remains network-restricted and this optional runtime
-does not change that policy or start automatically; a managed deployment
-must separately authorize the exact peer and local service. A system service
-may supervise the standalone unprivileged process. Do not copy CA private
+does not start automatically. Use the root-authorized managed deployment
+below for the installed panel, or supervise the standalone unprivileged process. Do not copy CA private
 keys between nodes or enable insecure TLS validation.
 
 ## Scoped remote node operations
@@ -206,3 +205,34 @@ credentials. The coordinator displays the report with its reception
 timestamp. It is not a copy of the node's database and cannot enable or
 modify an inbound. Rotation, revocation, node edits and backup restoration
 invalidate the delegated inventory along with the control grant.
+
+
+### Managed Debian deployment
+
+The installed package includes `/usr/lib/connect-hub-re/setup-private-network.sh`.
+A local administrator stages the exact optional policy files in
+`/etc/connect-hub-re/private-network` (root:connect-hub-re, 0750).
+For a tunnel, use `tunnel.json` with the existing policy schema, pointing to
+`tunnel.pem`, `tunnel.key`, and `tunnel-ca.pem` in that directory.
+For a control agent, use `agent.json` pointing to `agent.token` in that
+directory and set `coordinator_ip` to the verified exact address of the
+coordinator. The client preserves HTTPS hostname verification using this
+address pin; DNS changes do not silently select a different address.
+The policy JSON, certificate and trust files are root:connect-hub-re 0640.
+The private tunnel key and agent token are connect-hub-re:connect-hub-re
+0600. No other files are accepted in this directory.
+
+After explicitly stopping the separate RE panel, run the helper as root
+in a terminal with `--enable`, inspect the generated exact IP allowance,
+and confirm. Start the RE service explicitly. Its existing systemd sandbox
+is retained, with an allowance only for the specified peer/coordinator
+host addresses. The tunnel remains stopped until a permitted operator
+starts it, and the node-control agent has only its configured scope.
+Use `--disable` with the panel stopped to remove only this verified
+drop-in; the staged identities remain intact.
+
+The package updater checks the generated drop-in and the exact staged
+files before and after maintenance. It freezes new managed tunnel starts
+and remote actions, refuses an active managed tunnel without interrupting
+it, and preserves the exact configuration through an idle upgrade.
+The operator can restart the stopped tunnel after the panel has returned.

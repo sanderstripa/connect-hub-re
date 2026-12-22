@@ -13,6 +13,7 @@ assert os.getenv("GITHUB_ACTIONS")=="true", "requires disposable GitHub runner"
 package=Path(sys.argv[1]).resolve()
 network="re-private-tunnel-test"
 server="re-private-tunnel-host"
+managed="re-private-tunnel-managed"
 image="connect-hub-re-test"
 
 def run(args,**kw):
@@ -139,6 +140,30 @@ finally:
             expected=0 if mode=="denied" else 1
             assert logs.count(b"TARGET_ACCEPTED")==expected,"unexpected service contact"
         print("Installed Debian native mTLS tunnel: separate hosts, allowed service bytes, unauthorized peer IP denied, admin lifecycle closed session")
+        # Repeat the accepted path on an actual installed systemd service,
+        # not a loose native binary. Repack the identical candidate with a
+        # higher fixture version to test the optional deployment update guard.
+        stage=root/"upgrade-package"
+        run(["dpkg-deb","-R",str(package),str(stage)])
+        control=stage/"DEBIAN/control"
+        version=subprocess.check_output(["dpkg-deb","-f",str(package),"Version"],text=True).strip()
+        control.write_text(control.read_text().replace("Version: "+version,"Version: "+version+"+privatefixture"))
+        candidate=root/"update.deb"
+        run(["dpkg-deb","--root-owner-group","--build",str(stage),str(candidate)])
+        repo=Path(__file__).resolve().parents[2]
+        run(["docker","run","-d","--name",managed,"--privileged","--cgroupns=private",
+             "--network",network,"--ip","11.79.0.3","--tmpfs","/run","--tmpfs","/run/lock",
+             "-v",f"{root/'client'}:/fixture:ro","-v",f"{package.parent}:/package:ro",
+             "-v",f"{candidate}:/candidate/update.deb:ro",
+             "-v",f"{repo/'packaging/debian'}:/packaging:ro",
+             "-v",f"{repo/'packaging/tests/package-private-network.py'}:/managed-test.py:ro",image,"/sbin/init"])
+        for _ in range(30):
+            if subprocess.run(["docker","exec",managed,"systemctl","show","-p","SystemState"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:break
+            time.sleep(.5)
+        else:raise RuntimeError("managed systemd did not start")
+        run(["docker","exec","-e","CONNECT_HUB_RE_DISPOSABLE_CI=1",managed,"python3","/managed-test.py"])
+        logs=subprocess.check_output(["docker","logs",server],stderr=subprocess.STDOUT)
+        assert logs.count(b"TARGET_ACCEPTED")==3,"managed service did not reach exactly the two expected sessions"
     finally:
-        subprocess.run(["docker","rm","-f",server],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        subprocess.run(["docker","rm","-f",managed,server],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         subprocess.run(["docker","network","rm",network],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)

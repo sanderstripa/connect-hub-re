@@ -68,6 +68,9 @@ enum Command {
         #[arg(long)]
         repeat: bool,
     },
+    /// Render deterministic systemd drop-in for staged root-approved private networking.
+    #[cfg(target_os="linux")]
+    CheckPrivateNetworkDeployment,
     /// Run one locally approved, fixed-service mutual-TLS tunnel until interrupted.
     PrivateTunnel {
         #[arg(long)]
@@ -167,11 +170,13 @@ enum Command {
         #[arg(long)]
         forward_local_target: Vec<SocketAddr>,
         /// Explicit local operator policy for a fixed private mTLS service tunnel.
-        #[arg(long)]
+        #[arg(long,env="CONNECT_HUB_TUNNEL_POLICY")]
         tunnel_policy: Option<PathBuf>,
         /// Explicit local approval for one scoped remote node control agent.
-        #[arg(long)]
+        #[arg(long,env="CONNECT_HUB_NODE_CONTROL_POLICY")]
         node_control_policy: Option<PathBuf>,
+        #[arg(long,env="CONNECT_HUB_MANAGED_NETWORK")]
+        managed_network: bool,
     },
     /// Validate enabled loopback SOCKS/VLESS records using an explicitly provided Xray core.
     CheckXray {
@@ -252,6 +257,8 @@ async fn main() -> anyhow::Result<()> {
                 tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             }
         }
+        #[cfg(target_os="linux")]
+        Command::CheckPrivateNetworkDeployment => {print!("{}",connect_hub_server::managed_network::deployment()?.dropin);}
         Command::PrivateTunnel { policy } => connect_hub_server::private_tunnel::cli(&policy).await?,
         Command::CreateAdmin { username, password_stdin } => {
             let pw = if password_stdin {
@@ -362,7 +369,7 @@ async fn main() -> anyhow::Result<()> {
             tuic_binary,tuic_cert,tuic_key,allow_tuic_local_destinations,tuic_managed,tuic_worker,
             awg_binary,awg_ip_binary,allow_awg_isolated_network,
             hy2_binary,hy2_cert,hy2_key,hy2_local_target,hy2_managed,hy2_worker,
-            wg_binary,wg_ip_binary,allow_wg_isolated_network,forward_local_target,tunnel_policy,node_control_policy,
+            wg_binary,wg_ip_binary,allow_wg_isolated_network,forward_local_target,tunnel_policy,node_control_policy,managed_network,
         } => {
             anyhow::ensure!(
                 bind.ip().is_loopback(),
@@ -413,7 +420,21 @@ async fn main() -> anyhow::Result<()> {
                 anyhow::ensure!(local||combined,"TUIC worker requires local-only panel or explicit trusted three-engine topology");
             }
             let mut state = http::AppState::with_networks(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard, telemt_binary,tuic,awg,hy2,wg,forward).await?;
-            if let Some(policy)=tunnel_policy{state.configure_private_tunnel(&policy).await?;}
+            if managed_network{
+                #[cfg(not(target_os="linux"))]
+                anyhow::bail!("managed private networking requires Linux");
+                #[cfg(target_os="linux")]{
+                    let deployment=connect_hub_server::managed_network::deployment()?;
+                    let root=std::path::Path::new(connect_hub_server::managed_network::ROOT);
+                    anyhow::ensure!(tunnel_policy.as_deref()==deployment.tunnel.then(||root.join("tunnel.json")).as_deref()&&
+                        node_control_policy.as_deref()==deployment.agent.then(||root.join("agent.json")).as_deref(),"managed policy path mismatch");
+                }
+            }
+            if let Some(policy)=tunnel_policy{
+                state.configure_private_tunnel(&policy).await?;
+                #[cfg(target_os="linux")]
+                if managed_network{state.enable_managed_tunnel_marker().await;}
+            }
             let node_control_agent=node_control_policy.map(|path|connect_hub_server::node_control::Agent::from_policy(&path)).transpose()?;
             if tuic_worker {
                 #[cfg(target_os="linux")]
@@ -431,7 +452,7 @@ async fn main() -> anyhow::Result<()> {
                 state.configure_xray_transports(xray_published_trojan, xray_published_vmess, xray_published_grpc).await?;
             }
             if subscription_urls { http::AppState::enable_subscription_urls(&mut state).await?; }
-            if let Some(agent)=node_control_agent{http::start_node_control_agent(&state,agent);}
+            if let Some(agent)=node_control_agent{http::start_node_control_agent(&state,agent,managed_network);}
             let app = http::router(state, if api_only { None } else { Some(ui_dir) });
             let listener = tokio::net::TcpListener::bind(bind).await?;
             tracing::info!(address=%listener.local_addr()?,"Connect Hub Rust Edition listening");

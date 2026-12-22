@@ -307,11 +307,16 @@ jobs:
           # A different control grant, claimed once by an approved independent node.
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-node-control.py prepare
           (umask 077; docker exec "$box" cat /var/tmp/re-ci-node-control.json > "$fixture/node-control.json")
-          docker run -d --name "$control_node" --network "$net" --ip 11.78.0.7 --add-host panel.fixture.invalid:11.78.0.2 \
-            -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -v "$fixture/node-control.json:/fixture/node-control.json:ro" \
-            -v "$fixture/ca.crt:/fixture/ca.crt:ro" \
-            -v "$fixture/node-sender-package/usr/lib/connect-hub-re/connect-hub:/node-sender:ro" \
-            -v "$PWD/packaging/tests/package-node-control.py:/test.py:ro" connect-hub-re-test python3 /test.py agent
+          docker run -d --name "$control_node" --privileged --cgroupns=private --network "$net" --ip 11.78.0.7 \
+            --tmpfs /run --tmpfs /run/lock \
+            -v "$fixture/node-control.json:/fixture/node-control.json:ro" -v "$fixture/ca.crt:/fixture/ca.crt:ro" \
+            -v "$PWD/out:/package:ro" -v "$PWD/packaging/debian:/packaging:ro" \
+            -v "$PWD/packaging/tests/package-node-control.py:/test.py:ro" connect-hub-re-test /sbin/init
+          for i in {1..20}; do
+            docker exec "$control_node" systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$control_node" python3 /test.py agent
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-node-control.py await-start
           docker exec "$control_node" python3 /test.py probe-running
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-node-control.py stop

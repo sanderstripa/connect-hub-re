@@ -153,9 +153,9 @@ async fn capture(db:&Store,scope:&InventoryScope)->Result<NodeInventoryReport,St
 // select a different engine or elevate a status-only grant.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AgentPolicy{endpoint:String,token_file:PathBuf,engine:NodeControlEngine,allow_changes:bool,#[serde(default)] inventory:Option<InventoryScope>}
+struct AgentPolicy{endpoint:String,token_file:PathBuf,engine:NodeControlEngine,allow_changes:bool,#[serde(default)] inventory:Option<InventoryScope>,#[serde(default)] coordinator_ip:Option<std::net::IpAddr>}
 pub enum AgentPoll{Ready(Option<NodeControlJob>),Revoked}
-pub struct Agent{endpoint:String,token:Zeroizing<String>,pub engine:NodeControlEngine,pub allow_changes:bool,inventory:Option<InventoryScope>}
+pub struct Agent{endpoint:String,token:Zeroizing<String>,pub engine:NodeControlEngine,pub allow_changes:bool,inventory:Option<InventoryScope>,resolve:Option<String>}
 fn local_file(path:&Path,secret:bool)->anyhow::Result<Zeroizing<Vec<u8>>>{
     use std::io::Read;
     let meta=std::fs::symlink_metadata(path)?;
@@ -173,6 +173,31 @@ fn local_file(path:&Path,secret:bool)->anyhow::Result<Zeroizing<Vec<u8>>>{
     let mut bytes=Zeroizing::new(Vec::new());file.take(8193).read_to_end(&mut bytes)?;
     anyhow::ensure!(bytes.len()<=8192,"invalid local node-control file");Ok(bytes)
 }
+fn resolver(endpoint:&str,ip:Option<std::net::IpAddr>)->anyhow::Result<Option<String>>{
+    use std::net::IpAddr;
+    let Some(ip)=ip else{return Ok(None);};
+    anyhow::ensure!(!ip.is_unspecified()&&!ip.is_multicast()&&
+        !matches!(ip,IpAddr::V4(v) if v.is_broadcast()||v.is_link_local())&&
+        !matches!(ip,IpAddr::V6(v) if v.is_unicast_link_local()||v.to_ipv4_mapped().is_some()),"invalid pinned coordinator address");
+    let uri:axum::http::Uri=endpoint.parse()?;
+    let host=uri.host().ok_or_else(||anyhow::anyhow!("missing coordinator host"))?;
+    let bare=host.trim_matches(['[',']']);
+    if let Ok(actual)=bare.parse::<IpAddr>(){
+        anyhow::ensure!(actual==ip,"coordinator IP differs from endpoint");return Ok(None);
+    }
+    anyhow::ensure!(host.len()<=253&&host.split('.').all(|label|!label.is_empty()&&label.len()<=63&&!label.starts_with('-')&&!label.ends_with('-')&&label.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')),"invalid pinned coordinator hostname");
+    let addr=if ip.is_ipv6(){format!("[{ip}]")}else{ip.to_string()};
+    Ok(Some(format!("{host}:{}:{addr}",uri.port_u16().unwrap_or(443))))
+}
+#[cfg(target_os="linux")]
+pub(crate) fn managed_peer(root:&Path)->anyhow::Result<std::net::IpAddr>{
+    let path=root.join("agent.json");
+    let policy:AgentPolicy=serde_json::from_slice(&local_file(&path,false)?).map_err(|_|anyhow::anyhow!("invalid node-control policy"))?;
+    anyhow::ensure!(policy.token_file==root.join("agent.token"),"managed token must be in the fixed policy directory");
+    let peer=policy.coordinator_ip.ok_or_else(||anyhow::anyhow!("managed coordinator needs an explicit IP pin"))?;
+    Agent::from_policy(&path)?;
+    Ok(peer)
+}
 impl Agent{
     pub fn from_policy(path:&Path)->anyhow::Result<Self>{
         let policy:AgentPolicy=serde_json::from_slice(&local_file(path,false)?).map_err(|_|anyhow::anyhow!("invalid node-control policy"))?;
@@ -186,7 +211,8 @@ impl Agent{
         if let Some(InventoryScope::Selected{ids})=&policy.inventory{
             anyhow::ensure!(!ids.is_empty()&&ids.len()<=MAX_INVENTORY&&ids.iter().all(|id|canonical(id))&&ids.iter().collect::<std::collections::HashSet<_>>().len()==ids.len(),"invalid inventory scope");
         }
-        Ok(Self{endpoint:policy.endpoint,token,engine:policy.engine,allow_changes:policy.allow_changes,inventory:policy.inventory})
+        let resolve=resolver(&policy.endpoint,policy.coordinator_ip)?;
+        Ok(Self{endpoint:policy.endpoint,token,engine:policy.engine,allow_changes:policy.allow_changes,inventory:policy.inventory,resolve})
     }
     pub fn permitted(&self,job:&NodeControlJob,now:i64)->bool{
         canonical(&job.id)&&job.engine==self.engine&&(job.action==NodeControlAction::Status||self.allow_changes)&&job.expires_at>now&&job.expires_at<=now.saturating_add(130)
@@ -199,7 +225,10 @@ impl Agent{
         use std::process::Stdio;
         let json=serde_json::to_string(&NodeControlPoll{ack,inventory})?;
         let config=Zeroizing::new(format!("url = \"{}\"\nheader = \"Authorization: Bearer {}\"\nheader = \"Content-Type: application/json\"\ndata = \"{}\"\n",self.endpoint,&*self.token,json.replace('\\',"\\\\").replace('"',"\\\"")));
-        let mut child=Command::new("/usr/bin/curl").args(["--disable","--globoff","--config","-","--proto","=https","--noproxy","*","--connect-timeout","5","--max-time","10","--max-filesize","4096","--silent","--fail","--write-out","\n%{http_code}"])
+        let mut command=Command::new("/usr/bin/curl");
+        command.args(["--disable","--globoff","--config","-","--proto","=https","--noproxy","*","--connect-timeout","5","--max-time","10","--max-filesize","4096","--silent","--fail","--write-out","\n%{http_code}"]);
+        if let Some(resolve)=&self.resolve{command.arg("--resolve").arg(resolve);}
+        let mut child=command
             .env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
         let mut stdin=child.stdin.take().ok_or_else(||anyhow::anyhow!("node-control pipe unavailable"))?;
         stdin.write_all(config.as_bytes()).await?;drop(stdin);
@@ -219,8 +248,15 @@ impl Agent{
 mod tests{
     use super::*;
     #[test]
+    fn managed_coordinator_pin_preserves_verified_name(){
+        assert_eq!(resolver("https://panel.fixture.invalid:18443/api/v1/network/nodes/fixture/control/poll",Some("192.0.2.3".parse().unwrap())).unwrap().as_deref(),Some("panel.fixture.invalid:18443:192.0.2.3"));
+        assert!(resolver("https://192.0.2.3:18443",Some("192.0.2.4".parse().unwrap())).is_err());
+        assert_eq!(resolver("https://192.0.2.3:18443",Some("192.0.2.3".parse().unwrap())).unwrap(),None);
+        assert!(resolver("https://panel.fixture.invalid",Some("0.0.0.0".parse().unwrap())).is_err());
+    }
+    #[test]
     fn local_scope_is_independent_from_coordinator_grant(){
-        let agent=Agent{endpoint:"https://fixture.invalid".into(),token:Zeroizing::new("0".repeat(64)),engine:NodeControlEngine::Xray,allow_changes:false,inventory:None};
+        let agent=Agent{endpoint:"https://fixture.invalid".into(),token:Zeroizing::new("0".repeat(64)),engine:NodeControlEngine::Xray,allow_changes:false,inventory:None,resolve:None};
         let mut job=NodeControlJob{id:uuid::Uuid::new_v4().to_string(),engine:NodeControlEngine::Xray,action:NodeControlAction::Status,expires_at:120};
         assert!(agent.permitted(&job,100));
         job.action=NodeControlAction::Start;assert!(!agent.permitted(&job,100));
