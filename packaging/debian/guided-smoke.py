@@ -483,7 +483,15 @@ if publication:
         })
         Path("/var/tmp/re-ci-expiry-deadline").write_text(str(expiry))
     if coexist_fixture:
-        policy={"rules":[{"action":"reject","kind":"domain","value":"unused-policy.fixture.invalid"}],"resolvers":[]}
+        assets=json.load(opener.open(origin+"/api/v1/network/geodata",timeout=8))
+        assert {a["name"]:a["sha256"] for a in assets}=={
+            "geoip.dat":"283119b5c7679d3cc9a750e1b6da693ecfd42e5d5036b57f0c2d0505f76e36f4",
+            "geosite.dat":"daaae9760ab5e687845817967257a6e9883d42ac9c09f4b774a32bd5cb39b4d7"}
+        assert all(a["verified"] and a["tags"] for a in assets)
+        assert any(a["name"]=="geoip.dat" and "PRIVATE" in a["tags"] for a in assets)
+        print("Installed Debian GeoData: exact managed release files and actual category identifiers verified")
+        policy={"rules":[{"action":"reject","kind":"domain","value":"unused-policy.fixture.invalid"},
+            {"action":"reject","kind":"geo-ip","value":"PRIVATE"}],"resolvers":[]}
         def put_policy(value):
             return json.load(opener.open(urllib.request.Request(origin+"/api/v1/network/xray-policy",
                 data=json.dumps(value).encode(),method="PUT",headers={"Origin":origin,"Content-Type":"application/json"}),timeout=8))

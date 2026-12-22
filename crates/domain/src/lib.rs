@@ -484,6 +484,16 @@ pub enum XrayRouteAction {
 pub enum XrayRouteKind {
     Domain,
     Cidr,
+    GeoIp,
+    GeoSite,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeoDataAsset {
+    pub name: String,
+    pub size_bytes: Option<u64>,
+    pub sha256: Option<String>,
+    pub verified: bool,
+    pub tags: Vec<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -263,6 +263,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/maintenance/os-plan",get(os_upgrade_plan))
         .route("/maintenance/https-certificate",get(https_certificate_status))
         .route("/network/local", get(local_network))
+        .route("/network/geodata",get(xray_geodata))
         .route("/network/xray-policy", get(xray_network_policy).put(save_xray_network_policy).layer(DefaultBodyLimit::max(32768)))
         .route("/network/nodes", get(network_nodes).post(network_node_create))
         .route("/network/nodes/{id}", axum::routing::put(network_node_update).delete(network_node_delete))
@@ -804,6 +805,12 @@ async fn published_profile(
     Ok(Json(profile))
 }
 
+async fn xray_geodata(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Vec<connect_hub_domain::GeoDataAsset>>,ApiError>{
+    identity(&s,&headers).await?;
+    let binary=s.runtime.lock().await.xray.binary_path();
+    let assets=tokio::task::spawn_blocking(move||crate::geodata::inventory(binary.as_deref())).await.map_err(|_|ApiError::internal())?;
+    Ok(Json(assets))
+}
 async fn xray_network_policy(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<connect_hub_domain::XrayNetworkPolicy>,ApiError>{
     identity(&s,&headers).await?;
     Ok(Json(crate::network_policy::load(&s.db).await?))
@@ -815,6 +822,12 @@ async fn save_xray_network_policy(State(s):State<Arc<AppState>>,headers:HeaderMa
     // using an unacknowledged, different policy after a successful save.
     let mut engines=s.runtime.lock().await;
     if engines.xray.running(){return Err(ApiError(StatusCode::CONFLICT,"stop Xray before saving routing or DNS policy".into()));}
+    if policy.rules.iter().any(|r|matches!(r.kind,connect_hub_domain::XrayRouteKind::GeoIp|connect_hub_domain::XrayRouteKind::GeoSite)){
+        let binary=engines.xray.binary_path().ok_or_else(||ApiError(StatusCode::CONFLICT,"Xray is not configured".into()))?;
+        let candidate=policy.clone();
+        tokio::task::spawn_blocking(move||crate::geodata::validate_rules(&binary,&candidate)).await.map_err(|_|ApiError::internal())?
+            .map_err(|e|ApiError(StatusCode::BAD_REQUEST,e.into()))?;
+    }
     crate::network_policy::save(&s.db,&policy).await?;
     Ok(Json(policy))
 }

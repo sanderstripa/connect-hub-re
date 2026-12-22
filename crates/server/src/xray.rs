@@ -319,6 +319,9 @@ fn private_config(config: &Value) -> Result<NamedTempFile, EngineError> {
 }
 fn command(binary: &Path, config: &Path, check: bool) -> Command {
     let mut command = Command::new(binary);
+    // For managed GeoData routing, never inherit an alternate asset directory.
+    command.env_remove("xray.location.asset");
+    if let Some(directory)=binary.parent(){command.env("XRAY_LOCATION_ASSET",directory);}
     command.arg("run");
     if check {
         command.arg("-test");

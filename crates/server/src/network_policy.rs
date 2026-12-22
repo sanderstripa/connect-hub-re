@@ -31,9 +31,11 @@ pub fn validate(policy: &XrayNetworkPolicy) -> bool {
         let kind = match rule.kind {
             XrayRouteKind::Domain if domain(&rule.value) => "domain",
             XrayRouteKind::Cidr if cidr(&rule.value) => "cidr",
+            XrayRouteKind::GeoIp if crate::geodata::tag(&rule.value) => "geo-ip",
+            XrayRouteKind::GeoSite if crate::geodata::tag(&rule.value) => "geo-site",
             _ => return false,
         };
-        if !keys.insert((kind,rule.value.as_str())) { return false; }
+        if !keys.insert((kind,rule.value.to_ascii_lowercase())) { return false; }
     }
     let mut resolvers=HashSet::new();
     policy.resolvers.iter().all(|resolver| {
@@ -84,6 +86,8 @@ pub fn apply(config:&mut Value,policy:&XrayNetworkPolicy)->Result<(), &'static s
             match rule.kind{
                 XrayRouteKind::Domain=>row["domain"]=json!([format!("domain:{}",rule.value)]),
                 XrayRouteKind::Cidr=>row["ip"]=json!([rule.value]),
+                XrayRouteKind::GeoIp=>row["ip"]=json!([format!("geoip:{}",rule.value)]),
+                XrayRouteKind::GeoSite=>row["domain"]=json!([format!("geosite:{}",rule.value)]),
             }
             row
         }).collect();

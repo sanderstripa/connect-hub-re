@@ -168,7 +168,7 @@ jobs:
           trap 'docker exec "$box" journalctl -u connect-hub-re -u connect-hub-re-hy2.service -u connect-hub-re-tuic.service --no-pager || true; docker rm -f "$box" "$triple_block" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
           curl -fsSL https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o "$fixture/xray.zip"
           echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $fixture/xray.zip" | sha256sum --check
-          unzip -q "$fixture/xray.zip" xray -d "$fixture"
+          unzip -q "$fixture/xray.zip" xray geoip.dat geosite.dat -d "$fixture"
           chmod 755 "$fixture/xray"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Disposable Release Test CA' \
             -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
@@ -188,7 +188,7 @@ jobs:
           docker run -d --name "$box" --privileged --cgroupns=private --network "$net" --ip 11.78.0.2 \
             --add-host panel.fixture.invalid:127.0.0.1 --tmpfs /run --tmpfs /run/lock \
             -v "$PWD/out:/package:ro" -v "$fixture:/fixture:ro" \
-            -v "$fixture/xray:/usr/local/bin/xray:ro" -v "$PWD/packaging/debian:/packaging:ro" \
+            -v "$fixture/xray:/usr/local/bin/xray:ro" -v "$fixture/geoip.dat:/usr/local/share/xray/geoip.dat:ro" -v "$fixture/geosite.dat:/usr/local/share/xray/geosite.dat:ro" -v "$PWD/packaging/debian:/packaging:ro" \
             connect-hub-re-test /sbin/init
           for i in {1..20}; do
             docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
@@ -268,7 +268,7 @@ jobs:
           docker run -d --name "$box" --privileged --cgroupns=private --network "$net" --ip 11.78.0.2 \
             --add-host panel.fixture.invalid:127.0.0.1 --tmpfs /run --tmpfs /run/lock \
             -v "$PWD/out:/package:ro" -v "$fixture:/fixture:ro" \
-            -v "$fixture/xray:/usr/local/bin/xray:ro" -v "$PWD/packaging/debian:/packaging:ro" -v "$PWD/packaging/tests:/tests:ro" \
+            -v "$fixture/xray:/usr/local/bin/xray:ro" -v "$fixture/geoip.dat:/usr/local/share/xray/geoip.dat:ro" -v "$fixture/geosite.dat:/usr/local/share/xray/geosite.dat:ro" -v "$PWD/packaging/debian:/packaging:ro" -v "$PWD/packaging/tests:/tests:ro" \
             connect-hub-re-test /sbin/init
           for i in {1..20}; do
             docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break

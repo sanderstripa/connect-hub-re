@@ -8,12 +8,17 @@ config=/etc/connect-hub-re/environment
 engine_sha=e87bce586acdb9136aa5b1f1d9c8db9f1ea1d145b6d86368c7f6f662f9f6a66d
 zip_sha=b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
 
-engine_ok() {
-    [[ -x $1 && -f $1 ]] &&
-        printf '%s  %s\n' "$engine_sha" "$1" | sha256sum --check --status
+geoip_sha=283119b5c7679d3cc9a750e1b6da693ecfd42e5d5036b57f0c2d0505f76e36f4
+geosite_sha=daaae9760ab5e687845817967257a6e9883d42ac9c09f4b774a32bd5cb39b4d7
+asset_ok() {
+    [[ -f $1 && ! -L $1 ]] &&
+        printf '%s  %s\n' "$2" "$1" | sha256sum --check --status
 }
-if engine_ok /usr/local/bin/xray; then
-    install -m 0755 /usr/local/bin/xray "$app/xray"
+if [[ -x /usr/local/bin/xray ]] && asset_ok /usr/local/bin/xray "$engine_sha" &&
+    asset_ok /usr/local/share/xray/geoip.dat "$geoip_sha" &&
+    asset_ok /usr/local/share/xray/geosite.dat "$geosite_sha"; then
+    engine=/usr/local/bin/xray
+    assets=/usr/local/share/xray
 else
     curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 \
         --max-filesize 104857600 \
@@ -24,24 +29,34 @@ else
         apt-get install -y --no-install-recommends unzip
     fi
     if command -v unzip >/dev/null; then
-        unzip -p "$work/xray.zip" xray >"$work/xray"
+        for file in xray geoip.dat geosite.dat; do
+            unzip -p "$work/xray.zip" "$file" >"$work/$file"
+        done
     else
-        python3 - "$work/xray.zip" "$work/xray" <<'PY'
+        python3 - "$work/xray.zip" "$work" <<'PYEXTRACT'
+import pathlib
 import shutil
 import sys
 import zipfile
 with zipfile.ZipFile(sys.argv[1]) as archive:
-    entries = [item for item in archive.infolist() if item.filename == "xray"]
-    if len(entries) != 1 or entries[0].file_size > 64 * 1024 * 1024:
-        raise SystemExit("Expected one bounded Xray executable")
-    with archive.open(entries[0]) as source, open(sys.argv[2], "xb") as target:
-        shutil.copyfileobj(source, target)
-PY
+    for name in ("xray", "geoip.dat", "geosite.dat"):
+        entries = [item for item in archive.infolist() if item.filename == name]
+        if len(entries) != 1 or entries[0].file_size > 64 * 1024 * 1024:
+            raise SystemExit("Expected one bounded Xray release asset")
+        with archive.open(entries[0]) as source, open(pathlib.Path(sys.argv[2]) / name, "xb") as target:
+            shutil.copyfileobj(source, target)
+PYEXTRACT
     fi
-    chmod 0700 "$work/xray"
-    engine_ok "$work/xray"
-    install -m 0755 "$work/xray" "$app/xray"
+    engine=$work/xray
+    assets=$work
 fi
+# Verify all three before installing the opt-in managed engine or either asset.
+asset_ok "$engine" "$engine_sha"
+asset_ok "$assets/geoip.dat" "$geoip_sha"
+asset_ok "$assets/geosite.dat" "$geosite_sha"
+install -m 0755 "$engine" "$app/xray"
+install -m 0644 "$assets/geoip.dat" "$app/geoip.dat"
+install -m 0644 "$assets/geosite.dat" "$app/geosite.dat"
 
 dropin=/etc/systemd/system/connect-hub-re.service.d/30-published-vless.conf
 [[ ! -e $dropin && ! -L $dropin ]]

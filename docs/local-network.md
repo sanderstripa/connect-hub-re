@@ -62,7 +62,7 @@ dedicated unprivileged process with the token supplied as standard input
 from a private credential file, never as an environment variable or an
 argument, and supervise that process with the local service manager.
 On key expiry, issue a fresh pairing and replace the saved credential.
-Remote configuration synchronization and updating GeoData remain separate work.
+Remote configuration synchronization remains separate work.
 
 
 ## Managed Xray routing and DNS
@@ -95,3 +95,24 @@ client DNS packets. The resolver must already be reachable under the
 deployment's existing network policy. Empty resolver list retains the
 original resolver behavior. No arbitrary JSON, scripts or file paths
 are passed to the engine.
+
+
+### GeoData
+
+A trusted managed Xray installation installs both data files from the same
+checksum-pinned official engine archive (or matching already present cached
+files). The administrator-only `GET /api/v1/network/geodata` endpoint lists
+each file's actual size, SHA-256, verification status and supported list
+identifiers. The browser lists identifiers but does not execute content or
+read arbitrary files.
+
+The policy editor also accepts ordered `geo-ip` and `geo-site` rules using
+an identifier from the verified lists. Geo-IP rules classify explicitly
+requested IP addresses and Geo-Site rules classify requested DNS names.
+The panel refuses unknown identifiers or missing/unverified assets both on
+save and on engine startup. Files must be adjacent to the configured engine;
+the engine asset location is set explicitly. Existing direct/private-network
+restrictions remain unchanged. No update is performed on inspection.
+The package updater preserves the exact GeoData pair (or both absent in a
+legacy installation). Independent GeoData package updates are separate from
+the frozen engine-archive installation flow.

@@ -621,6 +621,29 @@ async fn real_ordered_routes_and_explicit_tcp_dns(){
         let (address,echo)=target().await;relay(port,address,true).await;echo.await.unwrap();
         engine.stop().await.unwrap();
 
+        let inventory=connect_hub_server::geodata::inventory(Some(&bin));
+        assert!(inventory.iter().all(|asset|asset.verified&&!asset.tags.is_empty()));
+        assert!(inventory[0].tags.contains(&"PRIVATE".to_owned()));
+        assert!(inventory[1].tags.contains(&"CATEGORY-ADS-ALL".to_owned()));
+        let mut policy:XrayNetworkPolicy=serde_json::from_value(json!({"rules":[
+            {"action":"reject","kind":"geo-ip","value":"PRIVATE"}],"resolvers":[]})).unwrap();
+        assert!(connect_hub_server::geodata::validate_rules(&bin,&policy).is_ok());
+        let missing=tempfile::tempdir().unwrap();
+        let dummy=missing.path().join("xray");std::fs::write(&dummy,b"fixture").unwrap();
+        assert!(connect_hub_server::geodata::validate_rules(&dummy,&policy).is_err());
+        policy.rules[0].value="NO-SUCH-FIXTURE-TAG".into();
+        assert!(connect_hub_server::geodata::validate_rules(&bin,&policy).is_err());
+        policy.rules[0].value="PRIVATE".into();
+        let mut config=original.clone();
+        connect_hub_server::network_policy::apply(&mut config,&policy).unwrap();
+        let mut engine=start_fixture(&bin,&config).await;
+        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut stream=connect(port).await;assert_eq!(authenticate(&mut stream,b"secret").await,[1,0]);
+        let mut request=vec![5,1,0,1,127,0,0,1];request.extend(listener.local_addr().unwrap().port().to_be_bytes());
+        stream.write_all(&request).await.unwrap();
+        assert!(timeout(Duration::from_secs(2),listener.accept()).await.is_err(),"GeoIP rejected destination was contacted");
+        drop(stream);drop(listener);engine.stop().await.unwrap();
+
         // Independent, local DNS-over-TCP responder for a reserved fixture name.
         let dns=TcpListener::bind("127.0.0.1:0").await.unwrap();
         let dns_addr=dns.local_addr().unwrap();
@@ -656,7 +679,9 @@ async fn real_ordered_routes_and_explicit_tcp_dns(){
         });
         let mut config=original;
         let policy:XrayNetworkPolicy=serde_json::from_value(json!({"rules":[
-            {"action":"reject","kind":"domain","value":"blocked.fixture.invalid"}],"resolvers":[dns_addr]})).unwrap();
+            {"action":"reject","kind":"domain","value":"blocked.fixture.invalid"},
+            {"action":"reject","kind":"geo-site","value":"CATEGORY-ADS-ALL"}],"resolvers":[dns_addr]})).unwrap();
+        connect_hub_server::geodata::validate_rules(&bin,&policy).unwrap();
         connect_hub_server::network_policy::apply(&mut config,&policy).unwrap();
         let mut engine=start_fixture(&bin,&config).await;
         let (address,echo)=target().await;
@@ -665,13 +690,15 @@ async fn real_ordered_routes_and_explicit_tcp_dns(){
         assert!(observed.load(std::sync::atomic::Ordering::SeqCst)>0,"configured DNS was not queried");
         sleep(Duration::from_millis(500)).await;
         let before=observed.load(std::sync::atomic::Ordering::SeqCst);
-        let mut stream=connect(port).await;assert_eq!(authenticate(&mut stream,b"secret").await,[1,0]);
-        let host=b"blocked.fixture.invalid";
-        let mut request=vec![5,1,0,3,host.len() as u8];request.extend(host);request.extend(address.port().to_be_bytes());
-        stream.write_all(&request).await.unwrap();
-        sleep(Duration::from_millis(500)).await;
-        assert_eq!(observed.load(std::sync::atomic::Ordering::SeqCst),before,"blocked name was resolved");
-        drop(stream);engine.stop().await.unwrap();responder.abort();
-        eprintln!("Ordered route decisions and configured TCP DNS verified using real authenticated client traffic");
+        for host in ["blocked.fixture.invalid","doubleclick.net"]{
+            let mut stream=connect(port).await;assert_eq!(authenticate(&mut stream,b"secret").await,[1,0]);
+            let host=host.as_bytes();
+            let mut request=vec![5,1,0,3,host.len() as u8];request.extend(host);request.extend(address.port().to_be_bytes());
+            stream.write_all(&request).await.unwrap();
+            sleep(Duration::from_millis(500)).await;
+            assert_eq!(observed.load(std::sync::atomic::Ordering::SeqCst),before,"blocked name was resolved");
+        }
+        engine.stop().await.unwrap();responder.abort();
+        eprintln!("Ordered routes, GeoIP/GeoSite and configured TCP DNS verified using real authenticated client traffic");
     }).await.unwrap()
 }

@@ -264,6 +264,7 @@ impl Runtime {
         Ok(())
     }
 
+    pub(crate) fn binary_path(&self) -> Option<PathBuf> {self.binary.clone()}
     pub fn publication(&self) -> Option<&xray::publication::Publication> {
         self.publication.as_ref()
     }
@@ -426,6 +427,10 @@ impl Runtime {
         }
         .map_err(|err| err.to_string())?;
         let policy=crate::network_policy::load(db).await.map_err(|_| "could not read Xray routing or DNS policy")?;
+        let asset_binary=binary.clone();
+        let asset_policy=policy.clone();
+        tokio::task::spawn_blocking(move||crate::geodata::validate_rules(&asset_binary,&asset_policy))
+            .await.map_err(|_|"GeoData verification failed")?.map_err(str::to_owned)?;
         crate::network_policy::apply(&mut config,&policy).map_err(str::to_owned)?;
         // A separate directory and opaque labels for each exact candidate.
         // Local adapters without published HTTPS routes retain their previous configuration.

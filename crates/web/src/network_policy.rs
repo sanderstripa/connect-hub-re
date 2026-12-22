@@ -1,10 +1,10 @@
 use crate::api;
-use connect_hub_domain::{XrayNetworkPolicy,XrayRouteRule,XrayRouteAction,XrayRouteKind};
+use connect_hub_domain::{XrayNetworkPolicy,XrayRouteRule,XrayRouteAction,XrayRouteKind, GeoDataAsset};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
 fn display(policy:XrayNetworkPolicy)->(String,String){
-    let rules=policy.rules.into_iter().map(|r|format!("{} {} {}",match r.action{XrayRouteAction::Direct=>"direct",XrayRouteAction::Reject=>"reject"},match r.kind{XrayRouteKind::Domain=>"domain",XrayRouteKind::Cidr=>"cidr"},r.value)).collect::<Vec<_>>().join("\n");
+    let rules=policy.rules.into_iter().map(|r|format!("{} {} {}",match r.action{XrayRouteAction::Direct=>"direct",XrayRouteAction::Reject=>"reject"},match r.kind{XrayRouteKind::Domain=>"domain",XrayRouteKind::Cidr=>"cidr",XrayRouteKind::GeoIp=>"geo-ip",XrayRouteKind::GeoSite=>"geo-site"},r.value)).collect::<Vec<_>>().join("\n");
     let dns=policy.resolvers.into_iter().map(|a|a.to_string()).collect::<Vec<_>>().join("\n");
     (rules,dns)
 }
@@ -13,7 +13,7 @@ fn parse(rules:&str,dns:&str)->Result<XrayNetworkPolicy,String>{
         let v=l.split_whitespace().collect::<Vec<_>>();
         let [action,kind,value]=v.as_slice() else{return Err("Правило должно содержать действие, тип и адрес.".to_owned())};
         let action=match *action{"direct"=>XrayRouteAction::Direct,"reject"=>XrayRouteAction::Reject,_=>return Err("Действие: direct или reject.".into())};
-        let kind=match *kind{"domain"=>XrayRouteKind::Domain,"cidr"=>XrayRouteKind::Cidr,_=>return Err("Тип: domain или cidr.".into())};
+        let kind=match *kind{"domain"=>XrayRouteKind::Domain,"cidr"=>XrayRouteKind::Cidr,"geo-ip"=>XrayRouteKind::GeoIp,"geo-site"=>XrayRouteKind::GeoSite,_=>return Err("Тип: domain, cidr, geo-ip или geo-site.".into())};
         Ok(XrayRouteRule{action,kind,value:(*value).into()})
     }).collect::<Result<Vec<_>,String>>()?;
     let resolvers=dns.lines().filter(|l|!l.trim().is_empty()).map(|l|l.trim().parse().map_err(|_|"DNS: укажите IP:порт (для IPv6 — [IP]:порт).".to_owned())).collect::<Result<Vec<_>,String>>()?;
@@ -22,6 +22,7 @@ fn parse(rules:&str,dns:&str)->Result<XrayNetworkPolicy,String>{
 #[component]
 pub(crate) fn NetworkPolicy()->impl IntoView{
     let rules=RwSignal::new(String::new());
+    let geodata=RwSignal::new(Vec::<GeoDataAsset>::new());
     let dns=RwSignal::new(String::new());
     let busy=RwSignal::new(false);
     let loaded=RwSignal::new(false);
@@ -34,6 +35,9 @@ pub(crate) fn NetworkPolicy()->impl IntoView{
             match api::get::<XrayNetworkPolicy>("/network/xray-policy").await{
                 Ok(policy)=>{let(r,d)=display(policy);rules.set(r);dns.set(d);loaded.set(true);},
                 Err(e)=>error.set(e),
+            }
+            match api::get::<Vec<GeoDataAsset>>("/network/geodata").await {
+                Ok(data)=>geodata.set(data),Err(e)=>error.set(e),
             }
             busy.set(false);
         });
@@ -60,9 +64,22 @@ pub(crate) fn NetworkPolicy()->impl IntoView{
                 <button type="button" disabled=move||busy.get() on:click=move|_|load()>"Загрузить сохранённые правила"</button>
             </div>
             <p class="muted">"Правила применяются по порядку, к клиентским подключениям Xray. Прямой выход сохраняет ограничения сервера. CIDR относится к указанным клиентом IP-адресам, домен — к имени и его поддоменам. Без совпадения используется прямой выход. Остановите Xray перед изменением."</p>
+            <h3>"GeoData"</h3>
+            {move||geodata.get().into_iter().map(|asset|{
+                let count=asset.tags.len();
+                view!{
+                    <details>
+                        <summary>{asset.name} " · " {if asset.verified{format!("Проверено, {count} списков")}else{"Не установлено или не проверено".into()}}</summary>
+                        {asset.size_bytes.map(|n|view!{<p>{format!("Размер: {n} байт")}</p>})}
+                        {asset.sha256.map(|hash|view!{<p class="muted">{format!("SHA-256: {hash}")}</p>})}
+                        {asset.verified.then(||view!{<p class="muted">{asset.tags.join(", ")}</p>})}
+                    </details>
+                }
+            }).collect_view()}
+            <p class="muted">"Geo-IP классифицирует указанные клиентом IP, Geo-Site — запрошенные домены. Для правил используйте только теги из проверенных файлов, например reject geo-ip PRIVATE."</p>
             <form on:submit=save>
                 <fieldset disabled=move||busy.get()||!loaded.get()>
-                    <label>"Правила: действие (direct/reject), тип (domain/cidr), адрес"
+                    <label>"Правила: действие (direct/reject), тип (domain/cidr/geo-ip/geo-site), адрес"
                         <textarea name="xray-route-rules" rows="6" placeholder="reject domain example.com&#10;reject cidr 192.0.2.0/24" maxlength="32768"
                             prop:value=move||rules.get() on:input=move|ev|rules.set(event_target_value(&ev))></textarea>
                     </label>

@@ -150,6 +150,22 @@ known_dropin() {
     owned_file "$1" 0:644 &&
         printf '%s  %s\n' "$2" "$1" | sha256sum -c --status
 }
+# GeoData is root-managed alongside the engine, not replaced by a panel
+# upgrade. Preserve exact known files or the legacy absent pair.
+geodata_files() {
+    local ip=/usr/lib/connect-hub-re/geoip.dat site=/usr/lib/connect-hub-re/geosite.dat
+    if [[ ! -e $ip && ! -L $ip && ! -e $site && ! -L $site ]]; then
+        printf '%s\n' absent
+        return 0
+    fi
+    known_dropin "$ip" 283119b5c7679d3cc9a750e1b6da693ecfd42e5d5036b57f0c2d0505f76e36f4 &&
+        known_dropin "$site" daaae9760ab5e687845817967257a6e9883d42ac9c09f4b774a32bd5cb39b4d7 || return 1
+    sha256sum "$ip" "$site"
+}
+geodata_fingerprint=
+if ((engine)); then
+    geodata_fingerprint=$(geodata_files) || die "неизвестные файлы GeoData; не меняю установку"
+fi
 hy2_dropin=/etc/systemd/system/connect-hub-re.service.d/40-managed-hy2.conf
 hy2_fingerprint=
 hy2_files() {
@@ -460,6 +476,11 @@ probe() {
     systemctl is-active --quiet "$service" || return 1
     health=$(curl --noproxy '*' -fsS --max-time 2 "http://127.0.0.1:$port/api/v1/health") || return 1
     health_ok "$health" || return 1
+    if ((engine)); then
+        local current_geodata
+        current_geodata=$(geodata_files) || return 1
+        [[ $current_geodata == "$geodata_fingerprint" ]] || return 1
+    fi
     worker_ready || return 1
     if ((https)); then
         systemctl is-active --quiet "$proxy" || return 1

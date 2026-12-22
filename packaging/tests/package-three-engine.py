@@ -67,7 +67,7 @@ def db():
     return Path("/var/lib/connect-hub-re/connect-hub.sqlite")
 def fingerprint():
     files=[Path("/etc/connect-hub-re/https.caddy"),Path("/var/lib/connect-hub-re/tls/cert.pem"),
-           Path("/var/lib/connect-hub-re/tls/key.pem"),app/"xray",app/"caddy",app/"shoes",app/"tuic-server",
+           Path("/var/lib/connect-hub-re/tls/key.pem"),app/"xray",app/"geoip.dat",app/"geosite.dat",app/"caddy",app/"shoes",app/"tuic-server",
            unit,dropin,Path("/etc/systemd/system/"+hy2),Path("/etc/systemd/system/"+hy2+".d/30-policy.conf")]
     files.extend(Path("/etc/systemd/system/"+panel+".d/"+n) for n in
                  ("30-published-vless.conf","40-hy2-worker.conf","50-tuic-worker.conf"))
@@ -299,6 +299,8 @@ elif phase in {"upgrade","rollback"}:
     assert len({prop(s,"ControlGroup") for s in (panel,hy2,tuic)})==3
     login()
     assert all(api("/runtime/"+e)["phase"]=="stopped" for e in ("xray","hy2","tuic"))
+    assert api("/network/xray-policy")=={"rules":[{"action":"reject","kind":"domain","value":"unused-policy.fixture.invalid"},{"action":"reject","kind":"geo-ip","value":"PRIVATE"}],"resolvers":[]}
+    assert all(a["verified"] for a in api("/network/geodata"))
     original_profiles()
     tuic_profiles()
     for e in ("xray","hy2","tuic"):assert api("/runtime/"+e,"start")["phase"]=="running"
