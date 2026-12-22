@@ -160,7 +160,8 @@ jobs:
           fixture=$(mktemp -d)
           net=re-package-vless-test
           box=re-package-vless-host
-          trap 'docker exec "$box" journalctl -u connect-hub-re -u connect-hub-re-hy2.service --no-pager || true; docker rm -f "$box" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
+          triple_block=re-package-triple-block
+          trap 'docker exec "$box" journalctl -u connect-hub-re -u connect-hub-re-hy2.service -u connect-hub-re-tuic.service --no-pager || true; docker rm -f "$box" "$triple_block" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
           curl -fsSL https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o "$fixture/xray.zip"
           echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $fixture/xray.zip" | sha256sum --check
           unzip -q "$fixture/xray.zip" xray -d "$fixture"
@@ -322,8 +323,76 @@ jobs:
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-coexist-verify.py finish
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-coexist-verify.py rollback
           run_combined_after_maintenance
-          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-coexist-verify.py finish-final
-          docker rm -f "$box"
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-coexist-verify.py finish
+          # After the verified paired lifecycle, introduce a third independently
+          # owned root-policy worker in this disposable guest only.
+          curl -fsSL https://github.com/Itsusinn/tuic/releases/download/v2.5.0/tuic-server-x86_64-linux-musl -o "$fixture/triple-tuic-server"
+          echo "d056071a146c04ab8d4455a3798f31f39072f19e209e508595f1879e2d6b372c  $fixture/triple-tuic-server" | sha256sum --check
+          curl -fsSL https://github.com/Itsusinn/tuic/releases/download/v2.5.0/tuic-client-x86_64-linux-musl -o "$fixture/triple-tuic-client"
+          echo "428023b242749767c5b955537f47ea54f93985caf95002246fe1b2cc90607a75  $fixture/triple-tuic-client" | sha256sum --check
+          chmod 755 "$fixture/triple-tuic-server" "$fixture/triple-tuic-client"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Disposable Triple TUIC CA' \
+            -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+            -keyout "$fixture/triple-ca.key" -out "$fixture/triple-ca.crt"
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=tuic.fixture.invalid' \
+            -keyout "$fixture/triple-server.key" -out "$fixture/triple.csr"
+          printf '%s\n' 'subjectAltName=DNS:tuic.fixture.invalid' 'basicConstraints=critical,CA:FALSE' \
+            'keyUsage=critical,digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' \
+            'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid,issuer' > "$fixture/triple.ext"
+          openssl x509 -req -days 1 -in "$fixture/triple.csr" -CA "$fixture/triple-ca.crt" -CAkey "$fixture/triple-ca.key" \
+            -CAcreateserial -extfile "$fixture/triple.ext" -out "$fixture/triple-leaf.pem"
+          cat "$fixture/triple-leaf.pem" "$fixture/triple-ca.crt" > "$fixture/triple-fullchain.pem"
+          rm -- "$fixture/triple-ca.key"
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-three-engine.py prepare
+          docker run -d --name "$triple_block" --network "$net" --ip 11.78.0.6 connect-hub-re-test \
+            python3 -u -c 'import socketserver
+          class Echo(socketserver.BaseRequestHandler):
+              def handle(self):
+                  while data := self.request.recv(4096): self.request.sendall(data)
+          socketserver.ThreadingTCPServer(("11.78.0.6",19443),Echo).serve_forever()'
+          docker exec -d "$box" python3 -u -c 'import socketserver
+          class Echo(socketserver.BaseRequestHandler):
+              def handle(self):
+                  while data := self.request.recv(4096): self.request.sendall(data)
+          socketserver.ThreadingTCPServer(("127.0.0.1",19445),Echo).serve_forever()'
+          docker exec "$box" python3 -c 'import socket,time
+          for _ in range(30):
+              try:
+                  with socket.create_connection(("127.0.0.1",19445),timeout=1) as s:
+                      s.sendall(b"proof"); assert s.recv(5)==b"proof"
+                  break
+              except OSError: time.sleep(.2)
+          else: raise RuntimeError("local denied-target fixture missing")'
+          mkdir "$fixture/triple-client" "$fixture/triple-barrier"
+          cp "$fixture/triple-tuic-client" "$fixture/triple-client/client"
+          cp "$fixture/triple-ca.crt" "$fixture/triple-client/ca.crt"
+          for m in native quic; do
+            (umask 077; docker exec "$box" cat "/var/tmp/re-ci-triple-tuic-$m" > "$fixture/triple-client/$m.json")
+          done
+          docker run --rm --network "$net" --ip 11.78.0.3 -e CONNECT_HUB_RE_CI_PROTOCOL=vless \
+            -e CONNECT_HUB_RE_CI_GRPC=1 -e CONNECT_HUB_RE_CI_COEXIST=1 -e CONNECT_HUB_RE_CI_TRIPLE=1 \
+            -v "$fixture/xray-client:/fixture:ro" -v "$fixture/triple-barrier:/barrier" -v "$fixture/xray:/usr/local/bin/xray:ro" \
+            -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" connect-hub-re-test python3 /client.py &
+          xpid=$!
+          docker run --rm --network "$net" --ip 11.78.0.4 --add-host hy2.fixture.invalid:11.78.0.2 \
+            -e CONNECT_HUB_RE_CI_HY2_IP=11.78.0.4 -e CONNECT_HUB_RE_CI_COEXIST=1 -e CONNECT_HUB_RE_CI_TRIPLE=1 \
+            -v "$fixture/coexist-client:/fixture:ro" -v "$fixture/triple-barrier:/barrier" \
+            -v "$PWD/packaging/tests/package-hy2-client.py:/client.py:ro" connect-hub-re-test python3 /client.py &
+          hpid=$!
+          docker run --rm --network "$net" --ip 11.78.0.5 --add-host tuic.fixture.invalid:11.78.0.2 \
+            -e CONNECT_HUB_RE_CI_TRIPLE=1 -v "$fixture/triple-client:/fixture:ro" -v "$fixture/triple-barrier:/barrier" \
+            -v "$PWD/packaging/tests/package-tuic-client.py:/client.py:ro" connect-hub-re-test python3 /client.py &
+          tpid=$!
+          rc=0; wait "$xpid" || rc=1; wait "$hpid" || rc=1; wait "$tpid" || rc=1; test "$rc" = 0
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-three-engine.py stop-tuic
+          docker run --rm --network "$net" --ip 11.78.0.3 -e CONNECT_HUB_RE_CI_PROTOCOL=vless \
+            -e CONNECT_HUB_RE_CI_GRPC=1 -v "$fixture/xray-client:/fixture:ro" -v "$fixture/xray:/usr/local/bin/xray:ro" \
+            -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" connect-hub-re-test python3 /client.py
+          docker run --rm --network "$net" --ip 11.78.0.4 --add-host hy2.fixture.invalid:11.78.0.2 \
+            -e CONNECT_HUB_RE_CI_HY2_IP=11.78.0.4 -v "$fixture/coexist-client:/fixture:ro" \
+            -v "$PWD/packaging/tests/package-hy2-client.py:/client.py:ro" connect-hub-re-test python3 /client.py
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-three-engine.py finish
+          docker rm -f "$box" "$triple_block"
       - name: Verify root-configured Hysteria2 with a separate native client on an isolated network
         run: |
           fixture=$(mktemp -d)

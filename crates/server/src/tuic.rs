@@ -358,6 +358,10 @@ impl TuicControl {
     pub fn new(options:Option<TuicOptions>)->Self{Self::Local(TuicRuntime::new(options))}
     #[cfg(target_os="linux")]
     pub async fn remote()->Result<Self>{Ok(Self::Worker(worker::WorkerClient::connect().await?))}
+    #[cfg(target_os="linux")]
+    pub(crate) fn worker_endpoint(&self)->Option<WorkerEndpoint>{
+        match self {Self::Worker(w)=>Some(w.endpoint().clone()),Self::Local(_)=>None}
+    }
     pub async fn status(&mut self)->RuntimeStatus{
         match self{
             Self::Local(r)=>r.status(),

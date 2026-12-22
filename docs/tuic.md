@@ -124,4 +124,26 @@ engine processes, and checks that unavailable worker state blocks
 configuration edits. Worker restart never automatically starts the
 engine. This candidate is not yet a supported operator setup/upgrade
 path; the existing updater deliberately refuses the unknown worker
-environment. Published Xray coexistence/public deployment remain open.
+environment.
+
+## Explicit three-engine coexistence candidate
+
+The same worker can coexist with the standard trusted HTTPS Xray
+publication and the separately configured Hysteria2 worker. The panel
+accepts the combined topology only with both worker opt-ins and the
+explicit Xray HTTPS route and subscription flags. The two worker
+endpoints are separately announced over their authenticated Unix IPC
+connections. Only one enabled record exactly matched to each endpoint
+is excluded from Xray's configuration, statistics, expiry scheduling
+and subscription view. Mismatched, duplicate, conflicting and other
+unsupported active records fail closed. The seed transaction compares
+the exact stored fields of both separately owned records.
+
+The installed fixture manually provisions a third dedicated worker in
+an isolated trusted-HTTPS guest after the paired update/rollback
+tests. TLS keys, policies and service cgroups remain separate. It
+requires actual simultaneous native TCP and UDP traffic across the
+three engines, independent usage counters and further verified Xray
+and Hysteria2 traffic after stopping TUIC. This is not yet a supported
+operator setup or combined package upgrade path, and public-host
+acceptance remains open.

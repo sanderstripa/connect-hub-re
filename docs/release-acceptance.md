@@ -155,5 +155,9 @@ repeated native traffic on the original profiles after both update
 and rollback. The dedicated worker candidate must prove distinct UID/cgroup,
 private key/database separation, root IPC rejection, exact engine retention
 across panel restart, actual TCP and both UDP modes, and unavailable worker
-state refusing edits. Worker setup/update and coexistence/public-host
-acceptance remain required.
+state refusing edits. The three-engine candidate must additionally
+prove exact worker record ownership and seed transaction, independent
+profile/export boundaries, real simultaneous native traffic in separate
+client containers, distinct counters and continued traffic through the
+remaining engines after stopping TUIC. Packaged worker setup/update
+and public-host acceptance remain required.

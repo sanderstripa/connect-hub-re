@@ -202,6 +202,7 @@ pub struct Runtime {
     engine: Option<SupervisedEngine>,
     publication: Option<xray::publication::Publication>,
     worker_hy2:Option<crate::hy2::WorkerEndpoint>,
+    worker_tuic:Option<crate::tuic::WorkerEndpoint>,
     status: RuntimeStatus,
     expiry_clock: ExpiryClock,
     pending_expiry: Option<Arc<()>>,
@@ -218,6 +219,7 @@ impl Runtime {
             engine: None,
             publication: None,
             worker_hy2:None,
+            worker_tuic:None,
             expiry_clock: ExpiryClock::new(),
             pending_expiry: None,
             status: RuntimeStatus {
@@ -237,6 +239,14 @@ impl Runtime {
         Ok(())
     }
 
+    #[cfg(target_os="linux")]
+    pub(crate) fn set_tuic_worker_endpoint(&mut self,endpoint:crate::tuic::WorkerEndpoint)->anyhow::Result<()>{
+        anyhow::ensure!(self.engine.is_none()&&self.publication.is_none()&&self.worker_tuic.is_none(),
+            "configure the independent worker before Xray publication starts");
+        self.worker_tuic=Some(endpoint);
+        Ok(())
+    }
+
     pub fn enable_publication(
         &mut self,
         origin: &str,
@@ -250,7 +260,7 @@ impl Runtime {
         );
         self.publication = Some(xray::publication::Publication::with_transports(
             origin, trojan, vmess, grpc_vless,
-        )?.with_hy2_worker(self.worker_hy2.clone()));
+        )?.with_hy2_worker(self.worker_hy2.clone()).with_tuic_worker(self.worker_tuic.clone()));
         Ok(())
     }
 

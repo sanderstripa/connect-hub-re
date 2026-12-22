@@ -111,8 +111,8 @@ enum Command {
         /// Root-owned singleton TUIC policy for the local-only packaged service.
         #[arg(long,env="CONNECT_HUB_TUIC_MANAGED",conflicts_with_all=["tuic_binary","tuic_cert","tuic_key","allow_tuic_local_destinations","xray_binary","sudoku_binary","telemt_binary","awg_binary","hy2_binary","hy2_managed","hy2_worker","wg_binary","forward_local_target"])]
         tuic_managed: bool,
-        /// Separate dedicated local TUIC worker (only the local panel in this stage).
-        #[arg(long,env="CONNECT_HUB_TUIC_WORKER",conflicts_with_all=["tuic_binary","tuic_cert","tuic_key","allow_tuic_local_destinations","tuic_managed","xray_binary","sudoku_binary","telemt_binary","awg_binary","hy2_binary","hy2_managed","hy2_worker","wg_binary","forward_local_target"])]
+        /// Separate dedicated TUIC worker for a local panel or explicit trusted three-engine topology.
+        #[arg(long,env="CONNECT_HUB_TUIC_WORKER",conflicts_with_all=["tuic_binary","tuic_cert","tuic_key","allow_tuic_local_destinations","tuic_managed","sudoku_binary","telemt_binary","awg_binary","hy2_binary","hy2_managed","wg_binary","forward_local_target"])]
         tuic_worker: bool,
         /// Trusted Rust awgtun-cli, only for a dedicated isolated Linux network.
         #[arg(long, requires_all=["awg_ip_binary","allow_awg_isolated_network"])]
@@ -370,7 +370,12 @@ async fn main() -> anyhow::Result<()> {
                 _=>anyhow::bail!("WireGuard requires trusted executable paths and explicit isolated-network permission"),
             };
             let forward=(!forward_local_target.is_empty()).then_some(connect_hub_server::forward::ForwardOptions{local_targets:forward_local_target});
-            anyhow::ensure!(!tuic_worker||origin==format!("http://{bind}"),"managed TUIC worker only supports the local-only packaged panel");
+            if tuic_worker {
+                let local=origin==format!("http://{bind}")&&!hy2_worker&&xray_binary.is_none();
+                let combined=origin.starts_with("https://")&&hy2_worker&&xray_published_ws&&xray_published_trojan
+                    &&xray_published_vmess&&xray_published_grpc&&subscription_urls&&xray_binary.is_some();
+                anyhow::ensure!(local||combined,"TUIC worker requires local-only panel or explicit trusted three-engine topology");
+            }
             let mut state = http::AppState::with_networks(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard, telemt_binary,tuic,awg,hy2,wg,forward).await?;
             if tuic_worker {
                 #[cfg(target_os="linux")]

@@ -476,17 +476,73 @@ mod tests {
         let (h,_)=worker_fixture();
         let owned=crate::data::create_connection(&db,h.config).await.unwrap();
         let kind=publication::Kind::Vless;
-        assert!(crate::data::seed_published_connection(&db,kind,false,None).await.is_err());
+        assert!(crate::data::seed_published_connection(&db,kind,false,None,None).await.is_err());
         let mut stale=owned.clone();stale.config.settings=json!({"sni":"wrong.test"});
-        assert!(crate::data::seed_published_connection(&db,kind,false,Some(&stale)).await.is_err());
-        assert!(crate::data::seed_published_connection(&db,kind,false,Some(&owned)).await.is_ok());
-        assert!(crate::data::seed_published_connection(&db,kind,false,Some(&owned)).await.is_err());
+        assert!(crate::data::seed_published_connection(&db,kind,false,Some(&stale),None).await.is_err());
+        assert!(crate::data::seed_published_connection(&db,kind,false,Some(&owned),None).await.is_ok());
+        assert!(crate::data::seed_published_connection(&db,kind,false,Some(&owned),None).await.is_err());
         db.close().await;
         let db=crate::data::open(&dir.path().join("collision.sqlite")).await.unwrap();
         let (mut h,_)=worker_fixture();
         h.config.port=publication::PUBLISHED_WS_PORT;
         let owned=crate::data::create_connection(&db,h.config).await.unwrap();
-        assert!(crate::data::seed_published_connection(&db,kind,false,Some(&owned)).await.is_err());
+        assert!(crate::data::seed_published_connection(&db,kind,false,Some(&owned),None).await.is_err());
+        db.close().await;
+    }
+    fn tuic_worker_fixture()->(Connection,Vec<Client>){
+        let (mut t,mut users)=record();
+        t.id="tuic".into();t.config.protocol=Protocol::Tuic;
+        t.config.listen="11.78.0.2".parse().unwrap();t.config.port=24444;
+        t.config.settings=json!({"sni":"tuic.test"});
+        users[0].connection_id=t.id.clone();users[0].id="tuic-user".into();
+        users[0].config.credentials=json!({"uuid":"93640058-3f65-43d9-820f-668c361d3056","password":"fixture-tuic-secret"});
+        (t,users)
+    }
+    #[test]
+    fn exact_three_engine_ownership_keeps_profiles_and_counters_partitioned(){
+        let (mut x,mut xs)=record();
+        x.config.protocol=Protocol::Vless;x.config.port=publication::PUBLISHED_WS_PORT;
+        x.config.settings=json!({"transport":{"network":"websocket","path":publication::PUBLISHED_WS_PATH}});
+        xs[0].config.credentials=json!({"id":"93640058-3f65-43d9-820f-668c361d3055"});
+        xs[0].config.expires_at=Some(40);
+        let (h,hs)=worker_fixture();let (t,mut ts)=tuic_worker_fixture();
+        ts[0].config.expires_at=Some(25);
+        let rows=vec![(x.clone(),xs.clone()),(h.clone(),hs.clone()),(t.clone(),ts.clone())];
+        let normal=publication::Publication::from_https_origin("https://panel.example:18443").unwrap();
+        let hy=normal.clone().with_hy2_worker(Some(crate::hy2::WorkerEndpoint{listen:"11.78.0.2:24443".parse().unwrap(),sni:"hy2.test".into()}));
+        assert!(hy.plan(&rows,20).is_err());
+        let tu=normal.with_tuic_worker(Some(crate::tuic::WorkerEndpoint{listen:"11.78.0.2:24444".parse().unwrap(),sni:"tuic.test".into()}));
+        assert!(tu.plan(&rows,20).is_err());
+        let edge=hy.with_tuic_worker(Some(crate::tuic::WorkerEndpoint{listen:"11.78.0.2:24444".parse().unwrap(),sni:"tuic.test".into()}));
+        let (rendered,cutoff)=edge.plan(&rows,20).unwrap();
+        assert_eq!(cutoff,Some(40));assert_eq!(rendered["inbounds"].as_array().unwrap().len(),1);
+        assert!(!rendered.to_string().contains("fixture-tuic-secret"));assert!(!rendered.to_string().contains("fixture-hy2-secret"));
+        assert_eq!(edge.xray_snapshot(&rows).unwrap().len(),1);
+        assert!(edge.profile(&rows,"c1","k1",20).is_ok());
+        assert_eq!(crate::subscription::published::choices(&edge,&rows,20).unwrap().len(),1);
+        assert!(crate::subscription::published::choices(&edge,&rows[1..],20).unwrap().is_empty());
+        let mut bad=t.clone();bad.config.settings=json!({"sni":"wrong.test"});
+        assert!(edge.plan(&[(x.clone(),xs.clone()),(h.clone(),hs.clone()),(bad,ts.clone())],20).is_err());
+        let mut bad=t.clone();bad.config.port=h.config.port;
+        assert!(edge.plan(&[(x.clone(),xs.clone()),(h.clone(),hs.clone()),(bad,ts.clone())],20).is_err());
+        let mut duplicate=t.clone();duplicate.id="second-tuic".into();
+        assert!(edge.plan(&[(x.clone(),xs.clone()),(h.clone(),hs.clone()),(t.clone(),ts.clone()),(duplicate,vec![])],20).is_err());
+        let mut bad=t;bad.config.protocol=Protocol::Socks;
+        assert!(edge.plan(&[(x,xs),(h,hs),(bad,ts)],20).is_err());
+    }
+    #[tokio::test]
+    async fn published_seed_transaction_requires_both_exact_owned_records(){
+        let dir=tempfile::tempdir().unwrap();
+        let db=crate::data::open(&dir.path().join("db.sqlite")).await.unwrap();
+        let (h,_)=worker_fixture();let (t,_)=tuic_worker_fixture();
+        let h=crate::data::create_connection(&db,h.config).await.unwrap();
+        let t=crate::data::create_connection(&db,t.config).await.unwrap();
+        let kind=publication::Kind::Vless;
+        assert!(crate::data::seed_published_connection(&db,kind,false,Some(&h),None).await.is_err());
+        assert!(crate::data::seed_published_connection(&db,kind,false,None,Some(&t)).await.is_err());
+        let mut stale=t.clone();stale.config.settings=json!({"sni":"wrong.test"});
+        assert!(crate::data::seed_published_connection(&db,kind,false,Some(&h),Some(&stale)).await.is_err());
+        assert!(crate::data::seed_published_connection(&db,kind,false,Some(&h),Some(&t)).await.is_ok());
         db.close().await;
     }
     #[test]

@@ -69,6 +69,7 @@ pub struct Publication {
     vmess: bool,
     grpc_vless: bool,
     worker_hy2: Option<crate::hy2::WorkerEndpoint>,
+    worker_tuic: Option<crate::tuic::WorkerEndpoint>,
 }
 
 impl Publication {
@@ -117,6 +118,7 @@ impl Publication {
             vmess,
             grpc_vless,
             worker_hy2:None,
+            worker_tuic:None,
         })
     }
 
@@ -125,28 +127,47 @@ impl Publication {
         self
     }
 
-    /// The one separately-owned enabled route, bound to the exact endpoint
-    /// announced by the authenticated worker. No other protocol is ignored.
-    pub(crate) fn worker_record<'a>(&self,records:&'a [(Connection,Vec<Client>)])->Result<Option<&'a Connection>,EngineError>{
-        let Some(endpoint)=&self.worker_hy2 else{return Ok(None);};
-        let mut found=None;
-        for (r,_) in records.iter().filter(|(r,_)|r.config.enabled&&r.config.protocol==Protocol::Hysteria2){
-            if found.is_some()||!endpoint.owns(r){
-                return Err(EngineError::UnsupportedSettings(r.id.clone()));
-            }
+    pub(crate) fn with_tuic_worker(mut self,endpoint:Option<crate::tuic::WorkerEndpoint>)->Self{
+        self.worker_tuic=endpoint;
+        self
+    }
+
+    /// The separately-owned enabled routes are bound to their exact
+    /// authenticated worker endpoints. No other protocol is ignored.
+    pub(crate) fn worker_records<'a>(&self,records:&'a [(Connection,Vec<Client>)])
+        ->Result<(Option<&'a Connection>,Option<&'a Connection>),EngineError>{
+        let mut h=None;
+        let mut t=None;
+        for (r,_) in records.iter().filter(|(r,_)|r.config.enabled){
+            let slot=match r.config.protocol{
+                Protocol::Hysteria2 if self.worker_hy2.is_some()=>{
+                    if !self.worker_hy2.as_ref().is_some_and(|e|e.owns(r)){return Err(EngineError::UnsupportedSettings(r.id.clone()));}
+                    &mut h
+                },
+                Protocol::Tuic if self.worker_tuic.is_some()=>{
+                    if !self.worker_tuic.as_ref().is_some_and(|e|e.owns(r)){return Err(EngineError::UnsupportedSettings(r.id.clone()));}
+                    &mut t
+                },
+                _=>continue,
+            };
+            if slot.is_some(){return Err(EngineError::UnsupportedSettings(r.id.clone()));}
             if records.iter().any(|(other,_)|other.id!=r.id&&other.config.enabled&&other.config.port==r.config.port){
                 return Err(EngineError::DuplicateBind(r.id.clone()));
             }
-            found=Some(r);
+            *slot=Some(r);
         }
-        Ok(found)
+        Ok((h,t))
     }
 
     pub(crate) fn xray_snapshot<'a>(&self,records:&'a [(Connection,Vec<Client>)])
         ->Result<std::borrow::Cow<'a,[(Connection,Vec<Client>)]>,EngineError>{
-        self.worker_record(records)?;
-        if self.worker_hy2.is_some()&&records.iter().any(|(r,_)|r.config.protocol==Protocol::Hysteria2){
-            Ok(std::borrow::Cow::Owned(records.iter().filter(|(r,_)|r.config.protocol!=Protocol::Hysteria2).cloned().collect()))
+        self.worker_records(records)?;
+        let owned=|r:&Connection| {
+            (self.worker_hy2.is_some()&&r.config.protocol==Protocol::Hysteria2)
+                ||(self.worker_tuic.is_some()&&r.config.protocol==Protocol::Tuic)
+        };
+        if records.iter().any(|(r,_)|owned(r)){
+            Ok(std::borrow::Cow::Owned(records.iter().filter(|(r,_)|!owned(r)).cloned().collect()))
         }else{Ok(std::borrow::Cow::Borrowed(records))}
     }
 

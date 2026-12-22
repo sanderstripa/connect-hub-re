@@ -81,8 +81,9 @@ def udp(port):
 def barrier(stage,other):
     root=Path("/barrier")
     (root/stage).touch(exist_ok=False)
-    deadline=time.monotonic()+15
-    while not (root/other).is_file():
+    deadline=time.monotonic()+(30 if os.getenv("CONNECT_HUB_RE_CI_TRIPLE")=="1" else 15)
+    required=[other]+(["tuic-"+stage.rsplit("-",1)[1]] if os.getenv("CONNECT_HUB_RE_CI_TRIPLE")=="1" else [])
+    while not all((root/item).is_file() for item in required):
         if time.monotonic()>deadline:raise RuntimeError("coexistence barrier timed out")
         time.sleep(.05)
 

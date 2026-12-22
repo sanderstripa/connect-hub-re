@@ -104,6 +104,7 @@ impl WorkerClient{
         s.status().await?;
         Ok(s)
     }
+    pub(super) fn endpoint(&self)->&WorkerEndpoint{&self.endpoint}
     async fn call(&self,request:Request)->Result<Reply>{
         Self::request(self.panel,self.worker,request).await
     }

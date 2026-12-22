@@ -56,7 +56,10 @@ impl AppState {
     #[cfg(target_os="linux")]
     pub async fn configure_tuic_worker(&self)->anyhow::Result<()>{
         let worker=tuic::TuicControl::remote().await.map_err(anyhow::Error::msg)?;
-        self.runtime.lock().await.tuic=worker;
+        let endpoint=worker.worker_endpoint().ok_or_else(||anyhow::anyhow!("worker endpoint unavailable"))?;
+        let mut runtime=self.runtime.lock().await;
+        runtime.xray.set_tuic_worker_endpoint(endpoint)?;
+        runtime.tuic=worker;
         Ok(())
     }
     #[cfg(target_os="linux")]
@@ -721,7 +724,7 @@ async fn seed_published(
     let now = engines.xray.publication_now();
     let publication = engines.xray.publication()
         .ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
-    let worker_record=publication.worker_record(&records)
+    let (worker_hy2,worker_tuic)=publication.worker_records(&records)
         .map_err(|err|ApiError(StatusCode::CONFLICT,err.to_string()))?;
     let xray_records=publication.xray_snapshot(&records)
         .map_err(|err|ApiError(StatusCode::CONFLICT,err.to_string()))?;
@@ -729,7 +732,7 @@ async fn seed_published(
         publication.plan(&xray_records, now)
             .map_err(|err| ApiError(StatusCode::CONFLICT, err.to_string()))?;
     }
-    let entry = data::seed_published_connection(&s.db, kind, grpc, worker_record).await?;
+    let entry = data::seed_published_connection(&s.db, kind, grpc, worker_hy2,worker_tuic).await?;
     Ok((StatusCode::CREATED, Json(entry)))
 }
 

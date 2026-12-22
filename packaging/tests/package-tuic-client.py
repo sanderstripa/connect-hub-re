@@ -10,7 +10,10 @@ import tempfile
 import threading
 import time
 import urllib.parse
-fixture_ip="11.78.2.3"
+triple=os.getenv("CONNECT_HUB_RE_CI_TRIPLE")=="1"
+fixture_ip="11.78.0.5" if triple else "11.78.2.3"
+blocked_ip="11.78.0.6" if triple else "11.78.2.4"
+server_port=24444 if triple else 24443
 proof=b"managed-tuic-independent-traffic"
 class TCPEcho(socketserver.BaseRequestHandler):
     def handle(self):
@@ -87,11 +90,11 @@ def terminate(child):
 def profile(mode,port):
     data=json.loads(Path(f"/fixture/{mode}.json").read_text())
     uri=urllib.parse.urlsplit(data["link"])
-    assert uri.scheme=="tuic" and uri.hostname=="tuic.fixture.invalid" and uri.port==24443
+    assert uri.scheme=="tuic" and uri.hostname=="tuic.fixture.invalid" and uri.port==server_port
     q=urllib.parse.parse_qs(uri.query)
     assert q["allow_insecure"]==["0"] and q["disable_sni"]==["0"] and q["udp_relay_mode"]==[mode]
     config=data["config"]
-    assert config["server"]=="tuic.fixture.invalid:24443" and config["tls"]["skip_cert_verify"] is False
+    assert config["server"]==f"tuic.fixture.invalid:{server_port}" and config["tls"]["skip_cert_verify"] is False
     assert config["uuid"]==uri.username and config["password"]==urllib.parse.unquote(uri.password)
     assert config["udp_relay_mode"]==mode and config["zero_rtt_handshake"] is False
     config["tls"]["certificates"]=["/fixture/ca.crt"]
@@ -104,20 +107,48 @@ with socketserver.ThreadingTCPServer((fixture_ip,19443),TCPEcho) as echo, \
     # Disallowed third host is independently reachable directly to this client.
     for _ in range(30):
         try:
-            with socket.create_connection(("11.78.2.4",19443),timeout=1) as direct:
+            with socket.create_connection((blocked_ip,19443),timeout=1) as direct:
                 direct.sendall(proof);assert recv(direct,len(proof))==proof
             break
         except OSError:time.sleep(.2)
     else:raise RuntimeError("unlisted-host fixture was not directly reachable")
-    for mode,port in (("native",19801),("quic",19802)):
-        config=profile(mode,port)
-        child=launch(config,mode,port,work)
+    if triple:
+        # Keep both native clients alive through a three-way barrier.
+        active=[]
+        def barrier(stage):
+            root=Path("/barrier")
+            (root/("tuic-"+stage)).touch(exist_ok=False)
+            deadline=time.monotonic()+30
+            while not all((root/(peer+"-"+stage)).is_file() for peer in ("xray","hy2")):
+                if time.monotonic()>deadline:raise RuntimeError("three-engine fixture barrier timed out")
+                time.sleep(.05)
         try:
-            assert tcp(port,fixture_ip,19443),f"TUIC TCP failed: {mode}"
-            udp(port)
-            assert not tcp(port,"11.78.2.4",19443),"unlisted destination host accepted"
-            assert not tcp(port,"127.0.0.1",19445),"loopback destination accepted"
-        finally:terminate(child)
+            for mode,port in (("native",19801),("quic",19802)):
+                child=launch(profile(mode,port),mode,port,work)
+                active.append((child,port))
+                assert tcp(port,fixture_ip,19443)
+                udp(port)
+            barrier("ready")
+            for child,port in active:
+                assert child.poll() is None and tcp(port,fixture_ip,19443)
+                udp(port)
+            barrier("done")
+            for _,port in active:
+                assert not tcp(port,blocked_ip,19443)
+                assert not tcp(port,"127.0.0.1",19445)
+            print("Coexistence TUIC: repeated TCP and both UDP modes while all three engines relay")
+        finally:
+            for child,_ in active:terminate(child)
+    else:
+        for mode,port in (("native",19801),("quic",19802)):
+            config=profile(mode,port)
+            child=launch(config,mode,port,work)
+            try:
+                assert tcp(port,fixture_ip,19443),f"TUIC TCP failed: {mode}"
+                udp(port)
+                assert not tcp(port,blocked_ip,19443),"unlisted destination host accepted"
+                assert not tcp(port,"127.0.0.1",19445),"loopback destination accepted"
+            finally:terminate(child)
     for port,name in enumerate(("bad-password","wrong-name","untrusted-ca"),19803):
         config=profile("native",port)
         if name=="bad-password":config["password"]="wrong-fixture-password"
