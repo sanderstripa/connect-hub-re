@@ -224,14 +224,21 @@ if upgrade_drill:
     assert frontend.read_bytes() == original_frontend
     assert json.load(opener.open(origin + network_path, timeout=5))["available"] == publication
     print("Guided Debian HTTPS upgrade and rollback: exact TLS identity and frontend unchanged; configuration and fresh login retained")
-    if schema_upgrade:
-        # This disposable self-signed fixture has no running engines.
+    if upgrade_drill:
+        # The disposable upgrade fixtures have no running engines yet.
         # The packaged HTTPS unit Requires= the panel; stopping the panel
         # also stops that unit. Use the exact same Caddy executable, config
         # and service identity in a transient independent unit to exercise
         # an upstream error without weakening the packaged dependencies.
-        marker_secret = os.urandom(32).hex()
-        marker_path = "/api/v1/subscriptions/fetch?fixture=authorization-journal-" + os.urandom(8).hex()
+        hardened = b"request delete" in original_frontend
+        assert hardened != schema_upgrade, "unexpected managed renderer generation"
+        marker_secret, query_secret, referer_secret = (os.urandom(32).hex() for _ in range(3))
+        marker_path = "/api/v1/health?fixture=" + query_secret
+        headers = {"Authorization": "Bearer " + marker_secret,
+                   "Referer": origin + "/fixture?marker=" + referer_secret}
+        normal = urllib.request.Request(origin + marker_path, headers=headers)
+        with opener.open(normal, timeout=5) as response:
+            assert response.status == 200 and json.load(response)["storage"] == "ready"
         proxy_probe = "chre-ci-proxy-failure.service"
         proxy_opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
@@ -253,8 +260,7 @@ if upgrade_drill:
                     raise AssertionError("independent frontend unexpectedly reached a healthy upstream")
             else:
                 raise AssertionError("independent frontend did not report upstream failure")
-            request = urllib.request.Request(origin + marker_path,
-                headers={"Authorization": "Bearer " + marker_secret})
+            request = urllib.request.Request(origin + marker_path, headers=headers)
             try:
                 proxy_opener.open(request,timeout=5).close()
             except urllib.error.HTTPError as error:
@@ -266,8 +272,15 @@ if upgrade_drill:
             subprocess.run(["systemctl", "start", "connect-hub-re.service", "connect-hub-re-https.service"], check=True)
         subprocess.run(["journalctl", "--sync"], check=True)
         log = subprocess.check_output(["journalctl", "-u", proxy_probe, "--no-pager"])
-        assert marker_path.encode() in log and b"connection refused" in log, "upstream-error request was not observed in the journal"
+        assert b"connection refused" in log and b'"status":502' in log, "upstream error was not observed in the journal"
         assert marker_secret.encode() not in log, "synthetic Authorization marker appeared in frontend journal"
+        if hardened:
+            managed_log = subprocess.check_output(["journalctl", "-u", "connect-hub-re-https.service",
+                "-u", "connect-hub-re.service", "--no-pager"])
+            for secret in (marker_secret, query_secret, referer_secret):
+                assert secret.encode() not in log + managed_log, "synthetic request secret appeared in managed journals"
+        else:
+            assert marker_path.encode() in log, "legacy error request was not observed"
         # Probe both restored managed units using unchanged certificate trust.
         for _ in range(20):
             try:
@@ -281,7 +294,10 @@ if upgrade_drill:
         assert marker in json.load(opener.open(origin + "/api/v1/network/nodes", timeout=5))
         assert hashlib.sha256(cert.read_bytes()).digest() == original_tls
         assert frontend.read_bytes() == original_frontend
-        print("Guided Debian HTTPS upstream failure: synthetic Authorization marker absent from frontend journal")
+        if hardened:
+            print("Guided Debian hardened HTTPS: synthetic query, Authorization and Referer absent from normal and upstream-error journals")
+        else:
+            print("Guided Debian HTTPS upstream failure: synthetic Authorization marker absent from frontend journal")
 
 if publication:
     entries = {}

@@ -12,6 +12,17 @@ host=$1 external_port=$2 local_port=$3 tls=$4 acme=$5 trusted=$6
 {
     admin off
     auto_https disable_redirects
+    log default {
+        format filter {
+            wrap json
+            fields {
+                request delete
+                uri delete
+                headers delete
+                resp_headers delete
+            }
+        }
+    }
 }
 https://$host:$external_port {
 CADDY

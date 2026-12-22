@@ -127,14 +127,32 @@ elif [[ $origin =~ ^https://([a-z0-9.-]+):([1-9][0-9]{3,4})$ ]]; then
         [[ $engine$vless$trojan$vmess == 0000 && -z $panel_dropins && $acme == 0 ]] ||
             die "нестандартная конфигурация сетевых компонентов"
     fi
+    # Upgrades preserve the exact installed frontend. Recognize only the
+    # historical and privacy-filtered managed templates, never a custom one.
+    known_renderer() {
+        owned_file "$1" 0:755 &&
+            printf '%s  %s\n' "$2" "$1" | sha256sum -c --status
+    }
     renderer=/usr/lib/connect-hub-re/render-https.sh
-    owned_file "$renderer" 0:755 &&
-        printf '%s  %s\n' a03abaa8c7071d1c2340f87e8ce3a0c964e2d3ec0f39a7e6800d4d795e29015e "$renderer" | sha256sum -c --status ||
+    legacy=/usr/lib/connect-hub-re/render-https-v1.sh
+    if ! known_renderer "$renderer" a03abaa8c7071d1c2340f87e8ce3a0c964e2d3ec0f39a7e6800d4d795e29015e &&
+        ! known_renderer "$renderer" 58f060efa0f3f31094f863f9e0f188586a0bdb21b5e473b5f9c26f628a5d6637; then
         die "неизвестный шаблон HTTPS; не меняю его"
-    owned_file "$config_dir/https.caddy" 0:644 &&
-        cmp -s "$config_dir/https.caddy" <(bash "$renderer" \
-            "$host" "$public_port" "$port" "$state/tls" "$acme" "$trusted") ||
-        die "HTTPS не совпадает с конфигурацией мастера; не меняю её"
+    fi
+    owned_file "$config_dir/https.caddy" 0:644 ||
+        die "неизвестный файл HTTPS; не меняю его"
+    matched=0
+    for template in "$renderer" "$legacy"; do
+        if known_renderer "$template" a03abaa8c7071d1c2340f87e8ce3a0c964e2d3ec0f39a7e6800d4d795e29015e ||
+            known_renderer "$template" 58f060efa0f3f31094f863f9e0f188586a0bdb21b5e473b5f9c26f628a5d6637; then
+            if cmp -s "$config_dir/https.caddy" <(bash "$template" \
+                "$host" "$public_port" "$port" "$state/tls" "$acme" "$trusted"); then
+                matched=1
+                break
+            fi
+        fi
+    done
+    ((matched)) || die "HTTPS не совпадает с конфигурацией мастера; не меняю её"
     if ((acme == 0 && trusted == 0)); then
         [[ $host =~ ^[0-9]+(\.[0-9]+){3}$ && -f $state/tls/cert.pem && ! -L $state/tls/cert.pem ]] ||
             die "демонстрационный сертификат не найден"
