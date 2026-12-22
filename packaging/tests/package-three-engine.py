@@ -3,6 +3,8 @@ import base64
 import hashlib
 import json
 import os
+import pty
+import select
 from pathlib import Path
 import ssl
 import subprocess
@@ -78,30 +80,78 @@ if phase=="prepare":
     old_hy_pid=prop(hy2,"MainPID")
     https_files=[Path("/etc/connect-hub-re/https.caddy"),Path("/var/lib/connect-hub-re/tls/cert.pem"),Path("/var/lib/connect-hub-re/tls/key.pem")]
     old_https_hashes=[hashlib.sha256(p.read_bytes()).digest() for p in https_files]
-    command("useradd","--system","--user-group","--no-create-home","--shell","/usr/sbin/nologin",worker_name)
-    command("install","-d","-m","0750","-g",worker_name,str(private))
-    command("install","-m","0755","/fixture/triple-tuic-server",str(app/"tuic-server"))
-    command("install","-m","0640","-g",worker_name,"/fixture/triple-server.key",str(private/"server.key"))
-    command("install","-m","0644","/fixture/triple-fullchain.pem",str(private/"server.pem"))
-    policy=private/"publication.json"
-    policy.write_text(json.dumps({"listen":"11.78.0.2:24444","sni":"tuic.fixture.invalid","allowed_hosts":["11.78.0.5"]}))
-    policy.chmod(0o644)
+    policy_input=Path("/var/tmp/re-triple-tuic-policy.json")
+    good={"listen":"11.78.0.2:24444","sni":"tuic.fixture.invalid","allowed_hosts":["11.78.0.5"]}
+    policy_input.write_text(json.dumps(good));policy_input.chmod(0o600)
+    env_before=env.read_bytes()
+    old_pids=[prop(service,"MainPID") for service in (panel,hy2,https)]
+    dep=Path("/etc/systemd/system/connect-hub-re.service.d/50-tuic-worker.conf")
+    existing_hy_drop=Path("/etc/systemd/system/connect-hub-re-hy2.service.d/30-policy.conf")
+    setup=str(app/"setup-tuic-worker.sh")
+    def configure(answer,key="/fixture/triple-server.key",success=False,prompt=True):
+        pid,fd=pty.fork()
+        if pid==0:
+            os.execv(setup,[setup,"--policy",str(policy_input),"--certificate","/fixture/triple-fullchain.pem",
+                "--key",key,"--engine-binary","/fixture/triple-tuic-server"])
+        try:
+            log=b""
+            deadline=time.monotonic()+35
+            while prompt and b"ENABLE:" not in log:
+                if time.monotonic()>deadline:raise RuntimeError("TUIC worker setup confirmation not seen")
+                if select.select([fd],[],[],.2)[0]:
+                    try:log+=os.read(fd,4096)
+                    except OSError:raise RuntimeError("TUIC worker setup failed before prompt: "+log[-1600:].decode(errors="replace")) from None
+            if prompt:os.write(fd,answer+b"\n")
+            deadline=time.monotonic()+70
+            while time.monotonic()<deadline:
+                result=os.waitpid(pid,os.WNOHANG)
+                if result[0]:
+                    code=os.waitstatus_to_exitcode(result[1])
+                    if (code==0)!=success:raise RuntimeError(f"TUIC worker setup {code}: {log[-1600:].decode(errors='replace')}")
+                    assert prompt or b"ENABLE:" not in log
+                    return
+                if select.select([fd],[],[],.2)[0]:
+                    try:log+=os.read(fd,4096)
+                    except OSError:time.sleep(.1)
+            raise RuntimeError("TUIC worker setup did not exit")
+        finally:os.close(fd)
+    def unchanged():
+        assert [prop(service,"MainPID") for service in (panel,hy2,https)]==old_pids
+        assert env.read_bytes()==env_before and prop(panel,"DropInPaths")==old_panel_drop
+        assert not any(path.exists() for path in (private,unit,dropin.parent,dep,app/"tuic-server"))
+        for entry in ("passwd","group"):
+            assert subprocess.run(["getent",entry,worker_name],stdout=subprocess.DEVNULL).returncode!=0
+    # Active data engine and changed existing worker policy must refuse before prompt.
+    assert api("/runtime/xray","start")["phase"]=="running"
+    configure(b"",prompt=False);unchanged()
+    assert api("/runtime/xray")["phase"]=="running"
+    assert api("/runtime/xray","stop")["phase"]=="stopped"
+    try:
+        existing_hy_drop.write_bytes(old_hy_policy+b"# fixture changed policy\n")
+        configure(b"",prompt=False);unchanged()
+    finally:existing_hy_drop.write_bytes(old_hy_policy)
+    configure(b"CANCEL");unchanged()
+    configure(b"ENABLE");unchanged() # not yet system-trusted
     command("install","-m","0644","/fixture/triple-ca.crt","/usr/local/share/ca-certificates/re-triple-tuic.crt")
     command("update-ca-certificates")
-    command("install","-m","0644",str(app/tuic),str(unit))
-    command("install","-d","-m","0755",str(dropin.parent))
-    generated=subprocess.check_output(["runuser","-u",worker_name,"--",str(app/"connect-hub"),"check-tuic-deployment"])
-    assert generated.endswith(b"IPAddressAllow=11.78.0.5/32\n")
-    dropin.write_bytes(generated);dropin.chmod(0o644)
-    command("systemctl","daemon-reload")
-    command("systemctl","start",tuic)
+    configure(b"ENABLE",key="/fixture/key.pem");unchanged()
+    policy_input.write_text(json.dumps({**good,"listen":"0.0.0.0:24444"}))
+    configure(b"ENABLE");unchanged()
+    policy_input.write_text(json.dumps(good))
+    configure(b"ENABLE",success=True)
+    assert env.read_bytes()==env_before+b"CONNECT_HUB_TUIC_WORKER=true\n"
+    assert dep.read_text()=="[Unit]\nWants=connect-hub-re-tuic.service\nAfter=connect-hub-re-tuic.service\n"
+    assert dropin.read_bytes().endswith(b"IPAddressAllow=11.78.0.5/32\n")
     assert len({prop(panel,"ControlGroup"),prop(hy2,"ControlGroup"),prop(tuic,"ControlGroup")})==3
     assert subprocess.run(["runuser","-u","connect-hub-re","--","test","-r",str(private/"server.key")]).returncode!=0
     assert subprocess.run(["runuser","-u","connect-hub-re-hy2","--","test","-r",str(private/"server.key")]).returncode!=0
     assert subprocess.run(["runuser","-u",worker_name,"--","test","-r","/etc/connect-hub-re/hy2/server.key"]).returncode!=0
-    with env.open("a") as f:f.write("CONNECT_HUB_TUIC_WORKER=true\n")
-    command("systemctl","stop",https,panel)
+    # Confirm the installed dependency starts the stopped third service on panel start.
+    command("systemctl","stop",https,panel,tuic)
     command("systemctl","start",panel,https)
+    command("systemctl","is-active","--quiet",tuic)
+    assert Path("/run/connect-hub-re-tuic/control.sock").is_socket()
+    print("Trusted Debian triple worker setup: active engine, policy change, cancellation, trust failure, mismatched key and wildcard preserved the prior service; dependency start verified")
     for _ in range(60):
         try:
             if api("/health")["storage"]=="ready":break
@@ -109,7 +159,7 @@ if phase=="prepare":
     else:raise RuntimeError("three-engine panel failed to restart")
     assert prop(https,"MainPID")!="0" and prop(hy2,"MainPID")==old_hy_pid
     assert [hashlib.sha256(p.read_bytes()).digest() for p in https_files]==old_https_hashes
-    assert prop(panel,"DropInPaths")==old_panel_drop
+    assert prop(panel,"DropInPaths")==old_panel_drop+" "+str(dep)
     assert Path("/etc/systemd/system/connect-hub-re.service.d/30-published-vless.conf").read_bytes()==old_panel_policy
     assert Path("/etc/systemd/system/connect-hub-re-hy2.service.d/30-policy.conf").read_bytes()==old_hy_policy
     assert api("/runtime/tuic")["phase"]=="stopped"

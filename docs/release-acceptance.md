@@ -159,5 +159,10 @@ state refusing edits. The three-engine candidate must additionally
 prove exact worker record ownership and seed transaction, independent
 profile/export boundaries, real simultaneous native traffic in separate
 client containers, distinct counters and continued traffic through the
-remaining engines after stopping TUIC. Packaged worker setup/update
-and public-host acceptance remain required.
+remaining engines after stopping TUIC. The combined root-terminal
+worker setup must verify existing service and policy fingerprints,
+refuse active engines and altered policy before confirmation, preserve
+the old service on cancellation, trust/key or wildcard failure, and
+start the worker through its packaged dependency while keeping both
+other engine policies unchanged. Combined update/rollback and
+public-host acceptance remain required.

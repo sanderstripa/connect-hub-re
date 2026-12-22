@@ -22,6 +22,7 @@ install -m 0755 "$script_dir/setup-vless-engine.sh" "$root/usr/lib/connect-hub-r
 install -m 0755 "$script_dir/setup-hy2-engine.sh" "$root/usr/lib/connect-hub-re/setup-hy2-engine.sh"
 install -m 0755 "$script_dir/setup-hy2-worker.sh" "$root/usr/lib/connect-hub-re/setup-hy2-worker.sh"
 install -m 0755 "$script_dir/setup-tuic-engine.sh" "$root/usr/lib/connect-hub-re/setup-tuic-engine.sh"
+install -m 0755 "$script_dir/setup-tuic-worker.sh" "$root/usr/lib/connect-hub-re/setup-tuic-worker.sh"
 install -m 0644 "$script_dir/connect-hub-re-hy2.service" "$root/usr/lib/connect-hub-re/connect-hub-re-hy2.service"
 install -m 0644 "$script_dir/connect-hub-re-tuic.service" "$root/usr/lib/connect-hub-re/connect-hub-re-tuic.service"
 install -m 0755 "$script_dir/update.sh" "$root/usr/lib/connect-hub-re/update.sh"

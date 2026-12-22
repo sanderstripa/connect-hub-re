@@ -122,9 +122,10 @@ the shipped template, proves independent native traffic with both UDP
 modes, verifies that a panel-only restart retains the exact worker and
 engine processes, and checks that unavailable worker state blocks
 configuration edits. Worker restart never automatically starts the
-engine. This candidate is not yet a supported operator setup/upgrade
-path; the existing updater deliberately refuses the unknown worker
-environment.
+engine. The local-only worker fixture is manually provisioned; the
+packaged local-only engine remains supported separately. The existing
+updater deliberately refuses the worker environment until combined
+package maintenance is verified.
 
 ## Explicit three-engine coexistence candidate
 
@@ -139,11 +140,27 @@ and subscription view. Mismatched, duplicate, conflicting and other
 unsupported active records fail closed. The seed transaction compares
 the exact stored fields of both separately owned records.
 
-The installed fixture manually provisions a third dedicated worker in
-an isolated trusted-HTTPS guest after the paired update/rollback
-tests. TLS keys, policies and service cgroups remain separate. It
-requires actual simultaneous native TCP and UDP traffic across the
-three engines, independent usage counters and further verified Xray
-and Hysteria2 traffic after stopping TUIC. This is not yet a supported
-operator setup or combined package upgrade path, and public-host
-acceptance remains open.
+The packaged root-terminal `setup-tuic-worker.sh` accepts the explicit
+policy, dedicated full chain/private key and exact pinned standalone
+TUIC server. It requires the already configured, standard trusted
+fixed-certificate HTTPS Xray and separate Hysteria2 deployment. The
+existing service templates, generated policy, TLS identity and key
+separation are verified before any service is stopped. Both existing
+engines must be stopped manually; service cgroups are checked before
+confirmation and immediately before maintenance. It adds a separate
+worker account, policy, unit and dependency, never rewrites the Xray
+or Hysteria2 drop-ins or keys, and starts only the control service.
+Explicit ENABLE is required. Failure before commit restores the
+original environment and removes only newly created files/accounts;
+if restoration cannot be verified it preserves recovery material.
+
+The installed fixture calls the actual package setup in an isolated
+trusted-HTTPS guest after paired upgrade/rollback. Active engine,
+changed existing policy, cancellation, untrusted certificate,
+mismatched key and wildcard must refuse without changing existing
+service PIDs or environment. After setup the panel dependency must
+start the new worker; TLS keys, policies and service cgroups remain
+separate. It requires simultaneous native TCP and UDP traffic across
+all three engines, independent usage counters and further verified
+Xray and Hysteria2 traffic after stopping TUIC. Combined package
+upgrade/rollback and public-host acceptance remain open.
