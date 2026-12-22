@@ -164,5 +164,11 @@ worker setup must verify existing service and policy fingerprints,
 refuse active engines and altered policy before confirmation, preserve
 the old service on cancellation, trust/key or wildcard failure, and
 start the worker through its packaged dependency while keeping both
-other engine policies unchanged. Combined update/rollback and
-public-host acceptance remain required.
+other engine policies unchanged. Four-service package maintenance must
+refuse active engines and altered policies before service interruption,
+preserve exact package/archive and TLS/policy fingerprints, and prove
+a failed startup restores the prior package and database pointer.
+Both successful upgrade and rollback must retain all four native
+profiles, fresh trusted login and simultaneous real traffic with
+independent counters and shutdown. Public-host acceptance remains
+required.

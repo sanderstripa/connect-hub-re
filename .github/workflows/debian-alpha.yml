@@ -232,6 +232,10 @@ jobs:
           sed -i "s/^Version:.*/Version: $version+coexistok+broken/" "$stage/broken/DEBIAN/control"
           rm -- "$stage/broken/usr/share/connect-hub-re/web/index.html"
           dpkg-deb --root-owner-group --build "$stage/broken" out/fixture-coexist-broken.deb
+          sed -i "s/^Version:.*/Version: $version+coexistok+tripleok/" "$stage/next/DEBIAN/control"
+          dpkg-deb --root-owner-group --build "$stage/next" out/fixture-triple-next.deb
+          sed -i "s/^Version:.*/Version: $version+coexistok+tripleok+broken/" "$stage/broken/DEBIAN/control"
+          dpkg-deb --root-owner-group --build "$stage/broken" out/fixture-triple-broken.deb
           rm -rf -- "$stage"
           # Fresh separate guest: standard VLESS gRPC alternative, no change to
           # the WebSocket acceptance or any real host configuration.
@@ -363,35 +367,43 @@ jobs:
                   break
               except OSError: time.sleep(.2)
           else: raise RuntimeError("local denied-target fixture missing")'
-          mkdir "$fixture/triple-client" "$fixture/triple-barrier"
+          mkdir "$fixture/triple-client"
           cp "$fixture/triple-tuic-client" "$fixture/triple-client/client"
           cp "$fixture/triple-ca.crt" "$fixture/triple-client/ca.crt"
           for m in native quic; do
             (umask 077; docker exec "$box" cat "/var/tmp/re-ci-triple-tuic-$m" > "$fixture/triple-client/$m.json")
           done
-          docker run --rm --network "$net" --ip 11.78.0.3 -e CONNECT_HUB_RE_CI_PROTOCOL=vless \
-            -e CONNECT_HUB_RE_CI_GRPC=1 -e CONNECT_HUB_RE_CI_COEXIST=1 -e CONNECT_HUB_RE_CI_TRIPLE=1 \
-            -v "$fixture/xray-client:/fixture:ro" -v "$fixture/triple-barrier:/barrier" -v "$fixture/xray:/usr/local/bin/xray:ro" \
-            -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" connect-hub-re-test python3 /client.py &
-          xpid=$!
-          docker run --rm --network "$net" --ip 11.78.0.4 --add-host hy2.fixture.invalid:11.78.0.2 \
-            -e CONNECT_HUB_RE_CI_HY2_IP=11.78.0.4 -e CONNECT_HUB_RE_CI_COEXIST=1 -e CONNECT_HUB_RE_CI_TRIPLE=1 \
-            -v "$fixture/coexist-client:/fixture:ro" -v "$fixture/triple-barrier:/barrier" \
-            -v "$PWD/packaging/tests/package-hy2-client.py:/client.py:ro" connect-hub-re-test python3 /client.py &
-          hpid=$!
-          docker run --rm --network "$net" --ip 11.78.0.5 --add-host tuic.fixture.invalid:11.78.0.2 \
-            -e CONNECT_HUB_RE_CI_TRIPLE=1 -v "$fixture/triple-client:/fixture:ro" -v "$fixture/triple-barrier:/barrier" \
-            -v "$PWD/packaging/tests/package-tuic-client.py:/client.py:ro" connect-hub-re-test python3 /client.py &
-          tpid=$!
-          rc=0; wait "$xpid" || rc=1; wait "$hpid" || rc=1; wait "$tpid" || rc=1; test "$rc" = 0
-          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-three-engine.py stop-tuic
-          docker run --rm --network "$net" --ip 11.78.0.3 -e CONNECT_HUB_RE_CI_PROTOCOL=vless \
-            -e CONNECT_HUB_RE_CI_GRPC=1 -v "$fixture/xray-client:/fixture:ro" -v "$fixture/xray:/usr/local/bin/xray:ro" \
-            -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" connect-hub-re-test python3 /client.py
-          docker run --rm --network "$net" --ip 11.78.0.4 --add-host hy2.fixture.invalid:11.78.0.2 \
-            -e CONNECT_HUB_RE_CI_HY2_IP=11.78.0.4 -v "$fixture/coexist-client:/fixture:ro" \
-            -v "$PWD/packaging/tests/package-hy2-client.py:/client.py:ro" connect-hub-re-test python3 /client.py
-          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-three-engine.py finish
+          for iteration in initial upgrade rollback; do
+            finish_phase=finish
+            if [ "$iteration" != initial ]; then
+              docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-three-engine.py "$iteration"
+            fi
+            if [ "$iteration" = rollback ]; then finish_phase=finish-final; fi
+            mkdir "$fixture/triple-barrier-$iteration"
+            docker run --rm --network "$net" --ip 11.78.0.3 -e CONNECT_HUB_RE_CI_PROTOCOL=vless \
+              -e CONNECT_HUB_RE_CI_GRPC=1 -e CONNECT_HUB_RE_CI_COEXIST=1 -e CONNECT_HUB_RE_CI_TRIPLE=1 \
+              -v "$fixture/xray-client:/fixture:ro" -v "$fixture/triple-barrier-$iteration:/barrier" -v "$fixture/xray:/usr/local/bin/xray:ro" \
+              -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" connect-hub-re-test python3 /client.py &
+            xpid=$!
+            docker run --rm --network "$net" --ip 11.78.0.4 --add-host hy2.fixture.invalid:11.78.0.2 \
+              -e CONNECT_HUB_RE_CI_HY2_IP=11.78.0.4 -e CONNECT_HUB_RE_CI_COEXIST=1 -e CONNECT_HUB_RE_CI_TRIPLE=1 \
+              -v "$fixture/coexist-client:/fixture:ro" -v "$fixture/triple-barrier-$iteration:/barrier" \
+              -v "$PWD/packaging/tests/package-hy2-client.py:/client.py:ro" connect-hub-re-test python3 /client.py &
+            hpid=$!
+            docker run --rm --network "$net" --ip 11.78.0.5 --add-host tuic.fixture.invalid:11.78.0.2 \
+              -e CONNECT_HUB_RE_CI_TRIPLE=1 -v "$fixture/triple-client:/fixture:ro" -v "$fixture/triple-barrier-$iteration:/barrier" \
+              -v "$PWD/packaging/tests/package-tuic-client.py:/client.py:ro" connect-hub-re-test python3 /client.py &
+            tpid=$!
+            rc=0; wait "$xpid" || rc=1; wait "$hpid" || rc=1; wait "$tpid" || rc=1; test "$rc" = 0
+            docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-three-engine.py stop-tuic
+            docker run --rm --network "$net" --ip 11.78.0.3 -e CONNECT_HUB_RE_CI_PROTOCOL=vless \
+              -e CONNECT_HUB_RE_CI_GRPC=1 -v "$fixture/xray-client:/fixture:ro" -v "$fixture/xray:/usr/local/bin/xray:ro" \
+              -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" connect-hub-re-test python3 /client.py
+            docker run --rm --network "$net" --ip 11.78.0.4 --add-host hy2.fixture.invalid:11.78.0.2 \
+              -e CONNECT_HUB_RE_CI_HY2_IP=11.78.0.4 -v "$fixture/coexist-client:/fixture:ro" \
+              -v "$PWD/packaging/tests/package-hy2-client.py:/client.py:ro" connect-hub-re-test python3 /client.py
+            docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-three-engine.py "$finish_phase"
+          done
           docker rm -f "$box" "$triple_block"
       - name: Verify root-configured Hysteria2 with a separate native client on an isolated network
         run: |

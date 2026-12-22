@@ -90,7 +90,7 @@ done
 
 # Only the installer-managed environment declaration, not arbitrary shell code.
 port= origin= active=$state/connect-hub.sqlite seen_db=0
-engine=0 vless=0 trojan=0 vmess=0 urls=0 grpc=0 hy2=0 worker_mode=0 tuic=0
+engine=0 vless=0 trojan=0 vmess=0 urls=0 grpc=0 hy2=0 worker_mode=0 tuic=0 tuic_worker=0
 while IFS= read -r line || [[ -n $line ]]; do
     case $line in
         CONNECT_HUB_BIND=127.0.0.1:*)
@@ -124,6 +124,9 @@ while IFS= read -r line || [[ -n $line ]]; do
         CONNECT_HUB_HY2_WORKER=true)
             ((worker_mode == 0)) || die "повторяющийся параметр отдельной службы Hysteria2"
             worker_mode=1 ;;
+        CONNECT_HUB_TUIC_WORKER=true)
+            ((tuic_worker == 0)) || die "повторяющийся параметр отдельной службы TUIC"
+            tuic_worker=1 ;;
         CONNECT_HUB_TUIC_MANAGED=true)
             ((tuic == 0)) || die "повторяющийся параметр TUIC"
             tuic=1 ;;
@@ -138,6 +141,7 @@ done <"$config"
     die "некорректный локальный порт панели"
 file=${active#"$state/"}
 [[ $active == "$state/$file" && $file =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*\.sqlite$ && -f $active && ! -L $active ]] || die "не найден отдельный SQLite RE"
+((!tuic_worker || (worker_mode && !hy2 && !tuic))) || die "отдельная служба TUIC требует проверенной совместной конфигурации"
 ca=()
 owned_file() {
     [[ -f $1 && ! -L $1 && $(stat -c '%u:%a' "$1") == "$2" ]]
@@ -222,7 +226,19 @@ xray_dropin=/etc/systemd/system/$service.d/30-published-vless.conf
 worker_socket=/run/$worker_name/control.sock
 worker_fingerprint=
 worker_id=
+tw_name=$name-tuic
+tw=$tw_name.service
+tw_unit=/etc/systemd/system/$tw
+tw_policy=$tw_unit.d/30-policy.conf
+tw_dependency=/etc/systemd/system/$service.d/50-tuic-worker.conf
+tw_socket=/run/$tw_name/control.sock
+expected_worker_dropins="$xray_dropin $worker_dependency"
+if ((tuic_worker)); then expected_worker_dropins+=" $tw_dependency"; fi
 worker_files() {
+    if ((tuic_worker)); then
+        sha256sum "$config_dir/tuic/publication.json" "$config_dir/tuic/server.pem" \
+            "$config_dir/tuic/server.key" /usr/lib/connect-hub-re/tuic-server "$tw_unit" "$tw_policy" "$tw_dependency" || return 1
+    fi
     sha256sum "$config_dir/hy2/publication.json" "$config_dir/hy2/server.pem" \
         "$config_dir/hy2/server.key" /usr/lib/connect-hub-re/shoes "$worker_unit" \
         "$worker_policy" "$worker_dependency" "$xray_dropin" "$config_dir/https.caddy" \
@@ -234,6 +250,13 @@ worker_accounts() {
         wu=$(id -u "$worker_name") && wg=$(id -g "$worker_name") || return 1
     [[ $pu != 0 && $pg != 0 && $wu != 0 && $wg != 0 && $pu != "$wu" && $pg != "$wg" ]] || return 1
     printf '%s:%s:%s:%s' "$pu" "$pg" "$wu" "$wg"
+    if ((tuic_worker)); then
+        local tu tg
+        tu=$(id -u "$tw_name") && tg=$(id -g "$tw_name") || return 1
+        [[ $tu != 0 && $tg != 0 && $tu != "$pu" && $tu != "$wu" &&
+           $tg != "$pg" && $tg != "$wg" ]] || return 1
+        printf ':%s:%s' "$tu" "$tg"
+    fi
 }
 check_worker_deployment() {
     ((worker_mode)) || return 0
@@ -264,6 +287,29 @@ check_worker_deployment() {
     if [[ -n ${new_db:-} && -f $new_db ]]; then
         runuser -u "$worker_name" -g "$worker_name" -G "$name" -- test ! -r "$new_db" || return 1
     fi
+    if ((tuic_worker)); then
+        local panel_dir=${xray_dropin%/*}
+        [[ -d $panel_dir && ! -L $panel_dir && $(stat -c '%u:%a' "$panel_dir") == 0:755 &&
+           $(find "$panel_dir" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort) == $'30-published-vless.conf\n40-hy2-worker.conf\n50-tuic-worker.conf' ]] || return 1
+        known_dropin /usr/lib/connect-hub-re/connect-hub-re-tuic.service 1d3e5d13f943310577fc8193eedbfad348cb7bd0756c4f12fcedc49dd137be13 &&
+            known_dropin "$tw_unit" 1d3e5d13f943310577fc8193eedbfad348cb7bd0756c4f12fcedc49dd137be13 &&
+            known_dropin "$tw_dependency" 04edb54e410599647732a634db12e4c7d30ed180bf0524e7c1a47f43e5f12133 &&
+            owned_file /usr/lib/connect-hub-re/tuic-server 0:755 &&
+            printf '%s  %s\n' d056071a146c04ab8d4455a3798f31f39072f19e209e508595f1879e2d6b372c /usr/lib/connect-hub-re/tuic-server | sha256sum -c --status &&
+            owned_file "$tw_policy" 0:644 &&
+            [[ -d $tw_unit.d && ! -L $tw_unit.d && $(stat -c '%u:%a' "$tw_unit.d") == 0:755 &&
+               $(find "$tw_unit.d" -mindepth 1 -maxdepth 1 -printf '%f\n') == 30-policy.conf ]] || return 1
+        expected=$(runuser -u "$tw_name" -- env -i PATH=/usr/bin:/bin "$bin" check-tuic-deployment) || return 1
+        [[ -n $expected ]] && cmp -s "$tw_policy" <(printf '%s\n' "$expected") || return 1
+        runuser -u "$name" -- test ! -r "$config_dir/tuic/server.key" &&
+            runuser -u "$worker_name" -g "$worker_name" -G "$name" -- test ! -r "$config_dir/tuic/server.key" &&
+            runuser -u "$tw_name" -g "$tw_name" -G "$name" -- test ! -r "$config_dir/hy2/server.key" &&
+            runuser -u "$tw_name" -g "$tw_name" -G "$name" -- test ! -r "$active" &&
+            runuser -u "$tw_name" -g "$tw_name" -G "$name" -- test ! -r "$state/tls/key.pem" || return 1
+        if [[ -n ${new_db:-} && -f $new_db ]]; then
+            runuser -u "$tw_name" -g "$tw_name" -G "$name" -- test ! -r "$new_db" || return 1
+        fi
+    fi
     current_files=$(worker_files) || return 1
     [[ -z $worker_fingerprint || $current_files == "$worker_fingerprint" ]]
 }
@@ -273,8 +319,12 @@ check_worker_loaded() {
        $(systemctl show -p DropInPaths --value "$worker") == "$worker_policy" &&
        $(readlink -f -- "$(systemctl show -p FragmentPath --value "$service")") == /usr/lib/systemd/system/connect-hub-re.service &&
        $(readlink -f -- "$(systemctl show -p FragmentPath --value "$proxy")") == /usr/lib/systemd/system/connect-hub-re-https.service &&
-       $(systemctl show -p DropInPaths --value "$service") == "$xray_dropin $worker_dependency" &&
-       -z $(systemctl show -p DropInPaths --value "$proxy") ]]
+       $(systemctl show -p DropInPaths --value "$service") == "$expected_worker_dropins" &&
+       -z $(systemctl show -p DropInPaths --value "$proxy") ]] || return 1
+    if ((tuic_worker)); then
+        [[ $(systemctl show -p FragmentPath --value "$tw") == "$tw_unit" &&
+           $(systemctl show -p DropInPaths --value "$tw") == "$tw_policy" ]] || return 1
+    fi
 }
 worker_ready() {
     ((worker_mode)) || return 0
@@ -282,12 +332,20 @@ worker_ready() {
         [[ -S $worker_socket && ! -L $worker_socket &&
            $(stat -c '%u:%g:%a' "$worker_socket") == "$(id -u "$worker_name"):$(id -g "$name"):660" &&
            $(systemctl show -p ControlGroup --value "$worker") == /system.slice/$worker &&
-           $(systemctl show -p ControlGroup --value "$service") == /system.slice/$service ]]
+           $(systemctl show -p ControlGroup --value "$service") == /system.slice/$service ]] || return 1
+    if ((tuic_worker)); then
+        systemctl is-active --quiet "$tw" &&
+            [[ -S $tw_socket && ! -L $tw_socket &&
+               $(stat -c '%u:%g:%a' "$tw_socket") == "$(id -u "$tw_name"):$(id -g "$name"):660" &&
+               $(systemctl show -p ControlGroup --value "$tw") == /system.slice/$tw ]] || return 1
+    fi
 }
 worker_idle() {
     ((worker_mode)) || return 0
     local unit cg main
-    for unit in "$service" "$worker"; do
+    local units=("$service" "$worker")
+    if ((tuic_worker)); then units+=("$tw"); fi
+    for unit in "${units[@]}"; do
         cg=$(systemctl show -p ControlGroup --value "$unit") &&
             main=$(systemctl show -p MainPID --value "$unit") || return 1
         [[ $cg == "/system.slice/$unit" && $main =~ ^[1-9][0-9]*$ &&
@@ -329,7 +387,7 @@ elif [[ $origin =~ ^https://([a-z0-9.-]+):([1-9][0-9]{3,4})$ ]]; then
     fi
     if [[ $engine$vless$trojan$vmess == 1111 ]]; then
         expected_panel_dropins=$xray_dropin
-        if ((worker_mode)); then expected_panel_dropins+=" $worker_dependency"; fi
+        if ((worker_mode)); then expected_panel_dropins=$expected_worker_dropins; fi
         [[ $panel_dropins == "$expected_panel_dropins" ]] &&
             known_dropin "$xray_dropin" 45fad884bbafff98cd9d9f8e686d5db98bef9a0667ec4a4a637230d1f503db77 ||
             die "нестандартное переопределение панели; не меняю его"
@@ -381,7 +439,7 @@ elif [[ $origin =~ ^https://([a-z0-9.-]+):([1-9][0-9]{3,4})$ ]]; then
         ((trusted && !acme && grpc && urls && grpc_edge && hardened)) ||
             die "отдельная служба требует точного доверенного HTTPS без ACME"
         check_worker_loaded && check_worker_deployment && worker_ready && worker_idle ||
-            die "отдельная служба не прошла проверку; останови оба ядра перед обновлением"
+            die "отдельная служба не прошла проверку; останови все ядра перед обновлением"
         worker_id=$(worker_accounts)
         worker_fingerprint=$(worker_files)
     fi
@@ -414,9 +472,11 @@ stop_panel() {
     if ((https)); then systemctl stop "$proxy" || return 1; fi
     systemctl stop "$service" || return 1
     if ((worker_mode)); then systemctl stop "$worker" || return 1; fi
+    if ((tuic_worker)); then systemctl stop "$tw" || return 1; fi
 }
 start_panel() {
     if ((worker_mode)); then systemctl start "$worker" || return 1; fi
+    if ((tuic_worker)); then systemctl start "$tw" || return 1; fi
     systemctl start "$service" || return 1
     if ((https)); then systemctl start "$proxy" || return 1; fi
 }

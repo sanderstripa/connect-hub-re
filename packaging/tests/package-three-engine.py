@@ -17,7 +17,7 @@ assert os.getenv("CONNECT_HUB_RE_DISPOSABLE_CI")=="1"
 assert os.geteuid()==0
 assert Path("/proc/1/comm").read_text().strip()=="systemd"
 phase=sys.argv[1]
-assert phase in {"prepare","stop-tuic","finish"}
+assert phase in {"prepare","stop-tuic","finish","upgrade","rollback","finish-final"}
 session=Path("/var/tmp/re-ci-coexist-session")
 assert session.stat().st_mode&0o777==0o600
 saved=json.loads(session.read_text())
@@ -57,6 +57,44 @@ def original_profiles():
     assert api("/subscriptions/published/export",{"format":"links","entries":[x]})["data"]==Path("/var/tmp/re-ci-published-profile-vless").read_text()+"\n"
     assert api(f"/connections/{h['connection_id']}/clients/{h['client_id']}/hy2-profile",{"server_host":"hy2.fixture.invalid","local_port":19801})["link"]==Path("/var/tmp/re-ci-coexist-hy2-profile").read_text()
 
+pointer=Path("/var/lib/connect-hub-re-recovery/current-package")
+services=(panel,hy2,tuic,https)
+def version():
+    return subprocess.check_output(["dpkg-query","-W","-f=${Version}","connect-hub-re"]).strip()
+def db():
+    for line in env.read_text().splitlines():
+        if line.startswith("CONNECT_HUB_DATABASE="):return Path(line.split("=",1)[1])
+    return Path("/var/lib/connect-hub-re/connect-hub.sqlite")
+def fingerprint():
+    files=[Path("/etc/connect-hub-re/https.caddy"),Path("/var/lib/connect-hub-re/tls/cert.pem"),
+           Path("/var/lib/connect-hub-re/tls/key.pem"),app/"xray",app/"caddy",app/"shoes",app/"tuic-server",
+           unit,dropin,Path("/etc/systemd/system/"+hy2),Path("/etc/systemd/system/"+hy2+".d/30-policy.conf")]
+    files.extend(Path("/etc/systemd/system/"+panel+".d/"+n) for n in
+                 ("30-published-vless.conf","40-hy2-worker.conf","50-tuic-worker.conf"))
+    for d in (private,Path("/etc/connect-hub-re/hy2")):
+        files.extend(d/f for f in ("publication.json","server.pem","server.key"))
+    return [(hashlib.sha256(p.read_bytes()).digest(),p.stat().st_uid,p.stat().st_gid,p.stat().st_mode) for p in files]
+def update_to(kind,expected):
+    candidate=Path("/package/fixture-triple-"+kind+".deb")
+    result=subprocess.run([str(app/"update.sh"),"--package",str(candidate),"--sha256",
+        hashlib.sha256(candidate.read_bytes()).hexdigest()],capture_output=True,timeout=180)
+    if result.returncode!=expected:
+        raise RuntimeError(f"triple {kind} update: {result.returncode} expected {expected}: "
+                           +result.stdout[-1600:].decode(errors="replace")+result.stderr[-1600:].decode(errors="replace"))
+    return result
+def login():
+    req=urllib.request.Request(origin+"/api/v1/auth/login",
+        data=json.dumps({"username":saved["username"],"password":saved["password"]}).encode(),
+        headers={"Origin":origin,"Content-Type":"application/json"})
+    with opener.open(req,timeout=10) as r:
+        assert json.load(r)["username"]==saved["username"]
+        saved["cookie"]=r.headers["Set-Cookie"].split(";",1)[0]
+    save()
+def tuic_profiles():
+    for mode,selection in zip(("native","quic"),saved["tuic"],strict=True):
+        result=api(f"/connections/{selection['connection_id']}/clients/{selection['client_id']}/tuic-profile",
+                   {"server_host":"tuic.fixture.invalid","local_port":19801,"udp_relay_mode":mode})
+        assert result==json.loads(Path("/var/tmp/re-ci-triple-tuic-"+mode).read_text())
 def counts():
     until=time.monotonic()+30
     while time.monotonic()<until:
@@ -212,18 +250,59 @@ if phase=="prepare":
     logs=subprocess.check_output(["journalctl","-u",panel,"-u",https,"--no-pager"])
     assert grant["token"].encode() not in logs
     print("Trusted Debian triple coexistence: private saved group, bearer and URL expose only the selected Xray profile")
-    # Until a combined four-service upgrade exists, refuse it before stopping anything.
-    before_pids=[prop(s,"MainPID") for s in (panel,hy2,tuic,https)]
-    before_env=env.read_bytes()
-    pointer=Path("/var/lib/connect-hub-re-recovery/current-package")
-    old_pointer=pointer.read_bytes()
-    candidate=Path("/package/fixture-coexist-broken.deb")
-    result=subprocess.run([str(app/"update.sh"),"--package",str(candidate),"--sha256",hashlib.sha256(candidate.read_bytes()).hexdigest()],capture_output=True,timeout=140)
-    assert result.returncode==1 and [prop(s,"MainPID") for s in (panel,hy2,tuic,https)]==before_pids
-    assert env.read_bytes()==before_env and pointer.read_bytes()==old_pointer
     for engine in ("xray","hy2","tuic"):assert api("/runtime/"+engine,"start")["phase"]=="running"
+    before_pids=[prop(s,"MainPID") for s in services]
+    before_env=env.read_bytes()
+    old_pointer=pointer.read_bytes()
+    old_version=version()
+    update_to("next",1)
+    assert [prop(s,"MainPID") for s in services]==before_pids
+    assert env.read_bytes()==before_env and pointer.read_bytes()==old_pointer and version()==old_version
+    assert all(api("/runtime/"+e)["phase"]=="running" for e in ("xray","hy2","tuic"))
+    print("Trusted Debian triple update: running engines refused without service interruption")
     save()
     print("Trusted Debian triple coexistence: exact ownership, invalid SNI and collision rejected; seed and exports remain partitioned")
+elif phase in {"upgrade","rollback"}:
+    assert all(api("/runtime/"+e)["phase"]=="stopped" for e in ("xray","hy2","tuic"))
+    before=fingerprint()
+    before_version=version()
+    before_pointer=pointer.read_bytes()
+    before_db=db()
+    before_env=env.read_bytes()
+    before_pids=[prop(s,"MainPID") for s in services]
+    if phase=="upgrade":
+        original=dropin.read_bytes()
+        try:
+            dropin.write_bytes(original+b"# unexpected fixture change\n")
+            update_to("next",1)
+            assert [prop(s,"MainPID") for s in services]==before_pids
+            assert pointer.read_bytes()==before_pointer and version()==before_version
+            assert env.read_bytes()==before_env
+        finally:dropin.write_bytes(original)
+        update_to("next",0)
+        assert version()==before_version+b"+tripleok" and pointer.read_bytes()!=before_pointer
+        assert db()!=before_db and before_db.is_file()
+        assert [x for x in env.read_bytes().splitlines() if not x.startswith(b"CONNECT_HUB_DATABASE=")]==[x for x in before_env.splitlines() if not x.startswith(b"CONNECT_HUB_DATABASE=")]
+        api("/auth/session",expected=401)
+        print("Trusted Debian triple update: exact policies, TLS identities, DB archive and four-service lifecycle verified")
+    else:
+        result=update_to("broken",1)
+        assert "Предыдущая версия снова отвечает.".encode() in result.stderr+result.stdout
+        assert version()==before_version and pointer.read_bytes()==before_pointer
+        assert db()==before_db and env.read_bytes()==before_env
+        print("Trusted Debian triple rollback: prior package, DB pointer and all TLS identities restored")
+    # Old SQLite main-file bytes can legitimately be checkpointed by the prior
+    # service on shutdown; retain the exact original path and full profile data.
+    assert before_db.is_file()
+    assert fingerprint()==before
+    assert all(prop(s,"MainPID")!="0" for s in services)
+    assert len({prop(s,"ControlGroup") for s in (panel,hy2,tuic)})==3
+    login()
+    assert all(api("/runtime/"+e)["phase"]=="stopped" for e in ("xray","hy2","tuic"))
+    original_profiles()
+    tuic_profiles()
+    for e in ("xray","hy2","tuic"):assert api("/runtime/"+e,"start")["phase"]=="running"
+    print("Trusted Debian triple lifecycle: same four native profiles and fresh trusted login retained")
 elif phase=="stop-tuic":
     assert all(api("/runtime/"+e)["phase"]=="running" for e in ("xray","hy2","tuic"))
     saved["other_bytes"]=counts()
@@ -247,5 +326,5 @@ else:
         time.sleep(.2)
     else:raise RuntimeError("other engines did not report new traffic after TUIC shutdown")
     for e in ("hy2","xray"):assert api("/runtime/"+e,"stop")["phase"]=="stopped"
-    session.unlink()
+    if phase=="finish-final":session.unlink()
     print("Trusted Debian triple coexistence: both remaining engines relayed further real traffic and stopped independently")

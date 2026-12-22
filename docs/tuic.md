@@ -123,9 +123,8 @@ modes, verifies that a panel-only restart retains the exact worker and
 engine processes, and checks that unavailable worker state blocks
 configuration edits. Worker restart never automatically starts the
 engine. The local-only worker fixture is manually provisioned; the
-packaged local-only engine remains supported separately. The existing
-updater deliberately refuses the worker environment until combined
-package maintenance is verified.
+packaged local-only engine remains supported separately. The updater refuses a standalone worker environment; the explicit
+combined topology below has a separate maintenance path.
 
 ## Explicit three-engine coexistence candidate
 
@@ -162,5 +161,17 @@ service PIDs or environment. After setup the panel dependency must
 start the new worker; TLS keys, policies and service cgroups remain
 separate. It requires simultaneous native TCP and UDP traffic across
 all three engines, independent usage counters and further verified
-Xray and Hysteria2 traffic after stopping TUIC. Combined package
-upgrade/rollback and public-host acceptance remain open.
+Xray and Hysteria2 traffic after stopping TUIC.
+
+The packaged updater accepts only this exact combined worker topology:
+both worker identities and unit templates, generated policy files,
+dependencies, private keys, exact engine binaries and trusted HTTPS
+identity must pass validation. All three engine cgroups must be idle
+before the four-service maintenance stop. The existing verified
+package cache and separate SQLite copy transaction are retained.
+Both control workers start before the panel and HTTPS frontend.
+Any startup failure restores the exact prior package, environment
+and database pointer and verifies the unchanged policy and health.
+No data engine starts automatically. The isolated fixture requires
+actual traffic and matching native profiles after both update and
+rollback; this is not a zero-downtime or public-host guarantee.
