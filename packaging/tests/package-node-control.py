@@ -139,12 +139,13 @@ else:
         grant["id"]=node["id"]
         fd=os.open(grantfile,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
         with os.fdopen(fd,"w") as stream:json.dump(grant,stream)
-        assert api(path+"/jobs","start")["job_state"]=="queued"
     else:
         grant=json.loads(grantfile.read_text())
         base="/network/nodes/"+grant["id"]
         path=base+"/control"
-        if phase=="await-start":
+        if phase=="queue-start":
+            assert api(path+"/jobs","start")["job_state"]=="queued"
+        elif phase=="await-start":
             observed=wait_result(path,"running")
             assert observed["inventory_received_at"]>0
             assert observed["inventory"]=={"kind":"selected","entries":[{"id":"d1310000-0000-4000-8000-000000000001","name":"Selected fixture","protocol":"vless","listen":"127.0.0.1","port":19001,"enabled":False,"clients":1}],"missing_selected":0,"truncated":False}

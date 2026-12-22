@@ -44,6 +44,8 @@ struct Policy{
     peer_ca:PathBuf,
     peer_leaf_sha256:String,
     max_sessions:usize,
+    #[serde(default)]
+    xray_peer_credentials:Option<PathBuf>,
 }
 #[derive(Clone)]
 enum Transport{
@@ -52,7 +54,7 @@ enum Transport{
 }
 #[derive(Clone)]
 struct Approved{
-    name:String,endpoint:Endpoint,transport:Transport,pin:[u8;32],limit:usize,
+    name:String,endpoint:Endpoint,transport:Transport,pin:[u8;32],limit:usize,peer:Option<Arc<crate::network_policy::PeerOutbound>>,
 }
 fn unicast(ip:IpAddr)->bool{
     !ip.is_unspecified()&&!ip.is_multicast()&&!matches!(ip,IpAddr::V4(v) if v.is_broadcast()||v.is_link_local())&&
@@ -124,15 +126,25 @@ fn load(path:&Path)->Result<Approved>{
             Transport::Client(TlsConnector::from(Arc::new(config)),name)
         }
     };
-    Ok(Approved{name:policy.name,endpoint:policy.endpoint,transport,pin,limit:policy.max_sessions})
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Credentials{username:String,password:String}
+    let peer=if let Some(path)=&policy.xray_peer_credentials{
+        let Endpoint::Client{listen,..}=&policy.endpoint else{return Err("peer SOCKS service needs an explicitly approved client tunnel");};
+        let raw=read(path,true)?;
+        let auth:Credentials=serde_json::from_slice(&raw).map_err(|_|"invalid peer SOCKS credentials")?;
+        Some(Arc::new(crate::network_policy::PeerOutbound::new(*listen,auth.username,auth.password)?))
+    }else{None};
+    Ok(Approved{name:policy.name,endpoint:policy.endpoint,transport,pin,limit:policy.max_sessions,peer})
 }
 #[cfg(target_os="linux")]
-pub(crate) fn managed_peer(root:&Path)->anyhow::Result<std::net::IpAddr>{
+pub(crate) fn managed_peer(root:&Path)->anyhow::Result<(std::net::IpAddr,bool)>{
     let path=root.join("tunnel.json");
     let policy:Policy=serde_json::from_slice(&read(&path,false).map_err(anyhow::Error::msg)?).map_err(|_|anyhow::anyhow!("invalid tunnel policy"))?;
     anyhow::ensure!(policy.certificate==root.join("tunnel.pem")&&policy.private_key==root.join("tunnel.key")&&policy.peer_ca==root.join("tunnel-ca.pem"),"managed TLS files must be in the fixed policy directory");
+    if let Some(credentials)=&policy.xray_peer_credentials{anyhow::ensure!(credentials==&root.join("tunnel-socks.json"),"managed SOCKS credentials must be in the fixed policy directory");}
     let approved=load(&path).map_err(anyhow::Error::msg)?;
-    Ok(match approved.endpoint{Endpoint::Server{peer_ip,..}=>peer_ip,Endpoint::Client{remote,..}=>remote.ip()})
+    Ok((match approved.endpoint{Endpoint::Server{peer_ip,..}=>peer_ip,Endpoint::Client{remote,..}=>remote.ip()},approved.peer.is_some()))
 }
 fn pinned(chain:Option<&[CertificateDer<'_>]>,pin:&[u8;32])->bool{
     chain.and_then(|v|v.first()).is_some_and(|cert|Sha256::digest(cert.as_ref()).as_slice()==pin)
@@ -207,6 +219,7 @@ impl Default for Runtime{fn default()->Self{Self{policy:None,task:None,stop:None
 impl Drop for Runtime{fn drop(&mut self){if let Some(task)=self.task.take(){task.abort();}}}
 impl Runtime{
     pub fn from_policy(path:&Path)->Result<Self>{let mut runtime=Self::default();runtime.policy=Some(load(path)?);Ok(runtime)}
+    pub fn xray_peer(&self)->Option<Arc<crate::network_policy::PeerOutbound>>{self.policy.as_ref()?.peer.clone()}
     #[cfg(target_os="linux")]
     pub(crate) fn enable_managed_marker(&mut self){self.managed=true;}
 

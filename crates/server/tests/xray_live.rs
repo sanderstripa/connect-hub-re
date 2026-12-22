@@ -702,3 +702,80 @@ async fn real_ordered_routes_and_explicit_tcp_dns(){
         eprintln!("Ordered routes, GeoIP/GeoSite and configured TCP DNS verified using real authenticated client traffic");
     }).await.unwrap()
 }
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore="requires verified external Xray core and local OpenSSL fixture tool"]
+async fn real_approved_peer_route_uses_native_mtls_tunnel_without_direct_fallback(){
+    use connect_hub_domain::XrayNetworkPolicy;
+    use connect_hub_server::{network_policy,private_tunnel};
+    use sha2::{Digest,Sha256};
+    use std::{os::unix::fs::PermissionsExt,process::{Command,Stdio},path::Path};
+    fn openssl(dir:&Path,args:&[&str]){
+        assert!(Command::new("openssl").current_dir(dir).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success());
+    }
+    fn issue(dir:&Path,name:&str,server:bool){
+        let key=format!("{name}.key");let csr=format!("{name}.csr");let pem=format!("{name}.pem");let ext=format!("{name}.ext");
+        openssl(dir,&["req","-new","-newkey","rsa:2048","-nodes","-subj",&format!("/CN={name}.fixture.invalid"),"-keyout",&key,"-out",&csr]);
+        std::fs::set_permissions(dir.join(&key),std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(dir.join(&ext),if server{"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:server.fixture.invalid\n"}else{"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n"}).unwrap();
+        openssl(dir,&["x509","-req","-days","1","-in",&csr,"-CA","ca.pem","-CAkey","ca.key","-CAcreateserial","-extfile",&ext,"-out",&pem]);
+    }
+    fn pin(dir:&Path,name:&str)->String{
+        let result=Command::new("openssl").current_dir(dir).args(["x509","-in",&format!("{name}.pem"),"-outform","DER"]).output().unwrap();
+        assert!(result.status.success());hex::encode(Sha256::digest(result.stdout))
+    }
+    async fn refused(port:u16,target:&TcpListener){
+        let mut stream=connect(port).await;assert_eq!(authenticate(&mut stream,b"secret").await,[1,0]);
+        let mut request=vec![5,1,0,1,127,0,0,1];request.extend(target.local_addr().unwrap().port().to_be_bytes());
+        stream.write_all(&request).await.unwrap();
+        let _=stream.write_all(b"fixture proof").await;
+        assert!(timeout(Duration::from_secs(2),target.accept()).await.is_err(),"peer route silently contacted direct destination");
+    }
+    timeout(Duration::from_secs(45),async{
+        let dir=tempfile::tempdir().unwrap();let dir=dir.path();
+        openssl(dir,&["req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=Disposable Peer CA","-addext","basicConstraints=critical,CA:TRUE","-addext","keyUsage=critical,keyCertSign,cRLSign","-keyout","ca.key","-out","ca.pem"]);
+        issue(dir,"server",true);issue(dir,"client",false);
+        // Reserve all listener addresses together to avoid accidental duplicates.
+        let ports:Vec<_>=(0..4).map(|_|std::net::TcpListener::bind("127.0.0.1:0").unwrap()).collect();
+        let p:Vec<_>=ports.iter().map(|s|s.local_addr().unwrap()).collect();drop(ports);
+        let(sock,server_addr,client_addr,front)=(p[0],p[1],p[2],p[3]);
+        let server_policy=dir.join("server.json");let client_policy=dir.join("client.json");let creds=dir.join("socks.json");
+        std::fs::write(&server_policy,serde_json::to_vec(&json!({"name":"approved service","endpoint":{"role":"server","listen":server_addr,"peer_ip":"127.0.0.1","target":sock},
+            "certificate":dir.join("server.pem"),"private_key":dir.join("server.key"),"peer_ca":dir.join("ca.pem"),"peer_leaf_sha256":pin(dir,"client"),"max_sessions":4})).unwrap()).unwrap();
+        std::fs::write(&client_policy,serde_json::to_vec(&json!({"name":"approved peer","endpoint":{"role":"client","listen":client_addr,"remote":server_addr,"server_name":"server.fixture.invalid"},
+            "certificate":dir.join("client.pem"),"private_key":dir.join("client.key"),"peer_ca":dir.join("ca.pem"),"peer_leaf_sha256":pin(dir,"server"),"max_sessions":4,"xray_peer_credentials":creds})).unwrap()).unwrap();
+        let bin=binary();
+        let mut remote=start_fixture(&bin,&configuration(sock.port(),Protocol::Socks,json!({"username":"alice","password":"peer-secret"}))).await;
+        let mut server=private_tunnel::Runtime::from_policy(&server_policy).unwrap();server.start().await.unwrap();
+        let policy:XrayNetworkPolicy=serde_json::from_value(json!({"rules":[{"action":"peer","kind":"cidr","value":"127.0.0.1/32"}],"resolvers":[]})).unwrap();
+        let original=configuration(front.port(),Protocol::Socks,json!({"username":"alice","password":"secret"}));
+        assert!(network_policy::apply(&mut original.clone(),&policy).is_err());
+        let target_wrong=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Incorrect local operator-supplied SOCKS credentials must not cause
+        // a silent direct route even though the TLS peer itself is trusted.
+        std::fs::write(&creds,r#"{"username":"alice","password":"wrong"}"#).unwrap();
+        std::fs::set_permissions(&creds,std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut client=private_tunnel::Runtime::from_policy(&client_policy).unwrap();client.start().await.unwrap();
+        let mut config=original.clone();
+        let peer=client.xray_peer().unwrap();
+        network_policy::apply_with_peer(&mut config,&policy,Some(&peer)).unwrap();
+        let mut front_engine=start_fixture(&bin,&config).await;
+        refused(front.port(),&target_wrong).await;
+        front_engine.stop().await.unwrap();client.stop().await;drop(target_wrong);
+        std::fs::write(&creds,r#"{"username":"alice","password":"peer-secret"}"#).unwrap();
+        let mut client=private_tunnel::Runtime::from_policy(&client_policy).unwrap();client.start().await.unwrap();
+        let mut config=original;
+        let peer=client.xray_peer().unwrap();
+        network_policy::apply_with_peer(&mut config,&policy,Some(&peer)).unwrap();
+        let mut front_engine=start_fixture(&bin,&config).await;
+        let (addr,echo)=target().await;relay(front.port(),addr,true).await;echo.await.unwrap();
+        assert!(server.status().accepted_sessions>=1,"traffic did not use mTLS tunnel");
+        assert!(client.status().sent_bytes>0,"traffic did not use the approved peer listener");
+        client.stop().await;
+        let direct_target=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        refused(front.port(),&direct_target).await;
+        front_engine.stop().await.unwrap();server.stop().await;remote.stop().await.unwrap();
+        eprintln!("Verified actual named peer route through authenticated SOCKS over native mutual TLS; no fallback when peer fails");
+    }).await.unwrap()
+}

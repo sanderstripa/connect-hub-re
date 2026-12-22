@@ -236,3 +236,24 @@ files before and after maintenance. It freezes new managed tunnel starts
 and remote actions, refuses an active managed tunnel without interrupting
 it, and preserves the exact configuration through an idle upgrade.
 The operator can restart the stopped tunnel after the panel has returned.
+
+### Named peer route
+
+For a client-role tunnel explicitly connected to the operator's own
+authenticated SOCKS service, the local administrator may additionally
+approve the outbound. Set `xray_peer_credentials` in the tunnel policy to
+a private JSON file with `username` and `password`. In a managed deployment
+it must be `/etc/connect-hub-re/private-network/tunnel-socks.json`, owned
+by the RE service account, mode 0600. These credentials never appear in
+the routing API or UI. The peer route uses only the approved tunnel's
+fixed loopback listener; the remote operator selects the fixed SOCKS
+service and its access policy.
+
+The ordered routing editor then accepts `peer` alongside `direct` and
+`reject`, for example `peer cidr 192.0.2.0/24`. The default remains
+unchanged. A missing approval rejects the rule; a stopped or failed
+tunnel or incorrect SOCKS authentication fails the selected traffic
+instead of silently falling back to direct. Destination DNS resolution
+for a peer route is performed by that approved service; the local
+explicit DNS policy applies to the direct outbound. No new public proxy
+listener or arbitrary remote endpoint is exposed by this editor.

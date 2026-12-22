@@ -494,6 +494,7 @@ pub struct PrivateTunnelStatus {
 pub enum XrayRouteAction {
     Direct,
     Reject,
+    Peer,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

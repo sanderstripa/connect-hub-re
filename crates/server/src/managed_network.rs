@@ -34,7 +34,9 @@ pub fn deployment()->Result<Deployment>{
             check(&root.join(name),0,gid,0o640,false)?;files.insert(name);
         }
         check(&root.join("tunnel.key"),uid,gid,0o600,false)?;files.insert("tunnel.key");
-        peers.insert(crate::private_tunnel::managed_peer(root)?);
+        let (peer,has_socks)=crate::private_tunnel::managed_peer(root)?;
+        if has_socks{check(&root.join("tunnel-socks.json"),uid,gid,0o600,false)?;files.insert("tunnel-socks.json");}
+        peers.insert(peer);
         dropin.push_str("Environment=CONNECT_HUB_TUNNEL_POLICY=/etc/connect-hub-re/private-network/tunnel.json\n");
     }
     if agent{

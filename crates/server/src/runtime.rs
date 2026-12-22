@@ -203,6 +203,7 @@ pub struct Runtime {
     publication: Option<xray::publication::Publication>,
     worker_hy2:Option<crate::hy2::WorkerEndpoint>,
     worker_tuic:Option<crate::tuic::WorkerEndpoint>,
+    approved_peer:Option<Arc<crate::network_policy::PeerOutbound>>,
     status: RuntimeStatus,
     expiry_clock: ExpiryClock,
     pending_expiry: Option<Arc<()>>,
@@ -220,6 +221,7 @@ impl Runtime {
             publication: None,
             worker_hy2:None,
             worker_tuic:None,
+            approved_peer:None,
             expiry_clock: ExpiryClock::new(),
             pending_expiry: None,
             status: RuntimeStatus {
@@ -265,6 +267,8 @@ impl Runtime {
     }
 
     pub(crate) fn binary_path(&self) -> Option<PathBuf> {self.binary.clone()}
+    pub(crate) fn set_private_peer(&mut self,peer:Option<Arc<crate::network_policy::PeerOutbound>>){self.approved_peer=peer;}
+    pub(crate) fn private_peer_address(&self)->Option<std::net::SocketAddr>{self.approved_peer.as_ref().map(|p|p.address())}
     pub fn publication(&self) -> Option<&xray::publication::Publication> {
         self.publication.as_ref()
     }
@@ -431,7 +435,7 @@ impl Runtime {
         let asset_policy=policy.clone();
         tokio::task::spawn_blocking(move||crate::geodata::validate_rules(&asset_binary,&asset_policy))
             .await.map_err(|_|"GeoData verification failed")?.map_err(str::to_owned)?;
-        crate::network_policy::apply(&mut config,&policy).map_err(str::to_owned)?;
+        crate::network_policy::apply_with_peer(&mut config,&policy,self.approved_peer.as_deref()).map_err(str::to_owned)?;
         // A separate directory and opaque labels for each exact candidate.
         // Local adapters without published HTTPS routes retain their previous configuration.
         let statistics = if self.publication.is_some() {

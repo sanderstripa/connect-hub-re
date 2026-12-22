@@ -63,8 +63,37 @@ pub(crate) async fn save(db:&Store,policy:&XrayNetworkPolicy)->Result<(),StoreEr
     with_pool!(db,|pool|sqlx::query("INSERT INTO xray_network_policy(slot,policy) VALUES(1,$1) ON CONFLICT(slot) DO UPDATE SET policy=excluded.policy").bind(raw).execute(pool).await.map(|_|()))?;
     Ok(())
 }
+/// A locally approved SOCKS service reached only through a fixed loopback
+/// listener of the operator's private TLS tunnel. No address or credentials
+/// can be supplied by a routing-rule request.
+pub struct PeerOutbound {
+    address:std::net::SocketAddr,
+    username:zeroize::Zeroizing<String>,
+    password:zeroize::Zeroizing<String>,
+}
+impl PeerOutbound {
+    pub fn new(address:std::net::SocketAddr,username:String,password:String)->Result<Self,&'static str>{
+        let username=zeroize::Zeroizing::new(username);
+        let password=zeroize::Zeroizing::new(password);
+        if !address.ip().is_loopback()||address.port()<1024||
+            ![&*username,&*password].iter().all(|v|!v.is_empty()&&v.len()<=255&&!v.chars().any(char::is_control)){
+            return Err("invalid approved peer SOCKS service");
+        }
+        Ok(Self{address,username,password})
+    }
+    pub fn address(&self)->std::net::SocketAddr{self.address}
+    fn outbound(&self)->Value{
+        json!({"tag":"re-peer","protocol":"socks","settings":{"address":self.address.ip().to_string(),
+            "port":self.address.port(),"user":&*self.username,"pass":&*self.password}})
+    }
+}
 pub fn apply(config:&mut Value,policy:&XrayNetworkPolicy)->Result<(), &'static str>{
+    apply_with_peer(config,policy,None)
+}
+pub fn apply_with_peer(config:&mut Value,policy:&XrayNetworkPolicy,peer:Option<&PeerOutbound>)->Result<(), &'static str>{
     if !validate(policy){return Err("invalid Xray routing or DNS policy");}
+    let uses_peer=policy.rules.iter().any(|r|r.action==XrayRouteAction::Peer);
+    if uses_peer&&peer.is_none(){return Err("peer routing requires an explicitly approved local tunnel SOCKS service");}
     if policy.rules.is_empty() && policy.resolvers.is_empty(){return Ok(());}
     if config.get("routing").is_some() || config.get("dns").is_some(){return Err("unexpected existing Xray routing or DNS policy");}
     let tags:Vec<String>=config["inbounds"].as_array().ok_or("missing ingress records")?.iter()
@@ -81,8 +110,13 @@ pub fn apply(config:&mut Value,policy:&XrayNetworkPolicy)->Result<(), &'static s
     }
     if !policy.rules.is_empty(){
         outbounds.push(json!({"tag":"re-reject","protocol":"blackhole","settings":{"response":{"type":"none"}}}));
+        if uses_peer{
+            // The destination is fixed by the local operator; there is no
+            // direct fallback if this authenticated tunnel service is down.
+            outbounds.push(peer.ok_or("approved peer missing")?.outbound());
+        }
         let rules:Vec<_>=policy.rules.iter().map(|rule|{
-            let mut row=json!({"type":"field","inboundTag":tags,"outboundTag":match rule.action{XrayRouteAction::Direct=>"direct",XrayRouteAction::Reject=>"re-reject"}});
+            let mut row=json!({"type":"field","inboundTag":tags,"outboundTag":match rule.action{XrayRouteAction::Direct=>"direct",XrayRouteAction::Reject=>"re-reject",XrayRouteAction::Peer=>"re-peer"}});
             match rule.kind{
                 XrayRouteKind::Domain=>row["domain"]=json!([format!("domain:{}",rule.value)]),
                 XrayRouteKind::Cidr=>row["ip"]=json!([rule.value]),

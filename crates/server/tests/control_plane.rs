@@ -963,6 +963,10 @@ async fn xray_network_policy_requires_admin_and_exact_origin_and_persists(){
     let cookie=login(&app).await;
     let empty:Value=body(call(&app,"GET",path,Some(&cookie),None,None).await).await;
     assert_eq!(empty,json!({"rules":[],"resolvers":[]}));
+    let missing_peer:Value=body(call(&app,"GET","/api/v1/network/xray-peer",Some(&cookie),None,None).await).await;
+    assert!(missing_peer.is_null());
+    let peer_policy=json!({"rules":[{"action":"peer","kind":"domain","value":"fixture.invalid"}],"resolvers":[]});
+    assert_eq!(call(&app,"PUT",path,Some(&cookie),Some(ORIGIN),Some(peer_policy)).await.status(),StatusCode::CONFLICT);
     let policy=json!({"rules":[{"action":"reject","kind":"domain","value":"fixture.invalid"},{"action":"direct","kind":"cidr","value":"192.0.2.0/24"}],"resolvers":["192.0.2.53:53"]});
     assert_eq!(call(&app,"PUT",path,Some(&cookie),Some("http://other.invalid"),Some(policy.clone())).await.status(),StatusCode::FORBIDDEN);
     let response=call(&app,"PUT",path,Some(&cookie),Some(ORIGIN),Some(policy.clone())).await;
