@@ -34,6 +34,11 @@ enum Command {
         #[arg(long)]
         password_stdin: bool,
     },
+    /// Locally recover an existing SQLite administrator; revokes that account's sessions.
+    RecoverAdmin {
+        #[arg(long)]
+        username: String,
+    },
     /// Run the local development/control-plane server.
     Serve {
         #[arg(long, env = "CONNECT_HUB_BIND", default_value = "127.0.0.1:8080")]
@@ -155,6 +160,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let cli = Cli::parse();
+    let explicit_database = cli.database.is_some();
     let storage=match (cli.postgres_socket,cli.postgres_database,cli.postgres_user){
         (Some(socket),Some(database),Some(user))=>Storage::Postgres{socket,database,user,port:cli.postgres_port.unwrap_or(5432)},
         (None,None,None)=>Storage::Sqlite(cli.database.unwrap_or_else(||PathBuf::from("data/connect-hub.sqlite"))),
@@ -179,6 +185,26 @@ async fn main() -> anyhow::Result<()> {
             let db = storage.open(false).await?;
             auth::create_admin(&db, &username, pw).await?;
             println!("Administrator created. Start the server with connect-hub serve.");
+        }
+        Command::RecoverAdmin { username } => {
+            use std::io::IsTerminal;
+            let Storage::Sqlite(path) = storage else {
+                anyhow::bail!("recover-admin only supports SQLite");
+            };
+            anyhow::ensure!(
+                explicit_database && path.is_absolute(),
+                "select the existing SQLite file with an absolute --database path"
+            );
+            anyhow::ensure!(
+                std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
+                "administrator recovery requires an interactive trusted terminal"
+            );
+            let pw = rpassword::prompt_password("New administrator password (at least 12 bytes): ")?;
+            let confirmation = rpassword::prompt_password("Confirm password: ")?;
+            anyhow::ensure!(pw == confirmation, "passwords do not match");
+            drop(confirmation);
+            auth::recover_sqlite_admin(&path, &username, pw).await?;
+            println!("Administrator password recovered. Existing sessions have been revoked.");
         }
         Command::CopyToPostgres{source}=>{
             anyhow::ensure!(matches!(&storage,Storage::Postgres{..}),"select a PostgreSQL destination explicitly");

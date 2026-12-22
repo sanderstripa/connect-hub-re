@@ -37,6 +37,8 @@ The development service is intended for loopback only. A deployment-grade TLS in
 
 SQLite remains the default. PostgreSQL uses the same typed CRUD, authentication and runtime snapshot interface over a local Unix socket, with an independent schema and SQLx migrations. See [PostgreSQL storage](docs/postgres.md) for explicit configuration, the restricted role requirement and offline transfer from a Rust Edition SQLite backup. Remote PostgreSQL and the original panel database import are not yet implemented.
 
+For a forgotten administrator password on an installed Debian host, see [local account recovery](docs/debian-admin-recovery.md).
+
 For a consistent snapshot of a running Rust Edition SQLite database or a safe restore to a separate file, see [SQLite backup and restore](docs/sqlite-backup.md).
 
 ## Private profile export

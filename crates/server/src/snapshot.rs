@@ -12,7 +12,7 @@ pub struct SnapshotReport {
     pub network_nodes: i64,
 }
 
-async fn validate(db: &mut SqliteConnection) -> Result<()> {
+pub(crate) async fn validate(db: &mut SqliteConnection) -> Result<()> {
     let schema: Vec<(i64, bool, Vec<u8>)> =
         sqlx::query_as("SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version")
             .fetch_all(&mut *db)

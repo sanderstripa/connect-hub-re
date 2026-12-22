@@ -9,7 +9,9 @@ import select
 import sqlite3
 import stat
 import subprocess
+import termios
 import time
+import urllib.error
 import urllib.request
 
 assert os.getenv("CONNECT_HUB_RE_DISPOSABLE_CI") == "1"
@@ -142,6 +144,76 @@ if os.getenv("CONNECT_HUB_RE_CI_TEST_BACKUP") == "1":
             exercise.kill()
             exercise.wait(timeout=5)
     print("Installed Debian managed backup: timer disabled by default, private online snapshot, fresh restore and login; live service unchanged")
+
+if os.getenv("CONNECT_HUB_RE_CI_TEST_RECOVERY") == "1":
+    old_session = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    for _ in range(50):
+        try:
+            assert json.load(old_session.open(origin + "/api/v1/health", timeout=1))["storage"] == "ready"
+            break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        raise RuntimeError("live service did not return before local recovery")
+    headers = {"Origin": origin, "Content-Type": "application/json"}
+    login_url = origin + "/api/v1/auth/login"
+    assert json.load(old_session.open(urllib.request.Request(
+        login_url, data=payload, headers=headers), timeout=5))["username"] == "fixture"
+    running_pid = subprocess.check_output(["systemctl", "show", "-p", "MainPID", "--value", service])
+    replacement = b"separate-disposable-local-recovery-credential"
+    child, terminal = pty.fork()
+    if child == 0:
+        os.execvp("runuser", ["runuser", "-u", "connect-hub-re", "--",
+            "/usr/lib/connect-hub-re/connect-hub",
+            "--database", "/var/lib/connect-hub-re/connect-hub.sqlite",
+            "recover-admin", "--username", "fixture"])
+    try:
+        log = b""
+        for label in [b"New administrator password", b"Confirm password"]:
+            limit = time.monotonic() + 15
+            while label not in log and time.monotonic() < limit:
+                if select.select([terminal], [], [], 0.2)[0]:
+                    log += os.read(terminal, 8192)
+            assert label in log, "local recovery prompt did not arrive"
+            while termios.tcgetattr(terminal)[3] & termios.ECHO:
+                assert time.monotonic() < limit, "local recovery terminal did not disable echo"
+                time.sleep(0.01)
+            os.write(terminal, replacement + b"\n")
+        limit = time.monotonic() + 15
+        status = None
+        while time.monotonic() < limit:
+            if select.select([terminal], [], [], 0.2)[0]:
+                try:
+                    log += os.read(terminal, 8192)
+                except OSError:
+                    pass
+            ended = os.waitpid(child, os.WNOHANG)
+            if ended[0]:
+                status = os.waitstatus_to_exitcode(ended[1])
+                break
+        if status is None:
+            os.kill(child, 9)
+            os.waitpid(child, 0)
+        assert status == 0, "local administrator recovery failed"
+        assert replacement not in log, "local recovery echoed the credential"
+    finally:
+        os.close(terminal)
+    assert subprocess.check_output(["systemctl", "show", "-p", "MainPID", "--value", service]) == running_pid
+    for get in [
+        lambda: old_session.open(origin + "/api/v1/auth/session", timeout=5),
+        lambda: urllib.request.urlopen(urllib.request.Request(
+            login_url, data=payload, headers=headers), timeout=5),
+    ]:
+        try:
+            with get():
+                raise AssertionError("an old session or credential remained usable")
+        except urllib.error.HTTPError as error:
+            assert error.code == 401
+    request = urllib.request.Request(login_url, headers=headers, data=json.dumps(
+        {"username": "fixture", "password": replacement.decode()}).encode())
+    assert json.load(urllib.request.urlopen(request, timeout=5))["username"] == "fixture"
+    print("Installed Debian local administrator recovery: no echo, old login and session denied, new login works, no restart")
 
 subprocess.check_call(["systemctl", "disable", "--now", service])
 assert original.read_text() == "original deployment fixture"

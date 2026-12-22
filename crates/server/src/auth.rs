@@ -197,6 +197,65 @@ pub async fn rotate_password(
     Ok(())
 }
 
+/// Operator-only SQLite recovery. Deliberately never migrates or initializes a database.
+pub async fn recover_sqlite_admin(
+    path: &std::path::Path,
+    username: &str,
+    replacement: String,
+) -> anyhow::Result<()> {
+    use sqlx::{
+        Connection, SqliteConnection,
+        sqlite::SqliteConnectOptions,
+    };
+
+    anyhow::ensure!(validate_username(username), AuthError::Username);
+    anyhow::ensure!(validate_password(&replacement), AuthError::Password);
+    let meta = std::fs::symlink_metadata(path)?;
+    anyhow::ensure!(meta.is_file(), "database must be an existing regular file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        anyhow::ensure!(
+            meta.permissions().mode() & 0o077 == 0,
+            "database must not grant group or other access"
+        );
+    }
+
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(false)
+        .foreign_keys(true)
+        .pragma("trusted_schema", "OFF")
+        .busy_timeout(std::time::Duration::from_secs(5));
+    let mut conn = SqliteConnection::connect_with(&options).await?;
+    crate::snapshot::validate(&mut conn).await?;
+    let (id, prior_hash): (String, String) =
+        sqlx::query_as("SELECT id, password_hash FROM administrators WHERE username=$1")
+            .bind(username)
+            .fetch_optional(&mut conn)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("administrator not found"))?;
+    anyhow::ensure!(
+        !verify(replacement.clone(), prior_hash.clone()).await?,
+        AuthError::SamePassword
+    );
+    let replacement_hash = hash(replacement).await?;
+    let mut transaction = conn.begin_with("BEGIN IMMEDIATE").await?;
+    let affected = sqlx::query("UPDATE administrators SET password_hash=$1 WHERE id=$2 AND password_hash=$3")
+        .bind(replacement_hash)
+        .bind(&id)
+        .bind(prior_hash)
+        .execute(&mut *transaction)
+        .await?;
+    anyhow::ensure!(affected.rows_affected() == 1, "administrator changed; retry recovery");
+    sqlx::query("DELETE FROM sessions WHERE administrator_id=$1")
+        .bind(&id)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
 pub async fn identity(db: &Store, token: &str) -> Result<String, AuthError> {
     if !valid_token(token) {
         return Err(AuthError::Invalid);
