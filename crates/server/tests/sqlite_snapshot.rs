@@ -193,9 +193,10 @@ async fn managed_snapshot_caps_output_without_pruning_or_following_links() {
 async fn known_prior_schema_is_restored_into_a_new_file_without_modifying_source() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("schema-two.sqlite");
-    let restored_path = dir.path().join("schema-four.sqlite");
+    let restored_path = dir.path().join("schema-five.sqlite");
     let previous = data::open(&source).await.unwrap();
     auth::create_admin(&previous, "admin", PASSWORD.into()).await.unwrap();
+    sqlx::query("DROP TABLE xray_observed_usage").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DROP TABLE subscription_access").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DROP TABLE saved_subscriptions").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DELETE FROM _sqlx_migrations WHERE version>=3").execute(previous.sqlite().unwrap()).await.unwrap();
@@ -214,6 +215,8 @@ async fn known_prior_schema_is_restored_into_a_new_file_without_modifying_source
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM saved_subscriptions")
         .fetch_one(restored.sqlite().unwrap()).await.unwrap();
     assert_eq!(count,0);
+    let observed:i64=sqlx::query_scalar("SELECT COUNT(*) FROM xray_observed_usage").fetch_one(restored.sqlite().unwrap()).await.unwrap();
+    assert_eq!(observed,0);
     let hash = auth::hash("dummy fixture password".into()).await.unwrap();
     assert!(auth::authenticate(&restored, "admin", PASSWORD.into(), &hash).await.is_ok());
 }

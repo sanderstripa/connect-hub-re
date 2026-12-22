@@ -218,6 +218,7 @@ jobs:
             -v "$fixture:/fixture:ro" -v "$fixture/xray:/usr/local/bin/xray:ro" \
             -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" \
             connect-hub-re-test python3 /client.py
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /packaging/observed-recovery-smoke.py
           docker rm -f "$box"
       - name: Add the verified guided launcher to the artifact
         run: |

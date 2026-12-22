@@ -84,6 +84,9 @@ async fn postgres_copy_api_runtime_and_reopen(){
         Some(json!({"name":"fixture node","host":"registry-fixture.invalid","port":443}))).await;
     assert_eq!(created_node.status(), StatusCode::CREATED);
     let expected_node: connect_hub_domain::NetworkNode = body(created_node).await;
+    let observed_generation=uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO xray_observed_usage(client_id,generation,uplink_total,downlink_total,uplink_last,downlink_last,sampled_at) VALUES($1,$2,17,29,7,9,10)")
+        .bind(&fixtures[0].1.id).bind(&observed_generation).execute(sqlite.sqlite().unwrap()).await.unwrap();
     let group_id=uuid::Uuid::new_v4().to_string();
     let members=json!([{"connection_id":fixtures[0].0.id,"client_id":fixtures[0].1.id}]).to_string();
     sqlx::query("INSERT INTO saved_subscriptions(slot,id,name,entries) VALUES(1,$1,'fixture group',$2)")
@@ -111,6 +114,10 @@ async fn postgres_copy_api_runtime_and_reopen(){
     let report=data::copy_sqlite_to_postgres(&source,&pg).await.unwrap();
     assert_eq!(report.network_nodes, 1);
     assert_eq!(report.saved_subscriptions, 1);
+    assert_eq!(report.observed_usage_rows, 1);
+    let observed: (String,i64,i64,i64,i64,i64) = sqlx::query_as("SELECT generation,uplink_total,downlink_total,uplink_last,downlink_last,sampled_at FROM xray_observed_usage WHERE client_id=$1")
+        .bind(&fixtures[0].1.id).fetch_one(pg.postgres().unwrap()).await.unwrap();
+    assert_eq!(observed,(observed_generation,17,29,7,9,10));
     assert_eq!(report.subscription_access_not_copied, 1);
     let access_count:i64=sqlx::query_scalar("SELECT count(*) FROM subscription_access").fetch_one(pg.postgres().unwrap()).await.unwrap();
     assert_eq!(access_count,0);

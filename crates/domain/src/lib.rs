@@ -279,6 +279,18 @@ pub struct XrayUsage {
     pub clients: Vec<XrayClientUsage>,
 }
 
+/// Persisted observed lower bound; unobserved traffic may be missing.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ObservedXrayUsage {
+    pub connection_id: String,
+    pub client_id: String,
+    pub connection_name: String,
+    pub client_name: String,
+    pub uplink_observed: Option<u64>,
+    pub downlink_observed: Option<u64>,
+    pub sampled_at: i64,
+}
+
 /// Only returned to the authenticated administrator; never logged.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SudokuKeys {

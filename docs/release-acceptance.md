@@ -60,3 +60,18 @@ Process restart clears these counters; the UI labels this boundary. This
 does not satisfy durable quotas or lifetime-usage accounting. Installed
 acceptance compares real byte totals across all three published protocols,
 an untouched client, and repeated non-reset reads.
+
+The separate saved-observation ledger records a **lower bound**, not billable
+usage or a hard quota. A single background sampler attempts non-reset reads
+approximately every five seconds when published Xray is active. Each sample
+commits atomically, advances only the delta in an unchanged generation,
+and adds only observed bytes in a new generation. It preserves unknown
+directions, rejects counter regressions and integer overflow, and removes
+records with client deletion. At most one persisted row per existing client
+is kept; the administrator readout refuses more than 4096 results instead of
+silently truncating. Previous engine teardown or crashes, data before this
+schema, failed reads, and restoring an older backup can all omit traffic.
+Only one panel process may own the database; concurrent deployment is not
+supported. SQLite snapshots and offline SQLite-to-PostgreSQL copying retain
+the observed lower bound. This neither establishes exact accounting nor
+enables quota policies.

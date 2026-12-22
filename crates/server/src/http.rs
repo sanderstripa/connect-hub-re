@@ -35,6 +35,7 @@ pub struct AppState {
     subscription_fetch_attempts: Mutex<VecDeque<Instant>>,
     host_metrics_slots: Semaphore,
     maintenance_slot: Semaphore,
+    observed_usage_started: std::sync::atomic::AtomicBool,
     host_history: Arc<crate::host_metrics::History>,
     runtime: Mutex<Engines>,
 }
@@ -121,6 +122,7 @@ impl AppState {
             subscription_fetch_attempts: Mutex::new(VecDeque::new()),
             host_metrics_slots: Semaphore::new(2),
             maintenance_slot: Semaphore::new(1),
+            observed_usage_started: std::sync::atomic::AtomicBool::new(false),
             host_history: crate::host_metrics::History::start(),
             runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard),mtproto:mtproto::MtprotoRuntime::new(mtproto),tuic:tuic::TuicRuntime::new(tuic),awg:awg::AwgRuntime::new(awg),hy2:hy2::Hy2Runtime::new(hy2),wg:awg::AwgRuntime::new_wireguard(wg),forward:forward::ForwardRuntime::new(forward)}),
         }))
@@ -222,6 +224,7 @@ fn cookie_header(token: &str, secure: bool, expired: bool) -> Result<HeaderValue
 }
 
 pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
+    arm_observed_usage(&state);
     let api = Router::new()
         .route("/health", get(health))
         .route("/auth/login", post(login))
@@ -249,6 +252,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/subscriptions/import", get(subscription_import))
         .route("/runtime/xray", get(runtime_status).post(runtime_action))
         .route("/runtime/xray/usage", get(xray_usage))
+        .route("/runtime/xray/observed-usage", get(observed_xray_usage))
         .route("/network/vless", get(|state, headers| published_state(state, headers, PublishedKind::Vless))
             .post(|state, headers| seed_published(state, headers, PublishedKind::Vless)))
         .route("/network/trojan", get(|state, headers| published_state(state, headers, PublishedKind::Trojan))
@@ -734,6 +738,31 @@ async fn xray_usage(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Resul
         return Err(ApiError(StatusCode::CONFLICT, "Xray generation changed".into()));
     }
     Ok(Json(Some(result)))
+}
+async fn observed_xray_usage(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Json<Vec<connect_hub_domain::ObservedXrayUsage>>, ApiError> {
+    identity(&s, &headers).await?;
+    Ok(Json(crate::observed_usage::list(&s.db).await?))
+}
+
+fn arm_observed_usage(state: &Arc<AppState>) {
+    use std::sync::atomic::Ordering;
+    if state.observed_usage_started.swap(true, Ordering::AcqRel) { return; }
+    let owner = Arc::downgrade(state);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let Some(s) = owner.upgrade() else { break; };
+            let reader = s.runtime.lock().await.xray.usage_reader();
+            let Some((generation, reader, started_at)) = reader else { continue; };
+            let Ok(sample) = reader.read(started_at).await else { continue; };
+            if !s.runtime.lock().await.xray.usage_is_current(&generation) { continue; }
+            // Only this task writes the ledger, and each sample is fully committed
+            // before the next read. Never compete with process expiry supervision.
+            if crate::observed_usage::record(&s.db, &sample).await.is_err() {
+                tracing::warn!("could not persist observed Xray counters");
+            }
+        }
+    });
 }
 async fn runtime_action(State(s): State<Arc<AppState>>, headers: HeaderMap, Json(action): Json<RuntimeAction>) -> Result<Json<RuntimeStatus>, ApiError> {
     authorize_write(&s,&headers).await?;

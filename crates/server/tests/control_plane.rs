@@ -112,6 +112,9 @@ async fn authentication_origin_and_revocation() {
         StatusCode::UNAUTHORIZED
     );
     let cookie = login(&app).await;
+    assert_eq!(call(&app,"GET","/api/v1/runtime/xray/observed-usage",None,None,None).await.status(),StatusCode::UNAUTHORIZED);
+    let observed:Value=body(call(&app,"GET","/api/v1/runtime/xray/observed-usage",Some(&cookie),None,None).await).await;
+    assert_eq!(observed,json!([]));
     let stored: String = sqlx::query_scalar("SELECT token_hash FROM sessions")
         .fetch_one(db.sqlite().unwrap())
         .await
