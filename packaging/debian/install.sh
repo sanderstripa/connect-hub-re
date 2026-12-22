@@ -101,6 +101,8 @@ if ((guided)); then origin=https://$public_host:$public_port; fi
 exec 9>/run/lock/connect-hub-re-install.lock
 flock -n 9 || die "другой экземпляр установки уже запущен"
 [[ ! -e $state && ! -L $state && ! -e $config && ! -L $config ]] || die "конфигурация или база RE уже имеется; ничего не перезаписываю"
+recovery=/var/lib/connect-hub-re-recovery
+[[ ! -e $recovery && ! -L $recovery ]] || die "найден каталог восстановления RE; ничего не перезаписываю"
 if [[ $(dpkg-query -W -f='${db:Status-Status}' "$name" 2>/dev/null || true) == installed ]] ||
     getent passwd "$name" >/dev/null || getent group "$name" >/dev/null; then
     die "RE или его системная учётная запись уже имеется; установка поверх не поддерживается"
@@ -180,9 +182,17 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
 PYZIP
     fi
 fi
+size=$(stat -c '%s' "$pkg")
+((size > 0 && size <= 100*1024*1024)) || die "размер пакета вне допустимого диапазона"
 printf '%s  %s\n' "${checksum,,}" "$pkg" | sha256sum -c --status || die "контрольная сумма пакета не совпала"
 [[ $(dpkg-deb -f "$pkg" Package) == "$name" && $(dpkg-deb -f "$pkg" Architecture) == amd64 ]] || die "скачан не тот пакет"
-dpkg -i "$pkg"
+# Preserve the exact checked package outside the disposable bootstrap
+# build directory. This root-only archive is never served by the panel.
+mkdir -m 0700 -- "$recovery"
+cache=$(mktemp -d "$recovery/install.XXXXXXXX")
+install -m 0600 -- "$pkg" "$cache/next.deb"
+printf '%s  %s\n' "${checksum,,}" "$cache/next.deb" | sha256sum -c --status || die "не удалось сохранить точный пакет"
+dpkg -i "$cache/next.deb"
 useradd --system --user-group --home-dir "$state" --no-create-home --shell /usr/sbin/nologin "$name"
 install -d -m 0700 -o "$name" -g "$name" "$state"
 install -d -m 0755 "$config"
@@ -235,6 +245,13 @@ else
     printf 'Панель запущена на 127.0.0.1:%s. Открой её через SSH-туннель.\n' "$port"
 fi
 ready=1
+# Only advertise an archive after the installed service and configured
+# frontend answered the verified health checks.
+manifest=$(mktemp "$recovery/.current.XXXXXXXX")
+printf '%s %s\n' "${cache##*/}" "${checksum,,}" >"$manifest"
+sync -f "$manifest"
+mv -T -- "$manifest" "$recovery/current-package"
+sync -f "$recovery"
 
 # These are opt-in host-wide settings and are applied only after panel startup.
 if ((bbr)); then

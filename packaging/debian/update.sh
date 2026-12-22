@@ -13,7 +13,8 @@ config=$config_dir/environment
 bin=/usr/lib/$name/connect-hub
 pkg= hash= previous= prev_hash=
 usage() {
-    echo 'Usage: update.sh --package NEXT.deb --sha256 HASH --rollback-package INSTALLED.deb --rollback-sha256 HASH'
+    echo 'Usage: update.sh --package NEXT.deb --sha256 HASH [--rollback-package INSTALLED.deb --rollback-sha256 HASH]'
+    echo 'Optional explicit rollback is required for legacy installs without a current package cache.'
     echo 'Debian 13 amd64, fresh-install alpha only. Stops only connect-hub-re, never the older Connect Hub.'
 }
 die() { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
@@ -33,8 +34,10 @@ while (($#)); do
     esac
     shift
 done
-[[ -f $pkg && -f $previous ]] || die "нужны готовые .deb новой и установленной версий"
-[[ $hash =~ ^[0-9a-fA-F]{64}$ && $prev_hash =~ ^[0-9a-fA-F]{64}$ ]] || die "нужны две контрольные суммы SHA-256"
+[[ -f $pkg && $hash =~ ^[0-9a-fA-F]{64}$ ]] || die "нужны новый .deb и его SHA-256"
+if [[ -n $previous || -n $prev_hash ]]; then
+    [[ -f $previous && $prev_hash =~ ^[0-9a-fA-F]{64}$ ]] || die "явный пакет отката требует файл и SHA-256"
+fi
 ((EUID == 0)) || die "обновление нужно запустить от root"
 # shellcheck disable=SC1091
 . /etc/os-release
@@ -52,6 +55,38 @@ systemctl is-active --quiet "$service" || die "отдельная служба R
 installed=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$name")
 [[ $installed == "installed "* ]] || die "пакет RE не установлен"
 installed=${installed#installed }
+
+# Read only the fixed root-owned package archive created by this installer
+# or updater. A symlink, malformed manifest, wrong checksum or version
+# cannot select arbitrary files or trigger a service stop.
+current=$recovery/current-package
+has_current=0
+[[ ! -L $recovery ]] || die "недопустимый путь каталога восстановления"
+if [[ -e $recovery ]]; then
+    [[ -d $recovery && $(stat -c '%u:%a' "$recovery") == 0:700 ]] || die "каталог восстановления должен быть закрыт для других пользователей"
+fi
+if [[ -e $current || -L $current ]]; then
+    [[ -f $current && ! -L $current && $(stat -c '%u:%a:%s' "$current") == 0:600:8[0-9] ]] || die "неизвестный указатель текущего пакета"
+    mapfile -t current_rows <"$current"
+    [[ ${#current_rows[@]} == 1 && ${current_rows[0]} =~ ^(install|update)\.([A-Za-z0-9]{8})\ ([0-9a-f]{64})$ ]] || die "неверный указатель текущего пакета"
+    cache_dir=$recovery/${BASH_REMATCH[1]}.${BASH_REMATCH[2]}
+    cache_hash=${BASH_REMATCH[3]}
+    cached=$cache_dir/next.deb
+    [[ -d $cache_dir && ! -L $cache_dir && $(stat -c '%u:%a' "$cache_dir") == 0:700 &&
+       -f $cached && ! -L $cached && $(stat -c '%u:%a' "$cached") == 0:600 ]] || die "неверные права архива текущего пакета"
+    printf '%s  %s\n' "$cache_hash" "$cached" | sha256sum -c --status || die "контрольная сумма сохранённого пакета не совпала"
+    has_current=1
+fi
+if [[ -z $previous ]]; then
+    ((has_current)) || die "нет сохранённого пакета отката; укажи его и SHA-256 явно"
+    previous=$cached prev_hash=$cache_hash
+elif ((has_current)); then
+    [[ ${prev_hash,,} == "$cache_hash" ]] || die "явный пакет отката отличается от сохранённого точного пакета"
+fi
+for archive in "$pkg" "$previous"; do
+    size=$(stat -Lc '%s' "$archive")
+    ((size > 0 && size <= 100*1024*1024)) || die "размер пакета вне допустимого диапазона"
+done
 
 # Only the installer-managed environment declaration, not arbitrary shell code.
 port= origin= active=$state/connect-hub.sqlite seen_db=0
@@ -208,6 +243,23 @@ if [[ ! -e $recovery ]]; then install -d -m 0700 "$recovery"; fi
 tx=$(mktemp -d "$recovery/update.XXXXXXXX")
 phase=prepare
 changed=0
+atomic_current() {
+    local tmp
+    tmp=$(mktemp "$recovery/.current.XXXXXXXX") || return
+    if ! install -m 0600 "$1" "$tmp" || ! sync -f "$tmp" || ! mv -fT -- "$tmp" "$current"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    sync -f "$recovery"
+}
+restore_current() {
+    if ((has_current)); then
+        atomic_current "$tx/previous.current"
+    elif [[ -e $current || -L $current ]]; then
+        # The only manifest this transaction may have created.
+        [[ -f $current && ! -L $current ]] && cmp -s "$current" "$tx/next.current" && rm -- "$current" && sync -f "$recovery"
+    fi
+}
 atomic_env() {
     local tmp
     tmp=$(mktemp "$config_dir/.environment.XXXXXXXX") || return
@@ -229,7 +281,8 @@ recover() {
             atomic_env "$tx/previous.env" &&
             systemctl daemon-reload &&
             start_panel &&
-            wait_for_panel; then
+            wait_for_panel &&
+            restore_current; then
             echo 'Предыдущая версия снова отвечает. Исходная база не заменялась.' >&2
         else
             printf 'Автоматический откат не подтверждён. Пакеты и конфигурация сохранены: %s\n' "$tx" >&2
@@ -253,6 +306,8 @@ done
 [[ $(dpkg-deb -f "$tx/previous.deb" Version) == "$installed" ]] || die "пакет отката не совпадает с установленной версией"
 next=$(dpkg-deb -f "$tx/next.deb" Version)
 dpkg --compare-versions "$next" gt "$installed" || die "новый пакет должен быть новее установленного"
+if ((has_current)); then install -m 0600 "$current" "$tx/previous.current"; fi
+printf '%s %s\n' "${tx##*/}" "${hash,,}" >"$tx/next.current"
 install -m 0600 "$config" "$tx/previous.env"
 printf '%s\n' "$active" >"$tx/previous-database"
 new_db=$state/upgrade-${tx##*.}.sqlite
@@ -271,6 +326,7 @@ atomic_env "$tx/next.env"
 systemctl daemon-reload
 start_panel
 wait_for_panel || die "новая версия не отвечает (journalctl -u $service)"
+atomic_current "$tx/next.current" || die "не удалось сохранить указатель проверенного пакета"
 phase=complete
 printf 'Обновлено: %s. Войди снова: предыдущие сеансы не переносились.\n' "$next"
 printf 'Исходная база сохранена: %s\n' "$active"

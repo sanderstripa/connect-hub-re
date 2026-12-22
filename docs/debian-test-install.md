@@ -52,13 +52,31 @@ values. The previous package is required for rollback even if the new
 package's startup checks fail. The original test build used
 [workflow run 50900100446](https://github.com/sanderstripa/connect-hub-re/actions/runs/50900100446).
 
-Run the pinned copy of `packaging/debian/update.sh` as root after verifying
-its source and the two package digests:
+A fresh installation with the package archive enabled preserves the
+exact checksum-verified installed package in a root-only directory outside
+the service account's data directory. After each verified update the
+current-package pointer changes atomically; an automatic rollback restores
+the preceding pointer and package. Only the installed root-owned updater
+or a separately verified pinned copy runs this operation. With a separately
+verified newer package and digest, the operator can run:
+
+```bash
+bash /usr/lib/connect-hub-re/update.sh --package ./next.deb --sha256 NEW_SHA256
+```
+
+For earlier installations with no package archive, obtain the exact
+previous package and its digest, and run a separately verified pinned
+copy of the newer updater with both package paths instead:
 
 ```bash
 bash update.sh --package ./next.deb --sha256 NEW_SHA256 \
   --rollback-package ./installed.deb --rollback-sha256 INSTALLED_SHA256
 ```
+
+An explicit rollback package must match a valid existing current-package
+archive if one is present. A missing, tampered, symlinked or mismatched
+archive otherwise prevents an implicit update; it is not reconstructed
+from the live filesystem or guessed from a version string.
 
 The check rejects a missing, mismatched or older target before stopping anything.
 It stops only the RE service (and its own HTTPS frontend if configured), creates a dedicated SQLite snapshot with the installed binary and no active sessions, installs the newer package, and starts it using the copy. It verifies the local health endpoint and the original HTTPS address when applicable, without skipping certificate verification. If the startup fails it installs the previous package,
@@ -67,10 +85,14 @@ instance comes back. It never replaces the earlier database or changes BBR,
 swap, SSH, Fail2ban, the original HTTPS configuration and certificate, or the old Connect Hub service. Stop active connection engines before running the updater; the panel and HTTPS frontend restart. Sign in again after successful upgrades. Custom systemd drop-ins and custom HTTPS configurations are refused.
 
 The transaction's two packages, previous environment and old database path
-are retained in a root-only recovery directory; the old database remains in
+are retained in a root-only recovery directory, including earlier
+package archives (no automatic deletion). Monitor disk usage and archive old
+recovery transactions only after verifying a restorable backup; retain the
+current package and the required rollback records. The old database remains in
 the private service data directory. This is automatic rollback for failures
 observed during the update, not crash-proof rollback after host power loss
-or a manual downgrade of changes made later.
+or a manual downgrade of changes made later. This does not yet
+download or publish a release or provide a web-privileged update action.
 
 ## Guided installation and direct HTTPS
 

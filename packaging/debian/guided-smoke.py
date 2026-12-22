@@ -162,10 +162,16 @@ if upgrade_drill:
     def checksum(path):
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
+    pointer = Path("/var/lib/connect-hub-re-recovery/current-package")
+    retained = pointer.read_bytes()
+    assert retained.decode().split()[1] == checksum(old_package)
+
     def upgrade(target, previous, digest=None):
-        return subprocess.run(["bash", "/packaging/update.sh", "--package", str(target),
-            "--sha256", digest or checksum(target), "--rollback-package", str(previous),
-            "--rollback-sha256", checksum(previous)], text=True, capture_output=True, timeout=110)
+        args = ["bash", "/packaging/update.sh", "--package", str(target),
+                "--sha256", digest or checksum(target)]
+        if previous is not None:
+            args += ["--rollback-package", str(previous), "--rollback-sha256", checksum(previous)]
+        return subprocess.run(args, text=True, capture_output=True, timeout=110)
 
     def fresh_login():
         client = urllib.request.build_opener(
@@ -180,6 +186,12 @@ if upgrade_drill:
     before = configuration.read_bytes()
     assert (b"CONNECT_HUB_SUBSCRIPTION_URLS=true" in before.splitlines()) == (publication and not schema_upgrade)
     if schema_upgrade:
+        # Emulate an earlier installer that did not publish a cached package;
+        # the exact old package remains available only through explicit input.
+        pointer.rename(pointer.with_name("fixture-original-package"))
+        refused = upgrade(new_package, None)
+        assert refused.returncode != 0 and "нет сохранённого пакета отката" in refused.stderr
+        assert configuration.read_bytes() == before
         configuration.write_bytes(before + b"CONNECT_HUB_SUBSCRIPTION_URLS=true\n")
         try:
             refused = upgrade(new_package, old_package)
@@ -230,7 +242,7 @@ if upgrade_drill:
         assert frontend.read_bytes() == original_frontend
         print("Guided Debian schema upgrade: failed migrated copy kept separate, exact previous package and schema restored")
 
-    success = upgrade(new_package, old_package)
+    success = upgrade(new_package, old_package if schema_upgrade else None)
     assert success.returncode == 0, (success.stdout, success.stderr)
     try:
         opener.open(origin + "/api/v1/auth/session", timeout=5).close()
@@ -250,7 +262,11 @@ if upgrade_drill:
         verify_schema(old_db, [1, 2])
         assert json.load(opener.open(origin + "/api/v1/subscriptions/saved", timeout=5)) == []
         print("Guided Debian schema upgrade: exact prior binary upgraded schema 2 to 5, old database and HTTPS identity retained")
-    failure = upgrade(bad_package, new_package)
+    current_after = pointer.read_bytes()
+    assert current_after != retained
+    assert current_after.decode().split()[1] == checksum(new_package)
+    failure = upgrade(bad_package, None)
+    assert pointer.read_bytes() == current_after
     assert failure.returncode == 1, (failure.stdout, failure.stderr)
     assert "Предыдущая версия снова отвечает" in failure.stderr
     assert configuration.read_bytes() == upgraded
