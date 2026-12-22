@@ -3,6 +3,7 @@ mod settings;
 mod network;
 mod nodes;
 mod published_vless;
+mod host_metrics;
 use network::LocalNetwork;
 use settings::{Settings, Theme};
 use connect_hub_domain::{
@@ -93,6 +94,7 @@ fn Overview() -> impl IntoView {
     });
     view! {<h1>"Главная"</h1><p class="error" role="alert">{move||error.get()}</p>
         {move||data.get().map(|d|view!{<div class="metrics"><div class="card"><span>"Подключения"</span><strong>{d.connections}</strong></div><div class="card"><span>"Клиенты"</span><strong>{d.clients}</strong></div><div class="card"><span>"Запрошено включение"</span><strong>{d.enabled_connections}</strong></div></div><p class="muted">"Версия "{d.version}</p>})}
+        <host_metrics::HostMetricsCard/>
         <EngineControl name="Xray Core" endpoint="/runtime/xray" sudoku=false/>
         <EngineControl name="Sudoku Core" endpoint="/runtime/sudoku" sudoku=true/>
         <EngineControl name="MTProto · Telemt" endpoint="/runtime/mtproto" sudoku=false/>

@@ -485,3 +485,25 @@ pub struct PublishedVlessState {
 pub struct PublishedVlessProfile {
     pub uri: String,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryUsage {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootFilesystemUsage {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostMetrics {
+    pub sampled_at: i64,
+    /// CPU utilization over the sample interval, in whole percent.
+    pub cpu_busy_percent: Option<u8>,
+    pub memory: Option<MemoryUsage>,
+    pub root_filesystem: Option<RootFilesystemUsage>,
+    pub uptime_seconds: Option<u64>,
+}

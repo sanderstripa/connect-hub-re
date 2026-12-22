@@ -3,3 +3,5 @@
 .export-output{display:flex;flex-direction:column;gap:12px}.export-qr{display:block;width:min(360px,100%);height:auto;align-self:center;image-rendering:pixelated;background:#fff}
 
 .password-form{display:grid;gap:12px;max-width:28rem}.password-form p{margin:0}.password-form button{justify-self:start}
+
+.host-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}.host-metrics dd{margin:0;text-align:right;font-weight:550;overflow-wrap:anywhere}

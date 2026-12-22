@@ -412,6 +412,7 @@ dependencies = [
  "qrcodegen",
  "rand_core",
  "rpassword",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

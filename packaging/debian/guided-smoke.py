@@ -158,6 +158,16 @@ if publication:
 # Older pinned launchers are deliberately checked against their own API.
 # Check the fresh package against its generated password over trusted HTTPS.
 if not bootstrap:
+    for _ in range(3):
+        metrics = json.load(opener.open(origin + "/api/v1/dashboard/host", timeout=5))
+        if metrics["cpu_busy_percent"] is not None:
+            break
+    assert metrics["cpu_busy_percent"] is not None and 0 <= metrics["cpu_busy_percent"] <= 100
+    for name in ("memory", "root_filesystem"):
+        assert 0 <= metrics[name]["available_bytes"] <= metrics[name]["total_bytes"]
+        assert metrics[name]["total_bytes"] > 0
+    assert metrics["uptime_seconds"] > 0
+    print("Installed Debian host metrics: authenticated CPU, memory, root filesystem and uptime")
     independent = urllib.request.build_opener(
         urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context),
         urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))

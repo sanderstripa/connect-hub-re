@@ -640,3 +640,26 @@ async fn password_rotation_requires_origin_and_current_password_then_revokes_eve
         }))).await.status(), expected);
     }
 }
+
+#[tokio::test]
+async fn host_metrics_require_session_and_return_only_aggregate_observations() {
+    let (_directory, app, _) = app().await;
+    let endpoint = "/api/v1/dashboard/host";
+    assert_eq!(call(&app, "GET", endpoint, None, None, None).await.status(), StatusCode::UNAUTHORIZED);
+    let cookie = login(&app).await;
+    let response = call(&app, "GET", endpoint, Some(&cookie), None, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let data: Value = body(response).await;
+    assert_eq!(data.as_object().unwrap().len(), 5);
+    let metrics: connect_hub_domain::HostMetrics = serde_json::from_value(data).unwrap();
+    assert!(metrics.sampled_at > 0);
+    assert!(metrics.cpu_busy_percent.is_none_or(|value| value <= 100));
+    #[cfg(target_os = "linux")]
+    {
+        let memory = metrics.memory.unwrap();
+        assert!(memory.total_bytes > 0 && memory.available_bytes <= memory.total_bytes);
+        let disk = metrics.root_filesystem.unwrap();
+        assert!(disk.total_bytes > 0 && disk.available_bytes <= disk.total_bytes);
+        assert!(metrics.uptime_seconds.is_some());
+    }
+}

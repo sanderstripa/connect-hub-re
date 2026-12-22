@@ -25,3 +25,5 @@ mod network;
 mod nodes;
 
 pub mod snapshot;
+
+mod host_metrics;
