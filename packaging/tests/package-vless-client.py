@@ -2,6 +2,10 @@
 import base64
 import json
 import os
+import socket
+import socketserver
+import struct
+import threading
 from pathlib import Path
 import subprocess
 import time
@@ -51,6 +55,80 @@ config = {
     }}],
 }
 
+def expect_bytes(stream, count):
+    data = b""
+    while len(data) < count:
+        block = stream.recv(count - len(data))
+        if not block:
+            raise EOFError("unexpected client disconnect")
+        data += block
+    return data
+
+
+class RelayDenied(Exception):
+    pass
+
+
+def open_relay(port, target_port):
+    stream = socket.create_connection(("127.0.0.1", port), timeout=3)
+    try:
+        stream.sendall(b"\x05\x01\x00")
+        assert expect_bytes(stream, 2) == b"\x05\x00"
+        stream.sendall(b"\x05\x01\x00\x01" + socket.inet_aton("11.78.0.3") + struct.pack("!H", target_port))
+        version, status, _, address_type = expect_bytes(stream, 4)
+        assert version == 5
+        if status != 0:
+            raise RelayDenied(f"SOCKS connection refused: {status}")
+        count = {1: 4, 4: 16}.get(address_type)
+        if address_type == 3:
+            count = expect_bytes(stream, 1)[0]
+        assert count is not None
+        expect_bytes(stream, count + 2)
+        return stream
+    except Exception:
+        stream.close()
+        raise
+
+
+class Echo(socketserver.BaseRequestHandler):
+    def handle(self):
+        try:
+            while block := self.request.recv(4096):
+                self.request.sendall(block)
+        except ConnectionResetError:
+            pass
+
+
+def check_expiry():
+    deadline = int(Path("/fixture/deadline").read_text())
+    assert time.time() + 2 < deadline, "fixture did not open a stream before expiry"
+    with socketserver.ThreadingTCPServer(("11.78.0.3", 19444), Echo) as echo:
+        worker = threading.Thread(target=echo.serve_forever, daemon=True)
+        worker.start()
+        try:
+            with open_relay(19801, 19444) as stream:
+                stream.sendall(b"pre-expiry-proof")
+                assert expect_bytes(stream, 16) == b"pre-expiry-proof"
+                assert time.time() < deadline
+                stream.settimeout(max(2, deadline + 5 - time.time()))
+                try:
+                    closed = stream.recv(1) == b""
+                except ConnectionResetError:
+                    closed = True
+                assert closed, "stream survived the client expiry"
+                assert time.time() >= deadline - 0.25, "stream closed before expiry"
+            try:
+                with open_relay(19801, 19444) as stream:
+                    stream.sendall(b"stale-key-proof")
+                    assert expect_bytes(stream, 15) != b"stale-key-proof", "expired key relayed traffic"
+            except (RelayDenied, EOFError, ConnectionResetError, BrokenPipeError, TimeoutError):
+                pass
+            print("Installed Debian expiry: living TLS tunnel closed at deadline; expired key could not relay again")
+        finally:
+            echo.shutdown()
+            worker.join(timeout=3)
+
+
 def fetch(port, addr):
     return subprocess.run(["curl", "--noproxy", "", "--proxy", f"socks5://127.0.0.1:{port}",
         "-fsS", "--max-time", "3", addr], text=True, capture_output=True)
@@ -76,6 +154,8 @@ try:
     assert all(process.poll() is None for process in processes)
     assert fetch(19802, address).returncode != 0, "wrong fixture credential relayed traffic"
     print(f"Installed Debian {protocol}: trusted TLS, second host traffic, wrong credential rejected")
+    if os.getenv("CONNECT_HUB_RE_CI_TEST_EXPIRY") == "1":
+        check_expiry()
 finally:
     for process in processes:
         process.terminate()

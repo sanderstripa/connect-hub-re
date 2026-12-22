@@ -124,6 +124,19 @@ if publication:
             assert error.code == 409
         else:
             raise AssertionError("a duplicate published connection was unexpectedly created")
+    expiry_client = None
+    if os.getenv("CONNECT_HUB_RE_CI_TEST_EXPIRY") == "1":
+        assert not bootstrap and protocol == "all"
+        expiry = int(time.time()) + 40
+        connection_id = entries["vless"]["connection_id"]
+        # Add a second VLESS key. The regular key and both other protocols
+        # stay eligible, so this also exercises a mixed-lifetime engine.
+        expiry_client = post(f"/api/v1/connections/{connection_id}/clients", {
+            "name": "Disposable expiring VLESS client", "enabled": True,
+            "expires_at": expiry,
+            "credentials": {"id": "09c58742-ae8c-4950-8a72-9315224c6811"},
+        })
+        Path("/var/tmp/re-ci-expiry-deadline").write_text(str(expiry))
     status = post("/api/v1/runtime/xray", "start")
     assert status["phase"] == "running"
     assert status["active_connections"] == len(entries)
@@ -132,5 +145,12 @@ if publication:
         profile = post(path + kind, None)
         output = Path(f"/var/tmp/re-ci-published-profile-{kind}")
         fd = os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            stream.write(profile["uri"])
+
+    if expiry_client is not None:
+        path = "/api/v1/connections/{connection_id}/clients/{id}/published-vless".format(**expiry_client)
+        profile = post(path, None)
+        fd = os.open("/var/tmp/re-ci-published-profile-expiring", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "w") as stream:
             stream.write(profile["uri"])

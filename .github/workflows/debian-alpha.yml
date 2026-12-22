@@ -165,7 +165,7 @@ jobs:
             install -D -m 0644 /fixture/fullchain.pem "$dir/fullchain.pem"
           '
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_PUBLICATION=1 \
-            -e CONNECT_HUB_RE_CI_PROTOCOL=all \
+            -e CONNECT_HUB_RE_CI_PROTOCOL=all -e CONNECT_HUB_RE_CI_TEST_EXPIRY=1 \
             -e CONNECT_HUB_RE_CI_HOST=panel.fixture.invalid -e CONNECT_HUB_RE_CI_CA=/fixture/ca.crt \
             "$box" python3 /packaging/guided-smoke.py
           for protocol in vless trojan vmess; do
@@ -175,6 +175,13 @@ jobs:
               -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" \
               connect-hub-re-test python3 /client.py
           done
+          docker exec "$box" cat /var/tmp/re-ci-published-profile-expiring > "$fixture/profile"
+          docker exec "$box" cat /var/tmp/re-ci-expiry-deadline > "$fixture/deadline"
+          docker run --rm --network "$net" --ip 11.78.0.3 -e CONNECT_HUB_RE_CI_PROTOCOL=vless \
+            -e CONNECT_HUB_RE_CI_TEST_EXPIRY=1 \
+            -v "$fixture:/fixture:ro" -v "$fixture/xray:/usr/local/bin/xray:ro" \
+            -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" \
+            connect-hub-re-test python3 /client.py
           docker rm -f "$box"
       - name: Add the verified guided launcher to the artifact
         run: |
