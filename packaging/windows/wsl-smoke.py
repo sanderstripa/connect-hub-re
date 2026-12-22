@@ -173,7 +173,8 @@ def verify_https(distro, username, password):
     metrics_url = ORIGIN + "/api/v1/dashboard/host"
     usage_url = ORIGIN + "/api/v1/runtime/xray/usage"
     export_url = ORIGIN + "/api/v1/subscriptions/published/clients"
-    for private_url in (metrics_url, usage_url, export_url):
+    saved_url = ORIGIN + "/api/v1/subscriptions/saved"
+    for private_url in (metrics_url, usage_url, export_url, saved_url):
         try:
             with opener.open(private_url, timeout=10):
                 raise RuntimeError("An installed private endpoint is not protected by login.")
@@ -221,7 +222,7 @@ def verify_https(distro, username, password):
     installed = wsl(distro, "/usr/bin/dpkg-query", "-W", "-f=${Version}", "connect-hub-re").decode().strip()
     if rows["connect-hub-re"]["installed"] != installed:
         raise RuntimeError("The installed package version was not observed by the maintenance API.")
-    if not installed.endswith("+local.git6a115aa914ac"):
+    if not installed.endswith("+local.git2a4ec6a15a95"):
         raise RuntimeError("The native launcher installed an unexpected package source.")
     print("Windows-installed Debian: repeated host history and exact installed package version verified.")
 
@@ -244,6 +245,19 @@ def verify_https(distro, username, password):
         if json.load(res) != {"available": False, "clients": []}:
             raise RuntimeError("The self-signed installation incorrectly enables published exports.")
     print("Windows-installed Debian: managed Caddy, private usage and export boundaries verified.")
+    with opener.open(saved_url, timeout=10) as res:
+        if json.load(res) != []:
+            raise RuntimeError("The fresh installation contains unexpected saved subscriptions.")
+    try:
+        with opener.open(ORIGIN + "/api/v1/subscriptions/import?access=" + "a"*64, timeout=10):
+            raise RuntimeError("The self-signed installation incorrectly enables subscription URL import.")
+    except urllib.error.HTTPError as error:
+        if error.code != 401:
+            raise
+    environment = wsl(distro, "cat", "/etc/connect-hub-re/environment")
+    if b"CONNECT_HUB_SUBSCRIPTION_URLS=" in environment:
+        raise RuntimeError("The self-signed installation enabled subscription URLs.")
+    print("Windows-installed Debian: private saved selections and disabled demo subscription URLs verified.")
 
     timer = "connect-hub-re-backup.timer"
     if wsl(distro, "systemctl", "show", "-p", "UnitFileState", "--value", timer).strip() != b"disabled":
