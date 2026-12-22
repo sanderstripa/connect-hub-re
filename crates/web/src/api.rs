@@ -1,4 +1,4 @@
-use connect_hub_domain::ErrorBody;
+use connect_hub_domain::{ErrorBody, PasswordRotationRequest};
 use gloo_net::http::{Request, Response};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -81,4 +81,20 @@ pub async fn logout() -> Result<(), String> {
     )
     .await?;
     Ok(())
+}
+
+pub async fn rotate_password(input: &PasswordRotationRequest) -> Result<(), String> {
+    let response = Request::post(&path("/auth/password"))
+        .json(input)
+        .map_err(|_| "Не удалось отправить запрос.".to_owned())?
+        .send()
+        .await
+        .map_err(|_| "Нет связи с панелью. Проверьте, действует ли новый пароль.".to_owned())?;
+    match response.status() {
+        204 => Ok(()),
+        400 => Err("Выберите другой пароль длиной от 12 до 1024 байт.".into()),
+        401 => Err("Не удалось подтвердить текущий пароль или сеанс.".into()),
+        429 => Err("Слишком много попыток. Повторите через минуту.".into()),
+        _ => Err("Не удалось подтвердить смену пароля.".into()),
+    }
 }

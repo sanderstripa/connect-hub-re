@@ -1,4 +1,7 @@
-use leptos::prelude::*;
+use crate::api;
+use connect_hub_domain::{Identity, PasswordRotationRequest};
+use leptos::{html, prelude::*};
+use wasm_bindgen_futures::spawn_local;
 
 const KEY: &str = "connect-hub-theme";
 
@@ -42,7 +45,12 @@ impl Theme {
 }
 
 #[component]
-pub(crate) fn Settings(username: String, theme: RwSignal<Theme>) -> impl IntoView {
+pub(crate) fn Settings(
+    username: String,
+    theme: RwSignal<Theme>,
+    session: RwSignal<Option<Identity>>,
+    rotation_notice: RwSignal<bool>,
+) -> impl IntoView {
     let save_failed = RwSignal::new(false);
     let select_theme = move |value| {
         theme.set(value);
@@ -69,7 +77,73 @@ pub(crate) fn Settings(username: String, theme: RwSignal<Theme>) -> impl IntoVie
         <section class="card status" aria-labelledby="account-heading">
             <h2 id="account-heading">"Учётная запись"</h2>
             <p>"Текущий логин: " <strong>{username}</strong></p>
+            <PasswordForm session rotation_notice/>
         </section>
+    }
+}
+
+#[component]
+fn PasswordForm(
+    session: RwSignal<Option<Identity>>,
+    rotation_notice: RwSignal<bool>,
+) -> impl IntoView {
+    let current = NodeRef::<html::Input>::new();
+    let replacement = NodeRef::<html::Input>::new();
+    let confirmation = NodeRef::<html::Input>::new();
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(String::new());
+    view! {
+        <form class="password-form" aria-label="Смена пароля" on:submit=move |event| {
+            event.prevent_default();
+            if busy.get_untracked() { return; }
+            let (Some(current), Some(replacement), Some(confirmation)) =
+                (current.get(), replacement.get(), confirmation.get()) else { return; };
+            let current_password = current.value();
+            let new_password = replacement.value();
+            if new_password != confirmation.value() {
+                error.set("Новые пароли не совпадают.".into());
+                return;
+            }
+            if !(12..=1024).contains(&new_password.len()) {
+                error.set("Новый пароль должен занимать от 12 до 1024 байт.".into());
+                return;
+            }
+            if new_password == current_password {
+                error.set("Новый пароль должен отличаться от текущего.".into());
+                return;
+            }
+            current.set_value("");
+            replacement.set_value("");
+            confirmation.set_value("");
+            busy.set(true);
+            error.set(String::new());
+            spawn_local(async move {
+                let input = PasswordRotationRequest { current_password, new_password };
+                match api::rotate_password(&input).await {
+                    Ok(()) => {
+                        rotation_notice.set(true);
+                        session.set(None);
+                    }
+                    Err(message) => {
+                        let _ = error.try_set(message);
+                        let _ = busy.try_set(false);
+                    }
+                }
+            });
+        }>
+            <p class="muted">"После смены пароля все активные сеансы завершатся."</p>
+            <label>"Текущий пароль"
+                <input node_ref=current name="rotation-current" type="password" autocomplete="current-password" required disabled=move || busy.get()/>
+            </label>
+            <label>"Новый пароль"
+                <input node_ref=replacement name="rotation-new" type="password" autocomplete="new-password" required disabled=move || busy.get()/>
+            </label>
+            <label>"Повторите новый пароль"
+                <input node_ref=confirmation name="rotation-confirmation" type="password" autocomplete="new-password" required disabled=move || busy.get()/>
+            </label>
+            <p class="error" role="alert">{move || error.get()}</p>
+            <button type="submit" class="primary" disabled=move || busy.get()>"Сменить пароль"</button>
+        </form>
     }
 }
 

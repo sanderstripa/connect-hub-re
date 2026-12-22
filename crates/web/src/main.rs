@@ -23,6 +23,7 @@ fn confirm(message: &str) -> bool {
 fn App() -> impl IntoView {
     let session = RwSignal::new(None::<Identity>);
     let pending = RwSignal::new(true);
+    let rotation_notice = RwSignal::new(false);
     let theme = RwSignal::new(Theme::load());
     spawn_local(async move {
         session.set(api::get("/auth/session").await.ok());
@@ -31,13 +32,13 @@ fn App() -> impl IntoView {
     view! {
         <main class="app" class:dark=move||theme.get().is_dark()>
             {move||if pending.get(){view!{<div class="center"><p>"Подключение…"</p></div>}.into_any()}
-            else if let Some(identity)=session.get(){view!{<Panel identity session theme/>}.into_any()}
-            else {view!{<Login session/>}.into_any()}}
+            else if let Some(identity)=session.get(){view!{<Panel identity session theme rotation_notice/>}.into_any()}
+            else {view!{<Login session rotation_notice/>}.into_any()}}
         </main>
     }
 }
 #[component]
-fn Login(session: RwSignal<Option<Identity>>) -> impl IntoView {
+fn Login(session: RwSignal<Option<Identity>>, rotation_notice: RwSignal<bool>) -> impl IntoView {
     let username = RwSignal::new(String::new());
     let password = RwSignal::new(String::new());
     let error = RwSignal::new(String::new());
@@ -45,8 +46,9 @@ fn Login(session: RwSignal<Option<Identity>>) -> impl IntoView {
     view! {<div class="center"><form class="login card" on:submit=move|event|{
         event.prevent_default();if busy.get_untracked(){return;}busy.set(true);error.set(String::new());
         let request=LoginRequest{username:username.get_untracked(),password:password.get_untracked()};password.set(String::new());
-        spawn_local(async move{match api::post("/auth/login",&request).await {Ok(user)=>session.set(Some(user)),Err(e)=>error.set(e)}busy.set(false);});
+        spawn_local(async move{match api::post("/auth/login",&request).await {Ok(user)=>{rotation_notice.set(false);session.set(Some(user));},Err(e)=>error.set(e)}busy.set(false);});
     }><div class="wordmark">"Connect. Hub"</div><p class="muted">"Rust Edition"</p>
+        <Show when=move||rotation_notice.get()><p role="status">"Пароль изменён. Войдите с новым паролем."</p></Show>
         <label>"Логин"<input autocomplete="username" required prop:value=move||username.get() on:input=move|e|username.set(event_target_value(&e))/></label>
         <label>"Пароль"<input type="password" autocomplete="current-password" required prop:value=move||password.get() on:input=move|e|password.set(event_target_value(&e))/></label>
         <p class="error" role="alert">{move||error.get()}</p><button class="primary" disabled=move||busy.get()>{move||if busy.get(){"Вход…"}else{"Войти"}}</button>
@@ -57,6 +59,7 @@ fn Panel(
     identity: Identity,
     session: RwSignal<Option<Identity>>,
     theme: RwSignal<Theme>,
+    rotation_notice: RwSignal<bool>,
 ) -> impl IntoView {
     let page = RwSignal::new("dashboard");
     let username = StoredValue::new(identity.username.clone());
@@ -72,7 +75,7 @@ fn Panel(
         <p class="error" role="alert">{move||error.get()}</p>
         {move||match page.get(){
             "network"=>view!{<LocalNetwork/>}.into_any(),
-            "settings"=>view!{<Settings username=username.get_value() theme/>}.into_any(),
+            "settings"=>view!{<Settings username=username.get_value() theme session rotation_notice/>}.into_any(),
             "connections"=>view!{<Connections/>}.into_any(),
             _=>view!{<Overview/>}.into_any(),
         }}

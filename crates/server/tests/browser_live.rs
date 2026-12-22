@@ -444,6 +444,31 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
             .click("xpath", "//button[normalize-space(.)='Выйти']")
             .await;
         browser.element("css selector", "form.login").await;
+        // Log back in, rotate the generated fixture password from Settings,
+        // then verify sign-out, rejection of the old password and fresh login.
+        const ROTATED: &str = "browser-fixture-rotated-password";
+        browser.type_text("form.login input[autocomplete=username]", "admin").await;
+        browser.type_text("form.login input[autocomplete=current-password]", PASSWORD).await;
+        browser.click("css selector", "form.login button.primary").await;
+        browser.click("xpath", "//button[normalize-space(.)='Настройки']").await;
+        browser.type_text("input[name=rotation-current]", PASSWORD).await;
+        browser.type_text("input[name=rotation-new]", ROTATED).await;
+        browser.type_text("input[name=rotation-confirmation]", "mismatched-fixture-password").await;
+        browser.click("xpath", "//button[normalize-space(.)='Сменить пароль']").await;
+        browser.element("xpath", "//p[@role='alert' and normalize-space(.)='Новые пароли не совпадают.']").await;
+        let confirm = browser.element("css selector", "input[name=rotation-confirmation]").await;
+        browser.request("POST", &format!("/element/{confirm}/clear"), Some(json!({}))).await.unwrap();
+        browser.type_text("input[name=rotation-confirmation]", ROTATED).await;
+        browser.click("xpath", "//button[normalize-space(.)='Сменить пароль']").await;
+        browser.element("xpath", "//p[@role='status' and contains(.,'Пароль изменён')]").await;
+        browser.type_text("form.login input[autocomplete=username]", "admin").await;
+        browser.type_text("form.login input[autocomplete=current-password]", PASSWORD).await;
+        browser.click("css selector", "form.login button.primary").await;
+        browser.element("xpath", "//form[contains(@class,'login')]//p[@role='alert' and normalize-space(.)!='']").await;
+        browser.type_text("form.login input[autocomplete=current-password]", ROTATED).await;
+        browser.click("css selector", "form.login button.primary").await;
+        browser.element("xpath", "//h1[normalize-space(.)='Главная']").await;
+        println!("Browser password rotation: mismatch blocked, old session closed, old password refused, new login verified");
         browser.close().await;
         server.abort();
     })
