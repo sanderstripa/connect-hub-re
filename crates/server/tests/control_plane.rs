@@ -576,6 +576,55 @@ async fn published_trojan_requires_an_explicit_edge_and_its_own_profile_route() 
     assert!(uri.contains("security=tls"));
     assert!(uri.contains("path=%2Fconnect-re%2Ftrojan"));
     assert!(!uri.contains("allowInsecure"));
+    let list_path="/api/v1/subscriptions/published/clients";
+    let export_path="/api/v1/subscriptions/published/export";
+    assert_eq!(call(&app,"GET",list_path,None,None,None).await.status(),StatusCode::UNAUTHORIZED);
+    let expired = data::create_client(&db,&vless.connection_id,connect_hub_domain::ClientDraft{
+        name:"Expired fixture".into(),enabled:true,quota_bytes:None,
+        expires_at:Some(connect_hub_server::now()-1),credentials:json!({"id":"93640058-3f65-43d9-820f-668c361d3055"}),
+    }).await.unwrap();
+    let choices:Value=body(call(&app,"GET",list_path,Some(&cookie),None,None).await).await;
+    assert_eq!(choices["clients"].as_array().unwrap().len(),2);
+    assert!(!choices.to_string().contains(secret));
+    assert!(!choices.to_string().contains(&expired.id));
+    assert_eq!(call(&app,"POST",export_path,Some(&cookie),Some(PUBLIC_ORIGIN),
+        Some(json!({"format":"links","entries":[{"connection_id":vless.connection_id,"client_id":expired.id}]}))).await.status(),StatusCode::NOT_FOUND);
+    let request=json!({"format":"links","entries":[vless.clone(),entry.clone()]});
+    assert_eq!(call(&app,"POST",export_path,None,Some(PUBLIC_ORIGIN),Some(request.clone())).await.status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&app,"POST",export_path,Some(&cookie),Some(ORIGIN),Some(request.clone())).await.status(),StatusCode::FORBIDDEN);
+    let result=call(&app,"POST",export_path,Some(&cookie),Some(PUBLIC_ORIGIN),Some(request.clone())).await;
+    assert_eq!(result.status(),StatusCode::OK);
+    assert_eq!(result.headers()[header::CACHE_CONTROL],"no-store");
+    let result:Value=body(result).await;
+    let expected=format!("{}\n{uri}\n",vless_profile["uri"].as_str().unwrap());
+    assert_eq!(result["data"].as_str(),Some(expected.as_str()));
+    let response:Value=body(call(&app,"POST",export_path,Some(&cookie),Some(PUBLIC_ORIGIN),Some(json!({"format":"base64","entries":[vless.clone(),entry.clone()]}))).await).await;
+    use base64::{Engine as _,engine::general_purpose::STANDARD};
+    assert_eq!(STANDARD.decode(response["data"].as_str().unwrap()).unwrap(),expected.as_bytes());
+    assert_eq!(call(&app,"POST",export_path,Some(&cookie),Some(PUBLIC_ORIGIN),Some(json!({"format":"qr","entries":[vless.clone(),entry.clone()]}))).await.status(),StatusCode::BAD_REQUEST);
+    assert_eq!(call(&app,"POST",export_path,Some(&cookie),Some(PUBLIC_ORIGIN),Some(json!({"format":"links","entries":[entry.clone(),entry.clone()]}))).await.status(),StatusCode::BAD_REQUEST);
+    let single:Value=body(call(&app,"POST",export_path,Some(&cookie),Some(PUBLIC_ORIGIN),Some(json!({"format":"links","entries":[vless.clone()]}))).await).await;
+    assert!(!single["data"].as_str().unwrap().contains(secret));
+    let q:Value=body(call(&app,"POST",export_path,Some(&cookie),Some(PUBLIC_ORIGIN),Some(json!({"format":"qr","entries":[vless.clone()]}))).await).await;
+    let svg=q["data"].as_str().unwrap();
+    assert!(svg.starts_with("<svg") && !svg.contains(vless_profile["uri"].as_str().unwrap()));
+    if std::env::var_os("CONNECT_HUB_QR_TEST").is_some() {
+        let directory=tempfile::tempdir().unwrap();
+        let svg_path=directory.path().join("profile.svg"); let png_path=directory.path().join("profile.png");
+        std::fs::write(&svg_path,svg).unwrap();
+        let width:i32=svg.split("width=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+        let pixels=(width*8).to_string();
+        let rendered=std::process::Command::new("rsvg-convert").args(["-w",&pixels,"-h",&pixels,"-o"]).arg(&png_path).arg(&svg_path).output().unwrap();
+        assert!(rendered.status.success(),"published QR rasterization failed");
+        let decoded=std::process::Command::new("zbarimg").args(["--quiet","--raw"]).arg(&png_path).output().unwrap();
+        assert!(decoded.status.success(),"published QR independent decode failed");
+        assert_eq!(decoded.stdout.strip_suffix(b"\n"),Some(vless_profile["uri"].as_str().unwrap().as_bytes()));
+    }
+    let mut inactive=clients[0].config.clone(); inactive.enabled=false;
+    data::update_client(&db,&entry.connection_id,&entry.client_id,inactive).await.unwrap();
+    // The disabled sole Trojan client makes that enabled listener invalid; the
+    // export must not silently return a stale secret for either selection.
+    assert_ne!(call(&app,"POST",export_path,Some(&cookie),Some(PUBLIC_ORIGIN),Some(request)).await.status(),StatusCode::OK);
 }
 
 #[tokio::test]

@@ -505,6 +505,39 @@ pub struct PublishedVlessProfile {
     pub uri: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublishedSelection {
+    pub connection_id: String,
+    pub client_id: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublishedExportChoice {
+    pub selection: PublishedSelection,
+    pub protocol: Protocol,
+    pub connection_name: String,
+    pub client_name: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublishedExportState {
+    pub available: bool,
+    pub clients: Vec<PublishedExportChoice>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PublishedExportFormat { Links, Base64, Qr }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublishedExportRequest {
+    pub format: PublishedExportFormat,
+    pub entries: Vec<PublishedSelection>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PublishedExport {
+    pub format: PublishedExportFormat,
+    pub data: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryUsage {
     pub total_bytes: u64,

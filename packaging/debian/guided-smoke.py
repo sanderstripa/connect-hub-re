@@ -220,6 +220,23 @@ if publication:
         with os.fdopen(fd, "w") as stream:
             stream.write(profile["uri"])
 
+    if not bootstrap:
+        choices = json.load(opener.open(origin + "/api/v1/subscriptions/published/clients", timeout=5))
+        assert choices["available"]
+        selection = [entries[k] for k in reversed(protocols)]
+        assert all(any(row["selection"] == entry for row in choices["clients"]) for entry in selection)
+        export_url = "/api/v1/subscriptions/published/export"
+        expected = "".join(Path(f"/var/tmp/re-ci-published-profile-{k}").read_text() + "\n" for k in reversed(protocols))
+        for kind in protocols:
+            assert Path(f"/var/tmp/re-ci-published-profile-{kind}").read_text() not in json.dumps(choices)
+        result = post(export_url, {"format": "links", "entries": selection})
+        assert result["data"] == expected
+        import base64
+        result = post(export_url, {"format": "base64", "entries": selection})
+        assert base64.b64decode(result["data"]).decode() == expected
+        result = post(export_url, {"format": "qr", "entries": selection[:1]})
+        assert result["data"].startswith("<svg")
+        print("Installed Debian private published export: exact ordered client links and Base64, single QR, metadata only in choice list")
     if expiry_client is not None:
         path = "/api/v1/connections/{connection_id}/clients/{id}/published-vless".format(**expiry_client)
         profile = post(path, None)

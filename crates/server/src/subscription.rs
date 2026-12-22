@@ -183,3 +183,75 @@ fn qr_svg(payload:&str)->Result<String,Error>{
     svg.push_str("\"/></svg>");
     Ok(svg)
 }
+
+/// Explicit private exports of the existing trusted HTTPS publication routes.
+/// No arbitrary endpoint, public subscription URL, or credentials in the choice list.
+pub(crate) mod published {
+    use super::*;
+    use connect_hub_domain::{PublishedExport, PublishedExportChoice, PublishedExportFormat, PublishedExportRequest, PublishedSelection};
+    use crate::xray::publication::{Kind, Publication};
+
+    fn kind(protocol: Protocol) -> Option<Kind> {
+        match protocol {
+            Protocol::Vless => Some(Kind::Vless),
+            Protocol::Trojan => Some(Kind::Trojan),
+            Protocol::Vmess => Some(Kind::Vmess),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn choices(publication: &Publication, snapshot: &[(Connection, Vec<Client>)], now: i64) -> Result<Vec<PublishedExportChoice>, Error> {
+        let eligible = |c: &Client| c.config.enabled && c.config.expires_at.is_none_or(|t| t > now);
+        if !snapshot.iter().any(|(record, clients)| record.config.enabled && clients.iter().any(eligible)) {
+            return Ok(Vec::new());
+        }
+        publication.plan(snapshot, now).map_err(|_| Error::Invalid)?;
+        let mut result = Vec::new();
+        for (record, clients) in snapshot {
+            if !record.config.enabled || !kind(record.config.protocol).is_some_and(|k| publication.supports(k)) { continue; }
+            for c in clients.iter().filter(|c| eligible(c)) {
+                if c.connection_id != record.id || result.len() >= 4096 { return Err(Error::Size); }
+                result.push(PublishedExportChoice {
+                    selection: PublishedSelection {connection_id: record.id.clone(), client_id: c.id.clone()},
+                    protocol: record.config.protocol, connection_name: record.config.name.clone(), client_name: c.config.name.clone(),
+                });
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn validate(request: &PublishedExportRequest) -> Result<(), Error> {
+        if request.entries.is_empty() || request.entries.len() > MAX_ENTRIES { return Err(Error::Selection); }
+        if request.format == PublishedExportFormat::Qr && request.entries.len() != 1 { return Err(Error::Qr); }
+        let mut distinct = HashSet::new();
+        for e in &request.entries {
+            if e.connection_id.is_empty() || e.client_id.is_empty() || e.connection_id.len() > 128 ||
+                e.client_id.len() > 128 || !distinct.insert((&e.connection_id, &e.client_id)) {
+                return Err(Error::Selection);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn export(publication: &Publication, request: PublishedExportRequest, snapshot: &[(Connection, Vec<Client>)], now: i64) -> Result<PublishedExport, Error> {
+        validate(&request)?;
+        let available = choices(publication, snapshot, now)?;
+        let mut links = Vec::with_capacity(request.entries.len());
+        let mut size = 0usize;
+        for entry in &request.entries {
+            let item = available.iter().find(|item| item.selection == *entry).ok_or(Error::NotFound)?;
+            let p = publication.profile_for(kind(item.protocol).ok_or(Error::Unsupported)?, snapshot,
+                &entry.connection_id, &entry.client_id, now).map_err(|_| Error::Invalid)?;
+            if p.uri.chars().any(|c| c.is_whitespace() || c.is_control()) { return Err(Error::Invalid); }
+            size = size.checked_add(p.uri.len() + 1).ok_or(Error::Size)?;
+            if size > MAX_OUTPUT / 2 { return Err(Error::Size); }
+            links.push(p.uri);
+        }
+        let data = match request.format {
+            PublishedExportFormat::Qr => qr_svg(&links[0])?,
+            PublishedExportFormat::Links => links.join("\n") + "\n",
+            PublishedExportFormat::Base64 => STANDARD.encode(links.join("\n") + "\n"),
+        };
+        Ok(PublishedExport {format:request.format, data})
+    }
+}

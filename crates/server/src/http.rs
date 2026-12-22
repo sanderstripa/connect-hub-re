@@ -222,6 +222,8 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/network/nodes", get(network_nodes).post(network_node_create))
         .route("/network/nodes/{id}", axum::routing::put(network_node_update).delete(network_node_delete))
         .route("/subscriptions/export",post(subscription_export))
+        .route("/subscriptions/published/clients",get(published_export_clients))
+        .route("/subscriptions/published/export",post(published_export))
         .route("/runtime/xray", get(runtime_status).post(runtime_action))
         .route("/runtime/xray/usage", get(xray_usage))
         .route("/network/vless", get(|state, headers| published_state(state, headers, PublishedKind::Vless))
@@ -931,6 +933,35 @@ async fn subscription_export(State(s):State<Arc<AppState>>,headers:HeaderMap,Jso
             _=>StatusCode::BAD_REQUEST,
         };
         ApiError(status,e.to_string())
+    })?;
+    Ok(Json(result))
+}
+
+async fn published_export_clients(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Json<connect_hub_domain::PublishedExportState>, ApiError> {
+    identity(&s, &headers).await?;
+    let mut engines = s.runtime.lock().await;
+    if engines.xray.publication().is_none() {
+        return Ok(Json(connect_hub_domain::PublishedExportState {available: false, clients: Vec::new()}));
+    }
+    let snapshot = data::runtime_snapshot(&s.db).await?;
+    let now = engines.xray.publication_now();
+    let publication = engines.xray.publication().ok_or_else(|| ApiError::internal())?;
+    let clients = subscription::published::choices(publication, &snapshot, now)
+        .map_err(|e| ApiError(StatusCode::CONFLICT, e.to_string()))?;
+    Ok(Json(connect_hub_domain::PublishedExportState {available:true, clients}))
+}
+
+async fn published_export(State(s): State<Arc<AppState>>, headers: HeaderMap, Json(request): Json<connect_hub_domain::PublishedExportRequest>) -> Result<Json<connect_hub_domain::PublishedExport>, ApiError> {
+    authorize_write(&s, &headers).await?;
+    subscription::published::validate(&request).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let _slot = s.subscription_slot.try_acquire().map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "another profile export is in progress".into()))?;
+    let mut engines = s.runtime.lock().await;
+    let snapshot = data::runtime_snapshot(&s.db).await?;
+    let now = engines.xray.publication_now();
+    let publication = engines.xray.publication().ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
+    let result = subscription::published::export(publication, request, &snapshot, now).map_err(|e| {
+        let status = if matches!(e, subscription::Error::NotFound) {StatusCode::NOT_FOUND} else {StatusCode::BAD_REQUEST};
+        ApiError(status, e.to_string())
     })?;
     Ok(Json(result))
 }

@@ -1,0 +1,116 @@
+use crate::{api, qr_image_url};
+use connect_hub_domain::{PublishedExport, PublishedExportFormat as Format, PublishedExportRequest, PublishedExportState, PublishedSelection};
+use leptos::prelude::*;
+use wasm_bindgen_futures::spawn_local;
+
+#[component]
+pub(crate) fn PublishedExportCard() -> impl IntoView {
+    let state = RwSignal::new(None::<PublishedExportState>);
+    let selection = RwSignal::new(Vec::<PublishedSelection>::new());
+    let format = RwSignal::new(Format::Links);
+    let output = RwSignal::new(None::<PublishedExport>);
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(String::new());
+    let refresh = move || {
+        if busy.get_untracked() { return; }
+        busy.set(true);
+        error.set(String::new());
+        selection.set(Vec::new());
+        output.set(None);
+        state.set(None);
+        spawn_local(async move {
+            match api::get::<PublishedExportState>("/subscriptions/published/clients").await {
+                Ok(data) => { let _ = state.try_set(Some(data)); }
+                Err(message) => { let _ = error.try_set(message); }
+            }
+            let _ = busy.try_set(false);
+        });
+    };
+    refresh();
+
+    let generate = move |_| {
+        if busy.get_untracked() { return; }
+        let entries = selection.get_untracked();
+        if entries.is_empty() || entries.len() > 16 || (format.get_untracked() == Format::Qr && entries.len() != 1) { return; }
+        let request = PublishedExportRequest {format:format.get_untracked(), entries};
+        busy.set(true);
+        error.set(String::new());
+        output.set(None);
+        spawn_local(async move {
+            match api::post::<PublishedExport,_>("/subscriptions/published/export", &request).await {
+                Ok(value) => { let _ = output.try_set(Some(value)); }
+                Err(message) => { let _ = error.try_set(message); }
+            }
+            let _ = busy.try_set(false);
+        });
+    };
+    view! {
+        <section class="card status" aria-labelledby="published-export-heading">
+            <div class="section-heading">
+                <h2 id="published-export-heading">"Экспорт клиентов HTTPS"</h2>
+                <button type="button" disabled=move || busy.get() on:click=move |_| refresh()>"Обновить список"</button>
+            </div>
+            <p class="muted">"Выберите до 16 клиентов, ссылки формируются в порядке выбора. Это приватный экспорт, не постоянный URL подписки."</p>
+            <p class="error" role="alert">{move || error.get()}</p>
+            {move || state.get().map(|data| {
+                if !data.available {
+                    return view!{<p class="muted" data-published-export-unavailable="true">"Публикация через доверенный HTTPS не настроена."</p>}.into_any();
+                }
+                if data.clients.is_empty() {
+                    return view!{<p class="muted">"Нет подходящих действующих клиентов."</p>}.into_any();
+                }
+                view!{
+                    <div class="component-block">
+                        {data.clients.into_iter().map(|item| {
+                            let key = item.selection.clone();
+                            let checked = key.clone();
+                            let disabled = key.clone();
+                            let id = key.client_id.clone();
+                            view!{
+                                <label class="check" data-published-export-client=id>
+                                    <input type="checkbox" prop:checked=move || selection.get().contains(&checked)
+                                        disabled=move || busy.get() || (selection.get().len() >= 16 && !selection.get().contains(&disabled))
+                                        on:change=move |e| {
+                                            let enabled = event_target_checked(&e);
+                                            selection.update(|rows| {
+                                                if enabled && rows.len() < 16 && !rows.contains(&key) { rows.push(key.clone()); }
+                                                if !enabled { rows.retain(|entry| entry != &key); }
+                                            });
+                                            if selection.get_untracked().len() != 1 && format.get_untracked() == Format::Qr { format.set(Format::Links); }
+                                            output.set(None);
+                                        }/>
+                                    {format!("{} · {} · {}", item.protocol.name(),item.connection_name,item.client_name)}
+                                </label>
+                            }
+                        }).collect_view()}
+                    </div>
+                    <p class="muted">{move || format!("Выбрано: {} из 16", selection.get().len())}</p>
+                    <label>"Формат"
+                        <select disabled=move || busy.get() prop:value=move || match format.get(){ Format::Links => "links", Format::Base64 => "base64", Format::Qr => "qr"}
+                            on:change=move |e| {
+                                format.set(match event_target_value(&e).as_str(){ "base64"=>Format::Base64, "qr" if selection.get_untracked().len()==1=>Format::Qr, _=>Format::Links});
+                                output.set(None);
+                            }>
+                            <option value="links">"Ссылки"</option>
+                            <option value="base64">"Base64"</option>
+                            <option value="qr" disabled=move || selection.get().len()!=1>"QR-код одного клиента"</option>
+                        </select>
+                    </label>
+                    <div class="actions">
+                        <button class="primary" type="button" disabled=move || busy.get() || selection.get().is_empty() on:click=generate>"Экспортировать выбранных"</button>
+                    </div>
+                }.into_any()
+            })}
+            {move || output.get().map(|value| view!{
+                <div class="export-output">
+                    <p class="muted">"Данные содержат ключи доступа. Передавайте их только владельцам выбранных устройств."</p>
+                    {if value.format == Format::Qr {
+                        view!{<img class="export-qr" alt="QR-код выбранного клиента HTTPS" src=qr_image_url(&value.data)/>}.into_any()
+                    } else {
+                        view!{<label>"Данные"<textarea readonly rows="6" prop:value=value.data/></label>}.into_any()
+                    }}
+                </div>
+            })}
+        </section>
+    }
+}

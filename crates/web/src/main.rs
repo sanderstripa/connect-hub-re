@@ -3,6 +3,7 @@ mod settings;
 mod network;
 mod nodes;
 mod published_vless;
+mod published_export;
 mod host_metrics;
 mod maintenance;
 mod xray_usage;
