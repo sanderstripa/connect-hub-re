@@ -1,5 +1,6 @@
 //! Independent Hysteria2 adapter to the Rust Shoes CLI, pinned protocol contract 0.3.8.
-//! Local-only listeners and an operator-specified, default-deny test target allowlist.
+//! Local fixture mode or one explicitly managed endpoint with a default-deny allowlist.
+pub mod managed;
 use connect_hub_domain::{Client,Connection,Protocol,RuntimeAction,RuntimePhase,RuntimeStatus,Hy2Credentials,Hy2Profile,Hy2ProfileRequest,Hy2UserStats};
 use rand_core::{OsRng,RngCore};
 use serde::Deserialize;
@@ -19,8 +20,9 @@ pub struct Hy2Options{
     pub binary:PathBuf,
     pub certificate:PathBuf,
     pub private_key:PathBuf,
-    /// Explicit local fixture destinations only, supplied by the operator.
+    /// Exact literal destinations supplied by the operator.
     pub local_targets:Vec<SocketAddr>,
+    pub managed:Option<managed::Endpoint>,
 }
 fn true_value()->bool{true}
 fn default_connections()->u32{64}
@@ -94,9 +96,16 @@ struct Candidate{
 }
 impl Candidate{
     fn new(r:&Connection,clients:&[Client],now:i64)->Result<Self>{
-        if !r.config.listen.is_loopback()||r.config.port==0{return Err("Hysteria2 requires a loopback listener at this stage".into());}
+        Self::with_endpoint(r, clients, now, None)
+    }
+    fn with_endpoint(r:&Connection,clients:&[Client],now:i64,endpoint:Option<&managed::Endpoint>)->Result<Self>{
+        let bind = SocketAddr::new(r.config.listen,r.config.port);
+        if match endpoint { Some(e) => bind != e.listen, None => !r.config.listen.is_loopback() || r.config.port == 0 } {
+            return Err("Hysteria2 listener is outside the configured endpoint policy".into());
+        }
         if clients.len()>512{return Err("Hysteria2 client inventory limit exceeded".into());}
         let settings=Settings::parse(r)?;
+        if endpoint.is_some_and(|e| settings.sni != e.sni) { return Err("Hysteria2 TLS name differs from managed endpoint".into()); }
         let mut active=clients.iter().filter(|c|eligible(c,now));
         let c=active.next().ok_or("no enabled Hysteria2 client")?;
         // Never combine accounts or silently drop enabled users.
@@ -125,6 +134,7 @@ impl Candidate{
     }
 }
 fn checked_options(o:&Hy2Options)->Result<Hy2Options>{
+    if o.managed.is_some() { managed::check_files(o)?; return Ok(o.clone()); }
     fn regular(p:&Path)->Result<PathBuf>{
         let p=p.canonicalize().map_err(|_|"Hysteria2 operator file unavailable")?;
         if !p.is_file(){return Err("Hysteria2 operator path is not a regular file".into());}Ok(p)
@@ -139,7 +149,7 @@ fn checked_options(o:&Hy2Options)->Result<Hy2Options>{
     if o.local_targets.is_empty()||o.local_targets.len()>16||o.local_targets.iter().any(|a|!a.is_ipv4()||!a.ip().is_loopback()||a.port()==0||!seen.insert(*a)){
         return Err("Hysteria2 requires 1–16 distinct operator-approved IPv4 loopback test destinations".into());
     }
-    Ok(Hy2Options{binary,certificate,private_key,local_targets:o.local_targets.clone()})
+    Ok(Hy2Options{binary,certificate,private_key,local_targets:o.local_targets.clone(),managed:None})
 }
 struct Prepared{
     dir:TempDir,config:PathBuf,socket:PathBuf,token:Zeroizing<String>,
@@ -274,21 +284,33 @@ impl Hy2Runtime{
         let mut rows=Vec::new();
         for r in &self.active{rows.push(r.stats().await?);}Ok(rows)
     }
+    pub async fn profile_for(&self,r:&Connection,clients:&[Client],client:&Client,request:&Hy2ProfileRequest,now:i64)->Result<Hy2Profile>{
+        let endpoint=self.options.as_ref().and_then(|o|o.managed.as_ref());
+        Candidate::with_endpoint(r,clients,now,endpoint)?;
+        if let Some(e)=endpoint {
+            if request.server_host != e.sni { return Err("managed Hysteria2 profile requires the configured hostname".into()); }
+            let o=self.options.as_ref().ok_or("managed Hysteria2 unavailable")?;
+            managed::check_files(o)?;
+            managed::check_trust(o).await?;
+        }
+        profile(r,client,request,now)
+    }
     pub async fn action(&mut self,db:&Store,action:RuntimeAction)->Result<RuntimeStatus>{
         self.status();
         let options=self.options.clone().ok_or("Hysteria2 executable, TLS and local targets are not configured")?;
         if matches!(action,RuntimeAction::Stop){self.stop_all().await?;self.clear(RuntimePhase::Stopped,None);return Ok(self.status());}
         #[cfg(not(unix))]{return Err("Hysteria2 local runtime requires Unix".into());}
         let o=checked_options(&options)?;
+        if o.managed.is_some(){managed::check_trust(&o).await?;}
         if matches!(action,RuntimeAction::Start)&&self.running(){return Err("Hysteria2 already running".into());}
         let rows=crate::data::runtime_snapshot(db).await.map_err(|_|"cannot read Hysteria2 configuration")?;
         let mut candidates=Vec::new();
         let mut tokens=HashSet::new();
         for (r,clients) in rows.iter().filter(|(r,_)|r.config.enabled&&r.config.protocol==Protocol::Hysteria2){
-            if candidates.len()>=MAX_LISTENERS{return Err("Hysteria2 local listener limit exceeded".into());}
+            if candidates.len()>=if o.managed.is_some(){1}else{MAX_LISTENERS}{return Err("Hysteria2 local listener limit exceeded".into());}
             if rows.iter().any(|(other,_)|other.id!=r.id&&other.config.enabled&&other.config.port==r.config.port){return Err("Hysteria2 port conflicts with another enabled connection".into());}
             if o.local_targets.iter().any(|a|a.port()==r.config.port){return Err("Hysteria2 target port conflicts with a configured listener".into());}
-            let c=Candidate::new(r,clients,crate::now())?;
+            let c=Candidate::with_endpoint(r,clients,crate::now(),o.managed.as_ref())?;
             if !tokens.insert(<[u8;32]>::from(Sha256::digest(c.auth.as_bytes()))){return Err("duplicate Hysteria2 authentication token across listeners".into());}
             candidates.push(c);
         }
@@ -304,7 +326,7 @@ impl Hy2Runtime{
                 Err(e)=>{let _=self.stop_all().await;self.clear(RuntimePhase::Failed,Some(e.clone()));return Err(e);}
             }
         }
-        self.status=RuntimeStatus{phase:RuntimePhase::Running,active_connections:self.active.len(),started_at:Some(crate::now()),message:Some("Hysteria2 local UDP listeners and private controllers observed; one client per listener".into())};
+        self.status=RuntimeStatus{phase:RuntimePhase::Running,active_connections:self.active.len(),started_at:Some(crate::now()),message:Some(if o.managed.is_some(){"Hysteria2 managed UDP endpoint and private controller observed; one client"}else{"Hysteria2 local UDP listeners and private controllers observed; one client per listener"}.into())};
         Ok(self.status())
     }
 }

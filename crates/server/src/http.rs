@@ -948,12 +948,11 @@ async fn hy2_credentials(State(s):State<Arc<AppState>>,headers:HeaderMap)->Resul
 }
 async fn hy2_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,client)):Path<(String,String)>,Json(request):Json<Hy2ProfileRequest>)->Result<Json<Hy2Profile>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let _runtime=s.runtime.lock().await;
+    let runtime=s.runtime.lock().await;
     let record=data::get_connection(&s.db,&id).await?;
     let peers=data::list_clients(&s.db,&id).await?;
-    hy2::validate_profile_account(&record,&peers,crate::now()).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?;
     let client=peers.iter().find(|c|c.id==client).ok_or_else(||ApiError(StatusCode::NOT_FOUND,"record not found".into()))?;
-    Ok(Json(hy2::profile(&record,client,&request,crate::now()).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?))
+    Ok(Json(runtime.hy2.profile_for(&record,&peers,client,&request,crate::now()).await.map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?))
 }
 async fn wg_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<RuntimeStatus>,ApiError>{
     identity(&s,&headers).await?;

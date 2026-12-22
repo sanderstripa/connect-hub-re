@@ -250,6 +250,50 @@ jobs:
             -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" \
             connect-hub-re-test python3 /client.py
           docker rm -f "$box"
+      - name: Verify root-configured Hysteria2 with a separate native client on an isolated network
+        run: |
+          fixture=$(mktemp -d)
+          net=re-package-hy2-test
+          box=re-package-hy2-host
+          trap 'docker exec "$box" journalctl -u connect-hub-re --no-pager || true; docker rm -f "$box" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
+          curl -fsSL https://github.com/cfal/shoes/releases/download/v0.3.8/shoes-x86_64-unknown-linux-musl.tar.gz -o "$fixture/shoes.tar.gz"
+          echo "83a31e39a622b0a28d74b8c73488bb8aa42b1758251b355685f65c80f484e5a6  $fixture/shoes.tar.gz" | sha256sum --check
+          tar -xzf "$fixture/shoes.tar.gz" -C "$fixture" shoes
+          echo "e075705f17f9fb553d1304a727c8f0aeabc9f810d29be778105cba7e53573eda  $fixture/shoes" | sha256sum --check
+          curl -fsSL https://github.com/HyNetworks/hysteria/releases/download/app/v2.14.1/hysteria-linux-amd64 -o "$fixture/hy2-client"
+          echo "365d2ad2c8c3c5318930ed85f9ed2c204154af4159da327d44253f66fc200115  $fixture/hy2-client" | sha256sum --check
+          chmod 755 "$fixture/shoes" "$fixture/hy2-client"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Disposable Hysteria2 Test CA' \
+            -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+            -keyout "$fixture/ca.key" -out "$fixture/ca.crt"
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=hy2.fixture.invalid' \
+            -keyout "$fixture/server.key" -out "$fixture/request.csr"
+          printf '%s\n' 'subjectAltName=DNS:hy2.fixture.invalid' 'basicConstraints=critical,CA:FALSE' \
+            'keyUsage=critical,digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' \
+            'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid,issuer' > "$fixture/leaf.ext"
+          openssl x509 -req -days 1 -in "$fixture/request.csr" -CA "$fixture/ca.crt" -CAkey "$fixture/ca.key" \
+            -CAcreateserial -extfile "$fixture/leaf.ext" -out "$fixture/leaf.pem"
+          cat "$fixture/leaf.pem" "$fixture/ca.crt" > "$fixture/fullchain.pem"
+          rm -- "$fixture/ca.key"
+          docker network create --internal --subnet 11.78.1.0/28 "$net"
+          docker run -d --name "$box" --privileged --cgroupns=private --network "$net" --ip 11.78.1.2 \
+            --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" -v "$fixture:/fixture:ro" \
+            -v "$PWD/packaging/debian:/packaging:ro" -v "$PWD/packaging/tests:/tests:ro" \
+            connect-hub-re-test /sbin/init
+          for i in {1..20}; do
+            docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec "$box" systemctl disable --now caddy.service || true
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /packaging/installer-smoke.py
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-host.py prepare
+          mkdir "$fixture/client"
+          cp "$fixture/ca.crt" "$fixture/hy2-client" "$fixture/client/"
+          (umask 077; docker exec "$box" cat /var/tmp/re-hy2-profile > "$fixture/client/profile")
+          docker run --rm --network "$net" --ip 11.78.1.3 --add-host hy2.fixture.invalid:11.78.1.2 \
+            -v "$fixture/client:/fixture:ro" -v "$PWD/packaging/tests/package-hy2-client.py:/client.py:ro" \
+            connect-hub-re-test python3 /client.py
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-host.py verify
       - name: Add the verified guided launcher to the artifact
         run: |
           install -m 0644 packaging/debian/install.sh out/install-guided.sh

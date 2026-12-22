@@ -115,6 +115,9 @@ enum Command {
         /// Explicit local test destination(s), not exposed as panel configuration.
         #[arg(long, requires="hy2_binary")]
         hy2_local_target: Vec<SocketAddr>,
+        /// Root-owned explicit Hysteria2 endpoint policy and dedicated trusted TLS files.
+        #[arg(long,env="CONNECT_HUB_HY2_MANAGED",conflicts_with_all=["hy2_binary","hy2_cert","hy2_key","hy2_local_target"])]
+        hy2_managed: bool,
 
         /// Trusted Rust CLI for standard WireGuard, with isolated-network acknowledgement.
         #[arg(long, requires_all=["wg_ip_binary","allow_wg_isolated_network"])]
@@ -289,7 +292,7 @@ async fn main() -> anyhow::Result<()> {
             telemt_binary,
             tuic_binary,tuic_cert,tuic_key,allow_tuic_local_destinations,
             awg_binary,awg_ip_binary,allow_awg_isolated_network,
-            hy2_binary,hy2_cert,hy2_key,hy2_local_target,
+            hy2_binary,hy2_cert,hy2_key,hy2_local_target,hy2_managed,
             wg_binary,wg_ip_binary,allow_wg_isolated_network,forward_local_target,
         } => {
             anyhow::ensure!(
@@ -316,9 +319,10 @@ async fn main() -> anyhow::Result<()> {
                 (None,None,false)=>None,
                 _=>anyhow::bail!("AWG requires trusted executable paths and explicit isolated-network permission"),
             };
-            let hy2=match (hy2_binary,hy2_cert,hy2_key){
-                (Some(binary),Some(certificate),Some(private_key)) if !hy2_local_target.is_empty()=>Some(connect_hub_server::hy2::Hy2Options{binary,certificate,private_key,local_targets:hy2_local_target}),
-                (None,None,None) if hy2_local_target.is_empty()=>None,
+            let hy2=match (hy2_binary,hy2_cert,hy2_key,hy2_managed){
+                (Some(binary),Some(certificate),Some(private_key),false) if !hy2_local_target.is_empty()=>Some(connect_hub_server::hy2::Hy2Options{binary,certificate,private_key,local_targets:hy2_local_target,managed:None}),
+                (None,None,None,false) if hy2_local_target.is_empty()=>None,
+                (None,None,None,true) if hy2_local_target.is_empty()=>Some(connect_hub_server::hy2::managed::load().map_err(anyhow::Error::msg)?),
                 _=>anyhow::bail!("Hysteria2 requires a trusted binary, TLS files and explicit local targets"),
             };
             let wg=match (wg_binary,wg_ip_binary,allow_wg_isolated_network){

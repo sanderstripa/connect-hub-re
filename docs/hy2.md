@@ -13,8 +13,39 @@ The independent Rust Shoes CLI is an operator-supplied executable. The integrati
 
 Configure the development server with `--hy2-binary`, `--hy2-cert`, `--hy2-key` (owner-only permissions), and one to sixteen distinct `--hy2-local-target IP:PORT` arguments. Start is manual. Use disposable fixtures, not a running production installation.
 
+## Explicit managed endpoint (development acceptance)
+
+A separate opt-in Linux mode uses `CONNECT_HUB_HY2_MANAGED=true` (or
+`serve --hy2-managed`). It is not enabled by the installer. It cannot be
+combined with the local fixture options. An operator must provision the
+checksum-pinned Shoes executable at `/usr/lib/connect-hub-re/shoes` and
+the root-controlled configuration under `/etc/connect-hub-re/hy2/`:
+`publication.json`, `server.pem` (full chain), and `server.key` (0640,
+root owned and group readable only by the service's effective group).
+The JSON contains one exact non-reserved IPv4 listener (port >=1024),
+its lowercase certificate hostname and one to sixteen distinct literal
+IPv4 destination IP/port pairs. No arbitrary rule strings or wildcard
+listeners are supported. The binary checksum, root-controlled canonical
+paths and fixed permissions are verified. Launch and the direct profile
+endpoint require system-trusted hostname verification; the operator must
+maintain the certificate and key. The browser cannot change this policy.
+The default-deny destination policy remains in effect.
+
+The service must remain unprivileged with an operator-controlled network
+policy for this endpoint. The package does not configure a public
+firewall, modify existing listeners, renew dedicated TLS files or automate
+managed endpoint deployment/upgrade. The existing managed updater rejects
+this custom service environment instead of silently changing it.
+A disposable installed-package test explicitly allows only one separate
+fixture host through the service's otherwise default-deny IP policy, and
+requires real TCP/UDP using the exact native URI, incorrect token/name/CA
+rejection, denied unlisted and private targets, real counters and shutdown.
+This does not establish public Internet availability. The direct Hysteria2
+profile requires the configured hostname; general subscription export
+remains local-mode only.
+
 ## Unimplemented
 
-Public exposure and deployment policy, multiple accounts per port, server obfuscation and Brutal congestion parity, full routing and certificate automation, durable traffic counters, quotas, scheduled expiry and full external client matrix. The pinned server implements CUBIC; settings not supported by this adapter are rejected. The controller counts proxied flows rather than devices; byte counts are per running process.
+Automatic public exposure and managed deployment/upgrade lifecycle, multiple accounts per port, server obfuscation and Brutal congestion parity, full routing and certificate automation, durable traffic counters, quotas, scheduled expiry and full external client matrix. The pinned server implements CUBIC; settings not supported by this adapter are rejected. The controller counts proxied flows rather than devices; byte counts are per running process.
 
 CI pins the server and independent native reference-client checksums, generates a disposable TLS CA, exercises TCP/UDP echo, denies unspecified targets, rejects wrong token/CA/SNI and cross-listener credentials, checks per-listener counters and process lifecycle within a loopback-only network namespace. A successful test is evidence for this limited contract, not production readiness.

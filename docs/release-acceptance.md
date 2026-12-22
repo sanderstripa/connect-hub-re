@@ -99,3 +99,16 @@ must import the exact link with an independent trusted TLS client,
 relay actual TCP traffic and reject incorrect credentials and access
 to the private panel backend. A local handshake probe alone does not
 establish installed traffic acceptance.
+
+### Explicit Hysteria2 endpoint
+
+The optional root-owned single endpoint policy in [Hysteria2](hy2.md)
+keeps the normal package installer and local fixture mode unchanged.
+The dedicated certificate must be system trusted for the exact configured
+name; the browser cannot select a different interface, port, or target
+ACL. The installed acceptance fixture must test the actual native URI
+from a separate container on an internal-only network, real TCP and UDP,
+rejected authentication/TLS failures and unlisted/private targets, actual
+byte counters and listener shutdown. This is a bounded development
+deployment stage, not automated public exposure, unrestricted Internet
+routing, managed certificate renewal, or a supported update lifecycle.

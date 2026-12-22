@@ -138,7 +138,7 @@ async fn real_hy2_tcp_udp_tls_auth_stats_and_lifecycle(){
     let (udp_target,udp_task)=echo_udp().await;
     let (blocked,blocked_task)=echo_tcp().await;
     let db=data::open(&dir.path().join("db.sqlite")).await.unwrap();auth::create_admin(&db,"admin",PASSWORD.into()).await.unwrap();
-    let options=Hy2Options{binary:server_bin,certificate,private_key,local_targets:vec![tcp_target,udp_target]};
+    let options=Hy2Options{binary:server_bin,certificate,private_key,local_targets:vec![tcp_target,udp_target],managed:None};
     let app=http::router(http::AppState::with_hy2(db,ORIGIN.into(),None,None,false,None,None,None,Some(options)).await.unwrap(),None);
     let cookie=login(&app).await;
     let mut ports=Vec::new();let mut users=Vec::new();let mut paths=Vec::new();

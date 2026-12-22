@@ -345,7 +345,7 @@ fn ConnectionEditor(
         <button type="button" on:click=move|_|{if settings.get_untracked().trim()=="{}"||confirm("Заменить JSON настроек шаблоном DokodemoDoor?"){settings.set(serde_json::to_string_pretty(&serde_json::json!({"address":"127.0.0.1","port":8081,"network":"tcp,udp","max_flows":16})).unwrap_or_default());}}>"Шаблон DokodemoDoor"</button>
       })}else{None}}
       {move||if protocol.get()=="hysteria2"{Some(view!{
-        <p class="muted">"Hysteria2: локальный UDP-порт, один включённый клиент на порт, обязательная проверка TLS. Укажите SNI сертификата."</p>
+        <p class="muted">"Hysteria2: локальный UDP-порт или один разрешённый оператором адрес, один клиент на порт, обязательная проверка TLS. Укажите SNI сертификата."</p>
         <button type="button" on:click=move|_|{if settings.get_untracked().trim()=="{}"||confirm("Заменить JSON настроек шаблоном Hysteria2?"){settings.set(serde_json::to_string_pretty(&serde_json::json!({"sni":"example.com","udp_enabled":true,"max_connections":64})).unwrap_or_default());}}>"Шаблон Hysteria2"</button>
       })}else{None}}
       {move||if protocol.get()=="tuic"{Some(view!{
