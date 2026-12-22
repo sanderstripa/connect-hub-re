@@ -1,5 +1,5 @@
 use crate::{api,confirm};
-use connect_hub_domain::{NodeControlAction,NodeControlEngine,NodeControlGrant,NodeControlRequest,NodeControlState,NodeControlOutcome,RuntimePhase};
+use connect_hub_domain::{NodeControlAction,NodeControlEngine,NodeControlGrant,NodeControlRequest,NodeControlState,NodeControlOutcome,RuntimePhase,NodeInventoryKind};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
@@ -14,6 +14,7 @@ pub(crate) fn NodeControl(id:String)->impl IntoView{
     let error=RwSignal::new(String::new());
     let engine=RwSignal::new(NodeControlEngine::Xray);
     let changes=RwSignal::new(false);
+    let inventory=RwSignal::new(false);
     let refresh=move||{
         if busy.get_untracked(){return;}
         busy.set(true);error.set(String::new());grant.set(None);
@@ -26,7 +27,7 @@ pub(crate) fn NodeControl(id:String)->impl IntoView{
     let issue=move||{
         if busy.get_untracked()||!confirm("Выпустить отдельный ключ управления? Прежний ключ и ожидающая операция будут отозваны."){return;}
         busy.set(true);error.set(String::new());grant.set(None);
-        let req=NodeControlRequest{engine:engine.get_untracked(),allow_changes:changes.get_untracked(),lifetime_seconds:2592000};
+        let req=NodeControlRequest{engine:engine.get_untracked(),allow_changes:changes.get_untracked(),allow_inventory:inventory.get_untracked(),lifetime_seconds:2592000};
         let path=format!("/network/nodes/{}/control",id.get_value());
         spawn_local(async move{
             match api::post::<NodeControlGrant,_>(&path,&req).await{
@@ -69,6 +70,7 @@ pub(crate) fn NodeControl(id:String)->impl IntoView{
                 </select>
             </label>
             <label><input type="checkbox" prop:checked=move||changes.get() on:change=move|e|changes.set(event_target_checked(&e))/>" Разрешить запуск, остановку и перезапуск (узел должен подтвердить локально)"</label>
+            <label><input type="checkbox" prop:checked=move||inventory.get() on:change=move|e|inventory.set(event_target_checked(&e))/>" Разрешить синхронизацию списка конфигураций (без ключей и данных клиентов)"</label>
             <div class="actions">
                 <button type="button" disabled=move||busy.get() on:click=move|_|issue()>"Выпустить ключ управления"</button>
                 <button type="button" disabled=move||busy.get() on:click=move|_|revoke()>"Отозвать ключ управления"</button>
@@ -91,6 +93,22 @@ pub(crate) fn NodeControl(id:String)->impl IntoView{
                     {s.job.map(|j|{
                         let phase=match s.job_state.as_deref(){Some("queued")=>"В очереди",Some("claimed")=>"Получена узлом",Some("completed")=>"Получен результат",Some("unknown")=>"Неизвестен результат",_=>"Срок истёк"};
                         view!{<p>{job_name(j.action)} " · " {phase}</p>}
+                    })}
+                    {s.allow_inventory.then(||view!{
+                        <h4>"Синхронизация конфигураций"</h4>
+                        <p>{s.inventory_received_at.map(|t|format!("Последнее получение (Unix UTC): {t}")).unwrap_or("Список ещё не получен.".into())}</p>
+                        {s.inventory.map(|report|{
+                            let note=if report.kind==NodeInventoryKind::Selected{"Выбранные на узле конфигурации"}else{"Все конфигурации узла"};
+                            let total=report.entries.len();
+                            view!{
+                                <p>{format!("{note}: {total}")}</p>
+                                {report.truncated.then(||view!{<p class="muted">"Показаны первые 64 записи. Выберите нужные конфигурации локально для полного обзора выбранного набора."</p>})}
+                                {(report.missing_selected>0).then(||view!{<p class="muted">{format!("Не найдено выбранных записей: {}",report.missing_selected)}</p>})}
+                                <ul>{report.entries.into_iter().map(|r|view!{
+                                    <li><strong>{r.name}</strong> {format!(" · {} · {}:{} · {} · клиентов {}",r.protocol.name(),r.listen,r.port,if r.enabled{"Включена"}else{"Отключена"},r.clients)}</li>
+                                }).collect_view()}</ul>
+                            }
+                        })}
                     })}
                     {s.result.map(|r|{
                         let outcome=match r.outcome{NodeControlOutcome::Ok=>"Успешно",NodeControlOutcome::Denied=>"Запрещено локально",NodeControlOutcome::Failed=>"Ошибка"};

@@ -612,6 +612,8 @@ pub struct NodeControlJob {
 pub struct NodeControlRequest {
     pub engine: NodeControlEngine,
     pub allow_changes: bool,
+    #[serde(default)]
+    pub allow_inventory: bool,
     pub lifetime_seconds: i64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -620,6 +622,7 @@ pub struct NodeControlGrant {
     pub token: String,
     pub engine: NodeControlEngine,
     pub allow_changes: bool,
+    pub allow_inventory: bool,
     pub expires_at: i64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -630,12 +633,43 @@ pub struct NodeControlAck {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NodeControlPoll { pub ack: Option<NodeControlAck> }
+pub struct NodeControlPoll {
+    pub ack: Option<NodeControlAck>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub inventory: Option<NodeInventoryReport>,
+}
+/// Only public-to-the-local-administrator connection metadata; no settings,
+/// client identities or credentials are read or transferred.
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeInventoryEntry {
+    pub id: String,
+    pub name: String,
+    pub protocol: Protocol,
+    pub listen: IpAddr,
+    pub port: u16,
+    pub enabled: bool,
+    pub clients: u32,
+}
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="kebab-case")]
+pub enum NodeInventoryKind { All,Selected }
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeInventoryReport {
+    pub kind: NodeInventoryKind,
+    pub entries: Vec<NodeInventoryEntry>,
+    pub missing_selected: usize,
+    pub truncated: bool,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeControlState {
     pub node_id: String,
     pub engine: Option<NodeControlEngine>,
     pub allow_changes: bool,
+    pub allow_inventory: bool,
+    pub inventory_received_at: Option<i64>,
+    pub inventory: Option<NodeInventoryReport>,
     pub expires_at: Option<i64>,
     pub last_poll: Option<i64>,
     pub job: Option<NodeControlJob>,

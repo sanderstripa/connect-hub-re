@@ -206,7 +206,7 @@ async fn managed_snapshot_caps_output_without_pruning_or_following_links() {
 async fn known_prior_schema_is_restored_into_a_new_file_without_modifying_source() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("schema-two.sqlite");
-    let restored_path = dir.path().join("schema-eight.sqlite");
+    let restored_path = dir.path().join("schema-nine.sqlite");
     let previous = data::open(&source).await.unwrap();
     auth::create_admin(&previous, "admin", PASSWORD.into()).await.unwrap();
     sqlx::query("DROP TABLE node_control").execute(previous.sqlite().unwrap()).await.unwrap();

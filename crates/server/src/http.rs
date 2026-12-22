@@ -280,7 +280,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/network/nodes/{id}/heartbeat",post(network_node_heartbeat).layer(DefaultBodyLimit::max(2048)))
         .route("/network/nodes/{id}/control",get(network_node_control_state).post(network_node_control_issue).delete(network_node_control_revoke).layer(DefaultBodyLimit::max(2048)))
         .route("/network/nodes/{id}/control/jobs",post(network_node_control_queue).layer(DefaultBodyLimit::max(1024)))
-        .route("/network/nodes/{id}/control/poll",post(network_node_control_poll).layer(DefaultBodyLimit::max(2048)))
+        .route("/network/nodes/{id}/control/poll",post(network_node_control_poll).layer(DefaultBodyLimit::max(65536)))
         .route("/subscriptions/export",post(subscription_export))
         .route("/subscriptions/published/clients",get(published_export_clients))
         .route("/subscriptions/published/export",post(published_export))
@@ -757,12 +757,16 @@ pub fn start_node_control_agent(state:&Arc<AppState>,agent:crate::node_control::
     let weak=Arc::downgrade(state);
     tokio::spawn(async move{
         use connect_hub_domain::{NodeControlAck,NodeControlOutcome,NodeControlResult};
-        let mut ack=None;let mut warned=false;
+        let mut ack=None;let mut warned=false;let mut inventory_at:Option<Instant>=None;
         loop{
             let Some(state)=weak.upgrade() else{break;};
-            match agent.poll(ack.clone()).await{
+            let due=inventory_at.is_none_or(|t|t.elapsed()>=Duration::from_secs(60));
+            let (inventory,captured)=if due{
+                match agent.inventory(&state.db).await{Ok(v)=>(v,true),Err(_)=>(None,false)}
+            }else{(None,false)};
+            match agent.poll(ack.clone(),inventory).await{
                 Ok(crate::node_control::AgentPoll::Ready(job))=>{
-                    warned=false;ack=None;
+                    warned=false;ack=None;if captured{inventory_at=Some(Instant::now());}
                     if let Some(job)=job{
                         let result=if agent.permitted(&job,crate::now()){
                             execute_node_job(&state,&job).await

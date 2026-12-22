@@ -155,12 +155,16 @@ async fn postgres_copy_api_runtime_and_reopen(){
     let pub_app = http::router(pub_state, None);
     let node_control_path=format!("/api/v1/network/nodes/{}/control",copied[0].id);
     let node_grant:connect_hub_domain::NodeControlGrant=body(call(&pub_app,"POST",&node_control_path,Some(&target_cookie),Some(PUBLIC_ORIGIN),
-        Some(json!({"engine":"xray","allow_changes":false,"lifetime_seconds":600}))).await).await;
+        Some(json!({"engine":"xray","allow_changes":false,"allow_inventory":true,"lifetime_seconds":600}))).await).await;
     assert_eq!(call(&pub_app,"POST",&format!("{node_control_path}/jobs"),Some(&target_cookie),Some(PUBLIC_ORIGIN),Some(json!("status"))).await.status(),StatusCode::OK);
     let poll=Request::builder().method("POST").uri(format!("{node_control_path}/poll")).header(header::AUTHORIZATION,format!("Bearer {}",node_grant.token))
-        .header(header::CONTENT_TYPE,"application/json").body(Body::from(json!({"ack":null}).to_string())).unwrap();
+                .header(header::CONTENT_TYPE,"application/json").body(Body::from(json!({"ack":null,"inventory":{"kind":"selected",
+            "entries":[{"id":fixtures[0].0.id,"name":"PG inventory fixture","protocol":"vless","listen":"127.0.0.1","port":20000,"enabled":false,"clients":1}],
+            "missing_selected":0,"truncated":false}}).to_string())).unwrap();
     let result=pub_app.clone().oneshot(poll).await.unwrap();
     assert_eq!(result.status(),StatusCode::OK);let claimed:Value=body(result).await;assert_eq!(claimed["action"],"status");
+    let inventory:Value=body(call(&pub_app,"GET",&node_control_path,Some(&target_cookie),None,None).await).await;
+    assert_eq!(inventory["inventory"]["entries"][0]["name"],"PG inventory fixture");
     assert_eq!(call(&pub_app,"DELETE",&node_control_path,Some(&target_cookie),Some(PUBLIC_ORIGIN),None).await.status(),StatusCode::NO_CONTENT);
     let response = call(&pub_app,"POST","/api/v1/network/vless",Some(&target_cookie),Some(PUBLIC_ORIGIN),None).await;
     assert_eq!(response.status(),StatusCode::CREATED);

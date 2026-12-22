@@ -62,7 +62,7 @@ dedicated unprivileged process with the token supplied as standard input
 from a private credential file, never as an environment variable or an
 argument, and supervise that process with the local service manager.
 On key expiry, issue a fresh pairing and replace the saved credential.
-Remote configuration synchronization remains separate work.
+Remote configuration changes require a separate explicit authorization; inventory synchronization does not mutate node configuration.
 
 
 ## Managed Xray routing and DNS
@@ -186,3 +186,23 @@ network failures retry without re-executing a claimed operation. An edit
 or deletion of the coordinator's node entry invalidates both capabilities.
 Snapshot restore and offline database copy deliberately omit control keys
 and jobs. A new node must be explicitly authorized again.
+
+
+### Selected/all inbound inventory
+
+The control grant also has an independent **inventory synchronization**
+checkbox. The local operator may approve an inventory scope in the
+node-control policy: `"inventory":{"mode":"all"}` or
+`"inventory":{"mode":"selected","ids":["EXPLICIT-CONNECTION-UUID"]}`.
+Without the option on both sides no inventory is stored. The node reports
+a bounded snapshot at most once per minute. All mode returns up to 64
+records and explicitly indicates truncation; selected mode permits up to
+64 unique existing IDs and identifies the count missing on that node.
+
+The read query accesses only the connection ID, name, protocol, listening
+address, port, enabled flag and actual client count. It does not read
+connection settings, client names, access tokens, private keys or client
+credentials. The coordinator displays the report with its reception
+timestamp. It is not a copy of the node's database and cannot enable or
+modify an inbound. Rotation, revocation, node edits and backup restoration
+invalidate the delegated inventory along with the control grant.

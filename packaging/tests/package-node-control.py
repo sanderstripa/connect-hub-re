@@ -1,5 +1,4 @@
 """Disposable installed coordinator and independent native node-control agent."""
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -30,13 +29,24 @@ if phase=="agent":
     (root/"ca.key").unlink()
     (root/"token").write_text(grant["token"]+"\n");(root/"token").chmod(0o600)
     (root/"client.key").chmod(0o600)
-    (root/"agent.json").write_text(json.dumps({"endpoint":grant["endpoint"],"token_file":str(root/"token"),"engine":"private-tunnel","allow_changes":True}))
+    selected_id="d1310000-0000-4000-8000-000000000001"
+    hidden_id="d1310000-0000-4000-8000-000000000002"
+    (root/"agent.json").write_text(json.dumps({"endpoint":grant["endpoint"],"token_file":str(root/"token"),"engine":"private-tunnel","allow_changes":True,"inventory":{"mode":"selected","ids":[selected_id]}}))
     # No real destination is contacted by start/stop; the separate two-host
     # mTLS fixture independently proves the transport's data path.
     (root/"tunnel.json").write_text(json.dumps({"name":"Remote lifecycle fixture","endpoint":{"role":"client","listen":"127.0.0.1:19818","remote":"127.0.0.1:19918","server_name":"server.fixture.invalid"},"certificate":str(root/"client.pem"),"private_key":str(root/"client.key"),"peer_ca":str(root/"ca.pem"),"peer_leaf_sha256":"a"*64,"max_sessions":4}))
     run(["chown","-R","re-control-agent:re-control-agent",str(root)])
     db=str(root/"panel.sqlite")
     run(["runuser","-u","re-control-agent","--","/node-sender","--database",db,"create-admin","--username","admin","--password-stdin"],input=b"remote-node-fixture-password\n")
+    # Populate only this disposable node database before starting the agent.
+    # The inventory query must not read or forward settings/client credentials.
+    fixture="""import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db:
+    for cid,name,port in [(sys.argv[2],"Selected fixture",19001),(sys.argv[3],"Hidden fixture",19002)]:
+        db.execute("INSERT INTO connections(id,name,protocol,listen,port,enabled,settings,created_at,updated_at) VALUES(?,?, 'vless','127.0.0.1',?,0,?,1,1)",(cid,name,port,'{"private":"DO-NOT-TRANSFER"}'))
+    db.execute("INSERT INTO clients(id,connection_id,name,enabled,credentials,created_at,updated_at) VALUES(?,?, 'Private fixture identity',1,?,1,1)",("d1310000-0000-4000-8000-000000000003",sys.argv[2],'{"key":"DO-NOT-TRANSFER"}'))
+"""
+    run(["runuser","-u","re-control-agent","--","python3","-c",fixture,db,selected_id,hidden_id])
     os.execvp("runuser",["runuser","-u","re-control-agent","--","/node-sender","--database",db,"serve","--bind","127.0.0.1:18080","--origin","http://127.0.0.1:18080","--api-only","--tunnel-policy",str(root/"tunnel.json"),"--node-control-policy",str(root/"agent.json")])
 elif phase in ("probe-running","probe-stopped"):
     running=phase=="probe-running"
@@ -66,7 +76,7 @@ else:
             state=api(path)
             if state["job_state"]=="completed":
                 assert state["result"]=={"outcome":"ok","phase":expected,"active":0},state["result"]
-                return
+                return state
             assert state["job_state"] not in ("unknown","expired"),state["job_state"]
             time.sleep(2)
         raise RuntimeError("remote node did not acknowledge operation")
@@ -75,7 +85,7 @@ else:
         base="/network/nodes/"+node["id"]
         heartbeat=api(base+"/pair",{"lifetime_seconds":600})
         path=base+"/control"
-        grant=api(path,{"engine":"private-tunnel","allow_changes":True,"lifetime_seconds":600})
+        grant=api(path,{"engine":"private-tunnel","allow_changes":True,"allow_inventory":True,"lifetime_seconds":600})
         # Health capability cannot claim node-control jobs or administer panel.
         api(path+"/poll",{"ack":None},expected=401,headers={"Authorization":"Bearer "+heartbeat["token"],"Content-Type":"application/json"})
         grant["id"]=node["id"]
@@ -87,7 +97,11 @@ else:
         base="/network/nodes/"+grant["id"]
         path=base+"/control"
         if phase=="await-start":
-            wait_result(path,"running")
+            observed=wait_result(path,"running")
+            assert observed["inventory_received_at"]>0
+            assert observed["inventory"]=={"kind":"selected","entries":[{"id":"d1310000-0000-4000-8000-000000000001","name":"Selected fixture","protocol":"vless","listen":"127.0.0.1","port":19001,"enabled":False,"clients":1}],"missing_selected":0,"truncated":False}
+            assert all(value not in json.dumps(observed) for value in ("DO-NOT-TRANSFER","Private fixture identity","Hidden fixture"))
+            print("Installed Debian node inventory: selected connection and actual client count synchronized, settings and credentials absent")
         elif phase=="stop":
             assert api(path+"/jobs","stop")["job_state"]=="queued"
             wait_result(path,"stopped")

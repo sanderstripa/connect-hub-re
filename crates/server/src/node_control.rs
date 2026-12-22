@@ -18,7 +18,7 @@ fn valid_result(r:&NodeControlResult)->bool{match r.outcome{
 }}
 #[derive(sqlx::FromRow)]
 struct Row{
-    engine:String,allow_changes:i32,expires_at:i64,last_poll:Option<i64>,job_id:Option<String>,job_action:Option<String>,
+    engine:String,allow_changes:i32,allow_inventory:i32,inventory_received_at:Option<i64>,inventory:Option<String>,expires_at:i64,last_poll:Option<i64>,job_id:Option<String>,job_action:Option<String>,
     job_deadline:Option<i64>,claimed_at:Option<i64>,completed_at:Option<i64>,result:Option<String>,
 }
 impl Row{
@@ -33,12 +33,12 @@ pub(crate) async fn issue(db:&Store,id:&str,origin:&str,now:i64,req:&NodeControl
     let expires=now.checked_add(req.lifetime_seconds).ok_or(StoreError::InvalidPersisted)?;
     let mut random=Zeroizing::new([0u8;32]);OsRng.fill_bytes(&mut*random);
     let token=hex::encode(&*random);let hash=crate::node_heartbeat::fingerprint(&token).ok_or(StoreError::InvalidPersisted)?;
-    let count=with_pool!(db,|pool|sqlx::query("INSERT INTO node_control(node_id,token_hash,origin,engine,allow_changes,issued_at,expires_at)
-      SELECT id,$2,$3,$4,$5,$6,$7 FROM network_nodes WHERE id=$1
-      ON CONFLICT(node_id) DO UPDATE SET token_hash=excluded.token_hash,origin=excluded.origin,engine=excluded.engine,allow_changes=excluded.allow_changes,issued_at=excluded.issued_at,expires_at=excluded.expires_at,last_poll=NULL,
-      job_id=NULL,job_action=NULL,job_deadline=NULL,claimed_at=NULL,completed_at=NULL,result=NULL").bind(id).bind(hash).bind(origin).bind(engine(req.engine)).bind(i32::from(req.allow_changes)).bind(now).bind(expires).execute(pool).await.map(|r|r.rows_affected()))?;
+    let count=with_pool!(db,|pool|sqlx::query("INSERT INTO node_control(node_id,token_hash,origin,engine,allow_changes,issued_at,expires_at,allow_inventory)
+      SELECT id,$2,$3,$4,$5,$6,$7,$8 FROM network_nodes WHERE id=$1
+      ON CONFLICT(node_id) DO UPDATE SET token_hash=excluded.token_hash,origin=excluded.origin,engine=excluded.engine,allow_changes=excluded.allow_changes,issued_at=excluded.issued_at,expires_at=excluded.expires_at,last_poll=NULL,allow_inventory=excluded.allow_inventory,inventory_received_at=NULL,inventory=NULL,
+      job_id=NULL,job_action=NULL,job_deadline=NULL,claimed_at=NULL,completed_at=NULL,result=NULL").bind(id).bind(hash).bind(origin).bind(engine(req.engine)).bind(i32::from(req.allow_changes)).bind(now).bind(expires).bind(i32::from(req.allow_inventory)).execute(pool).await.map(|r|r.rows_affected()))?;
     if count!=1{return Err(StoreError::NotFound);}
-    Ok(NodeControlGrant{endpoint:format!("{origin}/api/v1/network/nodes/{id}/control/poll"),token,engine:req.engine,allow_changes:req.allow_changes,expires_at:expires})
+    Ok(NodeControlGrant{endpoint:format!("{origin}/api/v1/network/nodes/{id}/control/poll"),token,engine:req.engine,allow_changes:req.allow_changes,allow_inventory:req.allow_inventory,expires_at:expires})
 }
 pub(crate) async fn revoke(db:&Store,id:&str)->Result<(),StoreError>{
     with_pool!(db,|pool|sqlx::query("DELETE FROM node_control WHERE node_id=$1").bind(id).execute(pool).await.map(|_|()))?;Ok(())
@@ -46,15 +46,18 @@ pub(crate) async fn revoke(db:&Store,id:&str)->Result<(),StoreError>{
 pub(crate) async fn state(db:&Store,id:&str,origin:&str,now:i64)->Result<NodeControlState,StoreError>{
     let exists:Option<String>=with_pool!(db,|pool|sqlx::query_scalar("SELECT id FROM network_nodes WHERE id=$1").bind(id).fetch_optional(pool).await)?;
     if exists.is_none(){return Err(StoreError::NotFound);}
-    let row:Option<Row>=with_pool!(db,|pool|sqlx::query_as("SELECT engine,allow_changes,expires_at,last_poll,job_id,job_action,job_deadline,claimed_at,completed_at,result FROM node_control WHERE node_id=$1 AND origin=$2").bind(id).bind(origin).fetch_optional(pool).await)?;
-    let Some(row)=row else{return Ok(NodeControlState{node_id:id.into(),engine:None,allow_changes:false,expires_at:None,last_poll:None,job:None,job_state:None,result:None});};
+    let row:Option<Row>=with_pool!(db,|pool|sqlx::query_as("SELECT engine,allow_changes,allow_inventory,inventory_received_at,inventory,expires_at,last_poll,job_id,job_action,job_deadline,claimed_at,completed_at,result FROM node_control WHERE node_id=$1 AND origin=$2").bind(id).bind(origin).fetch_optional(pool).await)?;
+    let Some(row)=row else{return Ok(NodeControlState{node_id:id.into(),engine:None,allow_changes:false,allow_inventory:false,inventory_received_at:None,inventory:None,expires_at:None,last_poll:None,job:None,job_state:None,result:None});};
     let job=row.job()?;
     let result=row.result.as_deref().map(serde_json::from_str::<NodeControlResult>).transpose().map_err(|_|StoreError::InvalidPersisted)?;
     if result.as_ref().is_some_and(|v|!valid_result(v)){return Err(StoreError::InvalidPersisted);}
     let job_state=job.as_ref().map(|j|(if row.completed_at.is_some(){"completed"}else if j.expires_at<=now {
         if row.claimed_at.is_some(){"unknown"}else{"expired"}
     }else if row.claimed_at.is_some(){"claimed"}else{"queued"}).to_owned());
-    Ok(NodeControlState{node_id:id.into(),engine:Some(parse_engine(&row.engine)?),allow_changes:row.allow_changes==1,expires_at:Some(row.expires_at),last_poll:row.last_poll,job,job_state,result})
+    let inventory=row.inventory.as_deref().map(serde_json::from_str::<NodeInventoryReport>).transpose().map_err(|_|StoreError::InvalidPersisted)?;
+    if inventory.as_ref().is_some_and(|r|!valid_inventory(r))||inventory.is_some()!=row.inventory_received_at.is_some(){return Err(StoreError::InvalidPersisted);}
+    Ok(NodeControlState{node_id:id.into(),engine:Some(parse_engine(&row.engine)?),allow_changes:row.allow_changes==1,allow_inventory:row.allow_inventory==1,
+        inventory_received_at:row.inventory_received_at,inventory,expires_at:Some(row.expires_at),last_poll:row.last_poll,job,job_state,result})
 }
 pub(crate) async fn queue(db:&Store,id:&str,origin:&str,now:i64,requested:NodeControlAction)->Result<NodeControlState,StoreError>{
     let jid=uuid::Uuid::new_v4().to_string();
@@ -70,12 +73,19 @@ pub(crate) async fn queue(db:&Store,id:&str,origin:&str,now:i64,requested:NodeCo
 /// Outer None: key/origin/cadence denied. Inner None: authorized, no work.
 pub(crate) async fn poll(db:&Store,id:&str,hash:&str,origin:&str,now:i64,input:&NodeControlPoll)->Result<Option<Option<NodeControlJob>>,StoreError>{
     if input.ack.as_ref().is_some_and(|ack|!canonical(&ack.id)||!valid_result(&ack.result)){return Err(StoreError::InvalidPersisted);}
+    if input.inventory.as_ref().is_some_and(|report|!valid_inventory(report)){return Err(StoreError::InvalidPersisted);}
     with_pool!(db,|pool|{
         let mut tx=pool.begin().await?;
         // Acquires the per-node write lock on both storage backends.
         let row:Option<Row>=sqlx::query_as("UPDATE node_control SET last_poll=$4 WHERE node_id=$1 AND token_hash=$2 AND origin=$3 AND issued_at<=$4 AND expires_at>$4
-          AND (last_poll IS NULL OR last_poll<=$5) RETURNING engine,allow_changes,expires_at,last_poll,job_id,job_action,job_deadline,claimed_at,completed_at,result").bind(id).bind(hash).bind(origin).bind(now).bind(now.saturating_sub(5)).fetch_optional(&mut*tx).await?;
+          AND (last_poll IS NULL OR last_poll<=$5) RETURNING engine,allow_changes,allow_inventory,inventory_received_at,inventory,expires_at,last_poll,job_id,job_action,job_deadline,claimed_at,completed_at,result").bind(id).bind(hash).bind(origin).bind(now).bind(now.saturating_sub(5)).fetch_optional(&mut*tx).await?;
         let Some(row)=row else{tx.rollback().await?;return Ok(None);};
+        if let Some(inventory)=&input.inventory{
+            if row.allow_inventory!=1{tx.rollback().await?;return Ok(None);}
+            let raw=serde_json::to_string(inventory).map_err(|_|StoreError::InvalidPersisted)?;
+            if raw.len()>49152{return Err(StoreError::InvalidPersisted);}
+            sqlx::query("UPDATE node_control SET inventory_received_at=$2,inventory=$3 WHERE node_id=$1").bind(id).bind(now).bind(raw).execute(&mut*tx).await?;
+        }
         if let Some(ack)=&input.ack{
             let raw=serde_json::to_string(&ack.result).map_err(|_|StoreError::InvalidPersisted)?;
             // A stale or foreign acknowledgment never updates another operation.
@@ -93,13 +103,59 @@ pub(crate) async fn poll(db:&Store,id:&str,hash:&str,origin:&str,now:i64,input:&
     })
 }
 
+const MAX_INVENTORY:usize=64;
+fn valid_inventory(report:&NodeInventoryReport)->bool{
+    if report.entries.len()>MAX_INVENTORY||report.missing_selected>MAX_INVENTORY||
+        (report.kind==NodeInventoryKind::All&&report.missing_selected!=0)||
+        (report.kind==NodeInventoryKind::Selected&&(report.truncated||report.entries.len()+report.missing_selected==0||report.entries.len()+report.missing_selected>MAX_INVENTORY)){return false;}
+    let mut ids=std::collections::HashSet::new();
+    report.entries.iter().all(|v|canonical(&v.id)&&ids.insert(&v.id)&&!v.name.trim().is_empty()&&v.name.chars().count()<=100&&
+        v.name.len()<=400&&!v.name.chars().any(char::is_control)&&v.port!=0&&v.clients<=100000)
+}
+#[derive(serde::Deserialize)]
+#[serde(tag="mode",rename_all="kebab-case",deny_unknown_fields)]
+enum InventoryScope{All,Selected{ids:Vec<String>}}
+#[derive(sqlx::FromRow)]
+struct InventoryRow{id:String,name:String,protocol:String,listen:String,port:i64,enabled:bool,clients:i64}
+impl TryFrom<InventoryRow> for NodeInventoryEntry{
+    type Error=StoreError;
+    fn try_from(row:InventoryRow)->Result<Self,StoreError>{
+        Ok(Self{id:row.id,name:row.name,protocol:row.protocol.parse().map_err(|_|StoreError::InvalidPersisted)?,
+            listen:row.listen.parse().map_err(|_|StoreError::InvalidPersisted)?,port:row.port.try_into().map_err(|_|StoreError::InvalidPersisted)?,
+            enabled:row.enabled,clients:row.clients.try_into().map_err(|_|StoreError::InvalidPersisted)?})
+    }
+}
+async fn capture(db:&Store,scope:&InventoryScope)->Result<NodeInventoryReport,StoreError>{
+    // Query only fields explicitly permitted for inventory; do not even read
+    // connection settings or the client table's identities/credentials.
+    const ALL:&str="SELECT c.id,c.name,c.protocol,c.listen,c.port,c.enabled,(SELECT COUNT(*) FROM clients WHERE connection_id=c.id) AS clients FROM connections c ORDER BY c.id LIMIT 65";
+    const ONE:&str="SELECT c.id,c.name,c.protocol,c.listen,c.port,c.enabled,(SELECT COUNT(*) FROM clients WHERE connection_id=c.id) AS clients FROM connections c WHERE c.id=$1";
+    let (kind,rows,missing,truncated)=match scope{
+        InventoryScope::All=>{
+            let mut rows:Vec<InventoryRow>=with_pool!(db,|pool|sqlx::query_as(ALL).fetch_all(pool).await)?;
+            let truncated=rows.len()>MAX_INVENTORY;rows.truncate(MAX_INVENTORY);(NodeInventoryKind::All,rows,0,truncated)
+        },
+        InventoryScope::Selected{ids}=>{
+            let mut rows=Vec::new();let mut missing=0;
+            for id in ids{
+                let row:Option<InventoryRow>=with_pool!(db,|pool|sqlx::query_as(ONE).bind(id).fetch_optional(pool).await)?;
+                if let Some(row)=row{rows.push(row);}else{missing+=1;}
+            }
+            (NodeInventoryKind::Selected,rows,missing,false)
+        }
+    };
+    let report=NodeInventoryReport{kind,entries:rows.into_iter().map(TryInto::try_into).collect::<Result<_,StoreError>>()?,missing_selected:missing,truncated};
+    if !valid_inventory(&report){return Err(StoreError::InvalidPersisted);}
+    Ok(report)
+}
+
 // Explicitly approved local agent configuration. The coordinator cannot
 // select a different engine or elevate a status-only grant.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AgentPolicy{endpoint:String,token_file:PathBuf,engine:NodeControlEngine,allow_changes:bool}
+struct AgentPolicy{endpoint:String,token_file:PathBuf,engine:NodeControlEngine,allow_changes:bool,#[serde(default)] inventory:Option<InventoryScope>}
 pub enum AgentPoll{Ready(Option<NodeControlJob>),Revoked}
-pub struct Agent{endpoint:String,token:Zeroizing<String>,pub engine:NodeControlEngine,pub allow_changes:bool}
+pub struct Agent{endpoint:String,token:Zeroizing<String>,pub engine:NodeControlEngine,pub allow_changes:bool,inventory:Option<InventoryScope>}
 fn local_file(path:&Path,secret:bool)->anyhow::Result<Zeroizing<Vec<u8>>>{
     use std::io::Read;
     let meta=std::fs::symlink_metadata(path)?;
@@ -127,15 +183,21 @@ impl Agent{
         let bytes=local_file(&policy.token_file,true)?;
         let token=Zeroizing::new(std::str::from_utf8(&bytes).map_err(|_|anyhow::anyhow!("invalid node-control token"))?.strip_suffix('\n').ok_or_else(||anyhow::anyhow!("invalid node-control token"))?.to_owned());
         anyhow::ensure!(crate::node_heartbeat::fingerprint(&token).is_some(),"invalid node-control token");
-        Ok(Self{endpoint:policy.endpoint,token,engine:policy.engine,allow_changes:policy.allow_changes})
+        if let Some(InventoryScope::Selected{ids})=&policy.inventory{
+            anyhow::ensure!(!ids.is_empty()&&ids.len()<=MAX_INVENTORY&&ids.iter().all(|id|canonical(id))&&ids.iter().collect::<std::collections::HashSet<_>>().len()==ids.len(),"invalid inventory scope");
+        }
+        Ok(Self{endpoint:policy.endpoint,token,engine:policy.engine,allow_changes:policy.allow_changes,inventory:policy.inventory})
     }
     pub fn permitted(&self,job:&NodeControlJob,now:i64)->bool{
         canonical(&job.id)&&job.engine==self.engine&&(job.action==NodeControlAction::Status||self.allow_changes)&&job.expires_at>now&&job.expires_at<=now.saturating_add(130)
     }
-    pub async fn poll(&self,ack:Option<NodeControlAck>)->anyhow::Result<AgentPoll>{
+    pub async fn inventory(&self,db:&Store)->Result<Option<NodeInventoryReport>,StoreError>{
+        match &self.inventory{Some(scope)=>capture(db,scope).await.map(Some),None=>Ok(None)}
+    }
+    pub async fn poll(&self,ack:Option<NodeControlAck>,inventory:Option<NodeInventoryReport>)->anyhow::Result<AgentPoll>{
         use tokio::{io::{AsyncReadExt,AsyncWriteExt},process::Command};
         use std::process::Stdio;
-        let json=serde_json::to_string(&NodeControlPoll{ack})?;
+        let json=serde_json::to_string(&NodeControlPoll{ack,inventory})?;
         let config=Zeroizing::new(format!("url = \"{}\"\nheader = \"Authorization: Bearer {}\"\nheader = \"Content-Type: application/json\"\ndata = \"{}\"\n",self.endpoint,&*self.token,json.replace('\\',"\\\\").replace('"',"\\\"")));
         let mut child=Command::new("/usr/bin/curl").args(["--disable","--globoff","--config","-","--proto","=https","--noproxy","*","--connect-timeout","5","--max-time","10","--max-filesize","4096","--silent","--fail","--write-out","\n%{http_code}"])
             .env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
@@ -158,12 +220,39 @@ mod tests{
     use super::*;
     #[test]
     fn local_scope_is_independent_from_coordinator_grant(){
-        let agent=Agent{endpoint:"https://fixture.invalid".into(),token:Zeroizing::new("0".repeat(64)),engine:NodeControlEngine::Xray,allow_changes:false};
+        let agent=Agent{endpoint:"https://fixture.invalid".into(),token:Zeroizing::new("0".repeat(64)),engine:NodeControlEngine::Xray,allow_changes:false,inventory:None};
         let mut job=NodeControlJob{id:uuid::Uuid::new_v4().to_string(),engine:NodeControlEngine::Xray,action:NodeControlAction::Status,expires_at:120};
         assert!(agent.permitted(&job,100));
         job.action=NodeControlAction::Start;assert!(!agent.permitted(&job,100));
         job.action=NodeControlAction::Status;job.engine=NodeControlEngine::PrivateTunnel;assert!(!agent.permitted(&job,100));
         job.engine=NodeControlEngine::Xray;assert!(!agent.permitted(&job,120));
+    }
+    #[tokio::test]
+    async fn inventory_sync_is_selected_bounded_and_never_contains_keys(){
+        let dir=tempfile::tempdir().unwrap();let db=crate::data::open(&dir.path().join("inventory.sqlite")).await.unwrap();
+        let draft=|name:&str,port|ConnectionDraft{name:name.into(),protocol:Protocol::Vless,listen:"127.0.0.1".parse().unwrap(),port,enabled:false,settings:serde_json::json!({"private":"DO-NOT-TRANSFER"})};
+        let first=crate::data::create_connection(&db,draft("Selected",19001)).await.unwrap();
+        let _other=crate::data::create_connection(&db,draft("Not selected",19002)).await.unwrap();
+        crate::data::create_client(&db,&first.id,ClientDraft{name:"private client identity".into(),enabled:true,expires_at:None,quota_bytes:None,credentials:serde_json::json!({"key":"DO-NOT-TRANSFER"})}).await.unwrap();
+        let all=capture(&db,&InventoryScope::All).await.unwrap();assert_eq!(all.entries.len(),2);
+        let selected=capture(&db,&InventoryScope::Selected{ids:vec![first.id.clone(),uuid::Uuid::new_v4().to_string()]}).await.unwrap();
+        assert_eq!(selected.entries.len(),1);assert_eq!(selected.entries[0].clients,1);assert_eq!(selected.missing_selected,1);
+        let raw=serde_json::to_string(&selected).unwrap();
+        assert!(!raw.contains("DO-NOT-TRANSFER")&&!raw.contains("private client identity")&&!raw.contains("Not selected"));
+        let node=crate::nodes::create(&db,NodeDraft{name:"Remote".into(),host:"fixture.invalid".into(),port:443}).await.unwrap();
+        let origin="https://master.invalid";
+        let request=NodeControlRequest{engine:NodeControlEngine::Xray,allow_changes:false,allow_inventory:false,lifetime_seconds:600};
+        let grant=issue(&db,&node.id,origin,100,&request).await.unwrap();
+        let hash=crate::node_heartbeat::fingerprint(&grant.token).unwrap();
+        let report=NodeControlPoll{ack:None,inventory:Some(selected.clone())};
+        assert!(poll(&db,&node.id,&hash,origin,101,&report).await.unwrap().is_none());
+        assert!(state(&db,&node.id,origin,101).await.unwrap().inventory.is_none());
+        let grant=issue(&db,&node.id,origin,110,&NodeControlRequest{allow_inventory:true,..request}).await.unwrap();
+        let hash=crate::node_heartbeat::fingerprint(&grant.token).unwrap();
+        assert_eq!(poll(&db,&node.id,&hash,origin,111,&report).await.unwrap(),Some(None));
+        let stored=state(&db,&node.id,origin,111).await.unwrap();
+        assert_eq!(stored.inventory,Some(selected));assert_eq!(stored.inventory_received_at,Some(111));
+        revoke(&db,&node.id).await.unwrap();assert!(state(&db,&node.id,origin,112).await.unwrap().inventory.is_none());
     }
     #[tokio::test]
     async fn scoped_single_claim_control_and_revoke(){
@@ -172,10 +261,10 @@ mod tests{
         let other=crate::nodes::create(&db,NodeDraft{name:"two".into(),host:"two.invalid".into(),port:443}).await.unwrap();
         let origin="https://master.invalid:18443";
         let heartbeat=crate::node_heartbeat::issue(&db,&node.id,origin,100,1000).await.unwrap();
-        let request=NodeControlRequest{engine:NodeControlEngine::PrivateTunnel,allow_changes:false,lifetime_seconds:1000};
+        let request=NodeControlRequest{engine:NodeControlEngine::PrivateTunnel,allow_changes:false,allow_inventory:false,lifetime_seconds:1000};
         let grant=issue(&db,&node.id,origin,100,&request).await.unwrap();
         let hash=crate::node_heartbeat::fingerprint(&grant.token).unwrap();
-        let empty=NodeControlPoll{ack:None};
+        let empty=NodeControlPoll{ack:None,inventory:None};
         assert!(queue(&db,&node.id,origin,101,NodeControlAction::Start).await.is_err());
         let job=queue(&db,&node.id,origin,101,NodeControlAction::Status).await.unwrap().job.unwrap();
         assert!(queue(&db,&node.id,origin,102,NodeControlAction::Status).await.is_err());
@@ -187,10 +276,10 @@ mod tests{
         assert!(poll(&db,&node.id,&hash,origin,103,&empty).await.unwrap().is_none());
         assert_eq!(poll(&db,&node.id,&hash,origin,108,&empty).await.unwrap(),Some(None));
         let result=NodeControlResult{outcome:NodeControlOutcome::Ok,phase:Some(RuntimePhase::Stopped),active:Some(0)};
-        let wrong=NodeControlPoll{ack:Some(NodeControlAck{id:uuid::Uuid::new_v4().to_string(),result:result.clone()})};
+        let wrong=NodeControlPoll{ack:Some(NodeControlAck{id:uuid::Uuid::new_v4().to_string(),result:result.clone()}),inventory:None};
         assert_eq!(poll(&db,&node.id,&hash,origin,114,&wrong).await.unwrap(),Some(None));
         assert_eq!(state(&db,&node.id,origin,114).await.unwrap().job_state.as_deref(),Some("claimed"));
-        let ack=NodeControlPoll{ack:Some(NodeControlAck{id:job.id,result:result.clone()})};
+        let ack=NodeControlPoll{ack:Some(NodeControlAck{id:job.id,result:result.clone()}),inventory:None};
         assert_eq!(poll(&db,&node.id,&hash,origin,120,&ack).await.unwrap(),Some(None));
         let finished=state(&db,&node.id,origin,120).await.unwrap();
         assert_eq!(finished.job_state.as_deref(),Some("completed"));assert_eq!(finished.result,Some(result));
