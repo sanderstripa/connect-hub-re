@@ -15,7 +15,7 @@ die() { printf 'Connect Hub RE: %s\n' "$*" >&2; exit 1; }
    ! -e /etc/connect-hub-re && ! -L /etc/connect-hub-re ]] || die 'RE уже установлен или остались файлы прошлой установки; ничего не перезаписываю'
 command -v curl >/dev/null || die 'не найден curl'
 
-source_rev=f8cdf166783b465b09ab9a5a8c079af6c42a7143
+source_rev=8c3a39d376d65488c378b358304240ef65f44c66
 guided_sha=fc61f4471b3f2ee4d414281538d93a60975ef1c4322307a8d5989c6bd1ccb878
 rustup_sha=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
 trunk_sha=26fca8a9952e46cd7d8b8b9a2e2c1786c090fc14b8e10b6678ab4d0f9f1a385f
