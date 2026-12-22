@@ -185,7 +185,7 @@ pub(crate) fn Nodes() -> impl IntoView {
                 <p class="muted">"Действует 30 дней; передайте только администратору выбранного узла. Показывается один раз."</p>
                 <label>"Адрес получателя"<textarea readonly rows="2" prop:value=value.endpoint></textarea></label>
                 <label>"Секретный ключ"<textarea readonly rows="2" prop:value=value.token></textarea></label>
-                <p class="muted">"На узле используйте connect-hub node-heartbeat --endpoint АДРЕС --token-stdin. Передайте ключ через стандартный ввод; не вставляйте его в командную строку."</p>
+                <p class="muted">"На узле используйте connect-hub node-heartbeat --endpoint АДРЕС --token-stdin --repeat. Отчёт каждые 30 секунд до остановки или ошибки. Передайте ключ через стандартный ввод; не вставляйте его в командную строку."</p>
                 <button type="button" on:click=move|_|grant.set(None)>"Скрыть ключ"</button>
             </section>})}
             <form on:submit=save>

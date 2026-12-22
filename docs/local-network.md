@@ -54,6 +54,13 @@ The receiving server never initiates a connection to the recorded address.
 Health is based on the receipt time (90-second freshness), not proof of
 remote service availability, and metrics are self-reported. Reports cannot
 write faster than one per five seconds; bounded request sizes/concurrency
-apply. Use an operator-scheduled sender for repeated reports. Automatic
-sender setup, remote configuration synchronization, changing routing and
-DNS policy and updating GeoData remain separate work.
+apply. Add `--repeat` for one report every 30 seconds until process termination
+or an unsuccessful send, such as a revoked key or lost connectivity. The
+sender does not create an account, service, network route, or credential
+file on either host. For continuous service, an operator can start a
+dedicated unprivileged process with the token supplied as standard input
+from a private credential file, never as an environment variable or an
+argument, and supervise that process with the local service manager.
+On key expiry, issue a fresh pairing and replace the saved credential.
+Remote configuration synchronization, changing routing and DNS policy
+and updating GeoData remain separate work.

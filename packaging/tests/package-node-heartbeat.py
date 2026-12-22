@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import ssl
+import selectors
+import time
 import subprocess
 import sys
 import urllib.error
@@ -21,8 +23,24 @@ if phase=="sender":
     subprocess.run(["install","-m","0644","/fixture/ca.crt","/usr/local/share/ca-certificates/re-node-fixture.crt"],check=True)
     subprocess.run(["update-ca-certificates"],check=True,stdout=subprocess.DEVNULL)
     assert send("0"*64)!=0,"wrong key accepted"
-    assert send(grant["token"])==0,"trusted native sender failed"
-    print("Independent node: untrusted certificate and wrong pairing key denied; native heartbeat accepted")
+    # Exercise the actual repeating native process, not two fixture HTTP calls.
+    with subprocess.Popen(["/node-sender","node-heartbeat","--endpoint",grant["endpoint"],"--token-stdin","--repeat"],
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as child:
+        try:
+            child.stdin.write((grant["token"]+"\n").encode())
+            child.stdin.close()
+            with selectors.DefaultSelector() as selector:
+                selector.register(child.stdout,selectors.EVENT_READ)
+                assert selector.select(20),"first heartbeat did not arrive"
+                assert child.stdout.readline()==b"Node heartbeat accepted.\n"
+                started=time.monotonic()
+                assert selector.select(50),"second heartbeat did not arrive"
+                assert child.stdout.readline()==b"Node heartbeat accepted.\n"
+                assert time.monotonic()-started>=29,"repeated heartbeat interval was too short"
+        finally:
+            child.terminate()
+            child.wait(timeout=10)
+    print("Independent node: untrusted certificate and wrong pairing key denied; two repeated native heartbeats accepted")
 elif phase=="sender-revoked":
     grant=json.loads(Path("/fixture/node-pair.json").read_text())
     subprocess.run(["install","-m","0644","/fixture/ca.crt","/usr/local/share/ca-certificates/re-node-fixture.crt"],check=True)
@@ -56,7 +74,7 @@ else:
         grant=json.loads(grantfile.read_text())
         path="/network/nodes/"+grant["id"]
         health=api(path+"/health")
-        assert health["state"]=="online" and health["received_at"]>0
+        assert health["state"]=="online" and health["received_at"]>=grant["expires_at"]-600+30
         assert health["sample"]["memory"]["total_bytes"]>0 and health["sample"]["uptime_seconds"]>0
         assert grant["token"] not in json.dumps(health)
         api("/dashboard",expected=401,headers={"Authorization":"Bearer "+grant["token"]})
