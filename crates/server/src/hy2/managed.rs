@@ -17,6 +17,8 @@ pub struct Endpoint {
     pub(super) listen: SocketAddr,
     pub(super) sni: String,
     destinations: Vec<SocketAddr>,
+    #[serde(default)]
+    peers: Vec<Ipv4Addr>,
 }
 
 // An explicit IPv4 address, not wildcard/private/special-use/multicast.
@@ -47,7 +49,24 @@ impl Endpoint {
         if v.destinations.iter().any(|a| !eligible(*a) || a.ip() == v.listen.ip() || !distinct.insert(*a)) {
             return Err("managed Hysteria2 requires distinct explicit non-reserved destinations, excluding the listener host".into());
         }
+        let mut peers = std::collections::HashSet::new();
+        if v.peers.len() > 16 || v.peers.iter().any(|a| !eligible_ip(*a) || std::net::IpAddr::from(*a)==v.listen.ip() || !peers.insert(*a)) {
+            return Err("managed Hysteria2 peers must be distinct explicit non-reserved IPv4 addresses".into());
+        }
         Ok(v)
+    }
+    fn render_dropin(&self) -> Result<String> {
+        if self.peers.is_empty() {return Err("managed deployment requires explicit peer addresses".into());}
+        // systemd's IPAddressAllow applies in both directions. The union of
+        // peers and destination hosts is intentional; the engine's exact
+        // destination port ACL and authentication still apply.
+        let mut addresses: std::collections::BTreeSet<Ipv4Addr> = self.peers.iter().copied().collect();
+        for dest in &self.destinations {
+            let SocketAddr::V4(v) = dest else {return Err("invalid managed IPv4 destination".into());};
+            addresses.insert(*v.ip());
+        }
+        Ok(format!("[Service]\n# Managed Hysteria2: exact bidirectional address allowlist; default deny remains.\nIPAddressAllow={}\n",
+            addresses.iter().map(|a|format!("{a}/32")).collect::<Vec<_>>().join(" ")))
     }
 }
 
@@ -136,6 +155,29 @@ pub(super) async fn check_trust(o: &Hy2Options) -> Result<()> {
     Ok(())
 }
 
+/// Local read-only preflight for the root operator setup/updater. Run under
+/// the service account. No database or listener is opened.
+pub async fn deployment_dropin() -> Result<String> {
+    let o = load()?;
+    check_trust(&o).await?;
+    async fn public_key(args: &[&str], path: &Path) -> Result<Vec<u8>> {
+        let out=tokio::time::timeout(Duration::from_secs(8),
+            tokio::process::Command::new("/usr/bin/openssl").args(args).arg(path)
+                .env_clear().stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+                .kill_on_drop(true).output())
+            .await.map_err(|_|"managed Hysteria2 key-pair verification timed out")?
+            .map_err(|_|"cannot verify managed Hysteria2 key pair")?;
+        if !out.status.success() || out.stdout.is_empty() || out.stdout.len()>16*1024 {
+            return Err("managed Hysteria2 public key verification failed".into());
+        }
+        Ok(out.stdout)
+    }
+    let from_cert=public_key(&["x509","-noout","-pubkey","-in"],&o.certificate).await?;
+    let from_key=public_key(&["pkey","-pubout","-passin","pass:","-in"],&o.private_key).await?;
+    if from_cert != from_key {return Err("managed Hysteria2 certificate and private key do not match".into());}
+    o.managed.as_ref().ok_or("missing managed Hysteria2 policy")?.render_dropin()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +200,14 @@ mod tests {
         assert!(super::super::Candidate::with_endpoint(&r,&[c.clone()],1,Some(&endpoint)).is_err());
         r.config.port=24443;r.config.listen="0.0.0.0".parse().unwrap();
         assert!(super::super::Candidate::with_endpoint(&r,&[c],1,Some(&endpoint)).is_err());
+    }
+    #[test]
+    fn exact_bidirectional_service_allowlist() {
+        let e=Endpoint::parse(br#"{"listen":"11.78.0.2:24443","sni":"hy2.test","destinations":["11.78.0.4:443","11.78.0.3:8080"],"peers":["11.78.0.5","11.78.0.3"]}"#).unwrap();
+        assert_eq!(e.render_dropin().unwrap(),"[Service]\n# Managed Hysteria2: exact bidirectional address allowlist; default deny remains.\nIPAddressAllow=11.78.0.3/32 11.78.0.4/32 11.78.0.5/32\n");
+        let v=Endpoint::parse(br#"{"listen":"11.78.0.2:24443","sni":"hy2.test","destinations":["11.78.0.3:8080"]}"#).unwrap();
+        assert!(v.render_dropin().is_err());
+        assert!(Endpoint::parse(br#"{"listen":"11.78.0.2:24443","sni":"hy2.test","destinations":["11.78.0.3:8080"],"peers":["0.0.0.0"]}"#).is_err());
     }
     #[test]
     fn exact_endpoint_policy() {

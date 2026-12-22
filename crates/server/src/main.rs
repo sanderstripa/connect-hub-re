@@ -45,6 +45,9 @@ enum Command {
         #[arg(value_enum)]
         action: connect_hub_server::MaintenanceAction,
     },
+    /// Read-only managed Hysteria2 deployment preflight (run as the service account).
+    #[cfg(target_os = "linux")]
+    CheckHy2Deployment,
     /// Run the local development/control-plane server.
     Serve {
         #[arg(long, env = "CONNECT_HUB_BIND", default_value = "127.0.0.1:8080")]
@@ -184,6 +187,10 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         #[cfg(target_os = "linux")]
         Command::OsMaintenance { action } => connect_hub_server::maintain(action).await?,
+        #[cfg(target_os = "linux")]
+        Command::CheckHy2Deployment => {
+            print!("{}",connect_hub_server::hy2::managed::deployment_dropin().await.map_err(anyhow::Error::msg)?);
+        }
         Command::CreateAdmin { username, password_stdin } => {
             let pw = if password_stdin {
                 use std::io::{BufRead, Read};

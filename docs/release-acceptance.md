@@ -109,6 +109,8 @@ name; the browser cannot select a different interface, port, or target
 ACL. The installed acceptance fixture must test the actual native URI
 from a separate container on an internal-only network, real TCP and UDP,
 rejected authentication/TLS failures and unlisted/private targets, actual
-byte counters and listener shutdown. This is a bounded development
-deployment stage, not automated public exposure, unrestricted Internet
-routing, managed certificate renewal, or a supported update lifecycle.
+byte counters and listener shutdown. A packaged opt-in operator setup and exact package upgrade/rollback fixture
+cover the standard local-only service with explicit root policy. This is
+a bounded deployment stage, not automated public exposure, unrestricted
+Internet routing, managed certificate renewal, or simultaneous published
+Xray and Hysteria2 service acceptance.

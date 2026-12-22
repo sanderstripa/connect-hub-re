@@ -253,9 +253,10 @@ jobs:
       - name: Verify root-configured Hysteria2 with a separate native client on an isolated network
         run: |
           fixture=$(mktemp -d)
+          stage=$(mktemp -d)
           net=re-package-hy2-test
           box=re-package-hy2-host
-          trap 'docker exec "$box" journalctl -u connect-hub-re --no-pager || true; docker rm -f "$box" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
+          trap 'docker exec "$box" journalctl -u connect-hub-re --no-pager || true; docker rm -f "$box" || true; docker network rm "$net" || true; rm -rf "$fixture" "$stage"' EXIT
           curl -fsSL https://github.com/cfal/shoes/releases/download/v0.3.8/shoes-x86_64-unknown-linux-musl.tar.gz -o "$fixture/shoes.tar.gz"
           echo "83a31e39a622b0a28d74b8c73488bb8aa42b1758251b355685f65c80f484e5a6  $fixture/shoes.tar.gz" | sha256sum --check
           tar -xzf "$fixture/shoes.tar.gz" -C "$fixture" shoes
@@ -275,6 +276,14 @@ jobs:
             -CAcreateserial -extfile "$fixture/leaf.ext" -out "$fixture/leaf.pem"
           cat "$fixture/leaf.pem" "$fixture/ca.crt" > "$fixture/fullchain.pem"
           rm -- "$fixture/ca.key"
+          version=$(dpkg-deb -f out/connect-hub-re_amd64.deb Version)
+          dpkg-deb -R out/connect-hub-re_amd64.deb "$stage/next"
+          sed -i "s/^Version:.*/Version: $version+hy2ok/" "$stage/next/DEBIAN/control"
+          dpkg-deb --root-owner-group --build "$stage/next" out/fixture-hy2-next.deb
+          dpkg-deb -R out/connect-hub-re_amd64.deb "$stage/broken"
+          sed -i "s/^Version:.*/Version: $version+hy2ok+broken/" "$stage/broken/DEBIAN/control"
+          rm -- "$stage/broken/usr/share/connect-hub-re/web/index.html"
+          dpkg-deb --root-owner-group --build "$stage/broken" out/fixture-hy2-broken.deb
           docker network create --internal --subnet 11.78.1.0/28 "$net"
           docker run -d --name "$box" --privileged --cgroupns=private --network "$net" --ip 11.78.1.2 \
             --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" -v "$fixture:/fixture:ro" \
@@ -290,10 +299,19 @@ jobs:
           mkdir "$fixture/client"
           cp "$fixture/ca.crt" "$fixture/hy2-client" "$fixture/client/"
           (umask 077; docker exec "$box" cat /var/tmp/re-hy2-profile > "$fixture/client/profile")
-          docker run --rm --network "$net" --ip 11.78.1.3 --add-host hy2.fixture.invalid:11.78.1.2 \
-            -v "$fixture/client:/fixture:ro" -v "$PWD/packaging/tests/package-hy2-client.py:/client.py:ro" \
-            connect-hub-re-test python3 /client.py
+          run_client() {
+            docker run --rm --network "$net" --ip 11.78.1.3 --add-host hy2.fixture.invalid:11.78.1.2 \
+              -v "$fixture/client:/fixture:ro" -v "$PWD/packaging/tests/package-hy2-client.py:/client.py:ro" \
+              connect-hub-re-test python3 /client.py
+          }
+          run_client
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-host.py verify
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-host.py upgrade
+          run_client
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-host.py verify
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-host.py rollback
+          run_client
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-host.py verify-final
       - name: Add the verified guided launcher to the artifact
         run: |
           install -m 0644 packaging/debian/install.sh out/install-guided.sh

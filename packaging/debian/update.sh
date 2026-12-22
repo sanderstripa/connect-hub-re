@@ -90,7 +90,7 @@ done
 
 # Only the installer-managed environment declaration, not arbitrary shell code.
 port= origin= active=$state/connect-hub.sqlite seen_db=0
-engine=0 vless=0 trojan=0 vmess=0 urls=0 grpc=0
+engine=0 vless=0 trojan=0 vmess=0 urls=0 grpc=0 hy2=0
 while IFS= read -r line || [[ -n $line ]]; do
     case $line in
         CONNECT_HUB_BIND=127.0.0.1:*)
@@ -118,6 +118,9 @@ while IFS= read -r line || [[ -n $line ]]; do
         CONNECT_HUB_XRAY_PUBLISHED_GRPC=true)
             ((grpc == 0)) || die "повторяющийся параметр gRPC"
             grpc=1 ;;
+        CONNECT_HUB_HY2_MANAGED=true)
+            ((hy2 == 0)) || die "повторяющийся параметр Hysteria2"
+            hy2=1 ;;
         CONNECT_HUB_SUBSCRIPTION_URLS=true)
             ((urls == 0)) || die "повторяющийся параметр URL подписок"
             urls=1 ;;
@@ -137,10 +140,38 @@ known_dropin() {
     owned_file "$1" 0:644 &&
         printf '%s  %s\n' "$2" "$1" | sha256sum -c --status
 }
+hy2_dropin=/etc/systemd/system/connect-hub-re.service.d/40-managed-hy2.conf
+hy2_fingerprint=
+hy2_files() {
+    sha256sum "$config_dir/hy2/publication.json" "$config_dir/hy2/server.pem" \
+        "$config_dir/hy2/server.key" /usr/lib/connect-hub-re/shoes "$hy2_dropin"
+}
+check_hy2_deployment() {
+    ((hy2)) || return 0
+    local expected current_files
+    owned_file /usr/lib/systemd/system/connect-hub-re.service 0:644 &&
+        printf '%s  %s\n' '50458bb311ad8bd019308ccd86f4bff6270c09074329b722631437acf3a2f9cf' /usr/lib/systemd/system/connect-hub-re.service | sha256sum -c --status || return 1
+    owned_file "$hy2_dropin" 0:644 || return 1
+    expected=$(runuser -u "$name" -- env -i PATH=/usr/bin:/bin "$bin" check-hy2-deployment) || return 1
+    [[ -n $expected ]] && cmp -s "$hy2_dropin" <(printf '%s\n' "$expected") || return 1
+    current_files=$(hy2_files) || return 1
+    [[ -z $hy2_fingerprint || $current_files == "$hy2_fingerprint" ]]
+}
+check_hy2_loaded() {
+    ((hy2)) || return 0
+    [[ $(systemctl show -p DropInPaths --value "$service") == "$hy2_dropin" ]]
+}
 if [[ $origin == "http://127.0.0.1:$port" ]]; then
-    [[ -z $panel_dropins && $engine$vless$trojan$vmess$urls$grpc == 000000 ]] ||
-        die "нестандартная настройка локальной службы"
+    [[ $engine$vless$trojan$vmess$urls$grpc == 000000 ]] || die "нестандартная настройка локальной службы"
+    if ((hy2)); then
+        [[ $panel_dropins == "$hy2_dropin" ]] && check_hy2_deployment ||
+            die "управляемая политика Hysteria2 не прошла проверку; обновление не начато"
+        hy2_fingerprint=$(hy2_files)
+    else
+        [[ -z $panel_dropins ]] || die "нестандартная настройка локальной службы"
+    fi
 elif [[ $origin =~ ^https://([a-z0-9.-]+):([1-9][0-9]{3,4})$ ]]; then
+    ((hy2 == 0)) || die "совместное обновление управляемого Hysteria2 и HTTPS пока не поддерживается"
     https=1
     host=${BASH_REMATCH[1]} public_port=${BASH_REMATCH[2]}
     [[ ${#host} -le 253 && $host =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] &&
@@ -289,7 +320,9 @@ recover() {
         if stop_panel &&
             { ((changed == 0)) || dpkg -i --force-downgrade "$tx/previous.deb"; } &&
             atomic_env "$tx/previous.env" &&
+            check_hy2_deployment &&
             systemctl daemon-reload &&
+            check_hy2_loaded &&
             start_panel &&
             wait_for_panel &&
             restore_current; then
@@ -332,8 +365,10 @@ stop_panel
 runuser -u "$name" -- "$bin" --database "$active" backup-db --destination "$new_db"
 changed=1
 dpkg -i "$tx/next.deb"
+check_hy2_deployment || die "новая версия не приняла неизменную политику Hysteria2"
 atomic_env "$tx/next.env"
 systemctl daemon-reload
+check_hy2_loaded || die "неожиданное переопределение службы Hysteria2"
 start_panel
 wait_for_panel || die "новая версия не отвечает (journalctl -u $service)"
 atomic_current "$tx/next.current" || die "не удалось сохранить указатель проверенного пакета"

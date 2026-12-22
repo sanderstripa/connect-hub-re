@@ -24,28 +24,56 @@ the root-controlled configuration under `/etc/connect-hub-re/hy2/`:
 root owned and group readable only by the service's effective group).
 The JSON contains one exact non-reserved IPv4 listener (port >=1024),
 its lowercase certificate hostname and one to sixteen distinct literal
-IPv4 destination IP/port pairs. No arbitrary rule strings or wildcard
+IPv4 destination IP/port pairs. For packaged setup it must additionally
+contain one to sixteen exact non-reserved IPv4 peer addresses. No arbitrary rule strings or wildcard
 listeners are supported. The binary checksum, root-controlled canonical
 paths and fixed permissions are verified. Launch and the direct profile
 endpoint require system-trusted hostname verification; the operator must
 maintain the certificate and key. The browser cannot change this policy.
 The default-deny destination policy remains in effect.
 
-The service must remain unprivileged with an operator-controlled network
-policy for this endpoint. The package does not configure a public
-firewall, modify existing listeners, renew dedicated TLS files or automate
-managed endpoint deployment/upgrade. The existing managed updater rejects
-this custom service environment instead of silently changing it.
-A disposable installed-package test explicitly allows only one separate
-fixture host through the service's otherwise default-deny IP policy, and
-requires real TCP/UDP using the exact native URI, incorrect token/name/CA
-rejection, denied unlisted and private targets, real counters and shutdown.
-This does not establish public Internet availability. The direct Hysteria2
-profile requires the configured hostname; general subscription export
-remains local-mode only.
+### Packaged operator setup and upgrade
+
+The package includes `/usr/lib/connect-hub-re/setup-hy2-engine.sh`.
+Run it only from a root terminal on a **standard local-only** installed
+RE service with no other network engine flags or systemd overrides. It
+requires explicit files for the policy, dedicated certificate, key and
+checksum-pinned official Shoes archive, then asks for the literal ENABLE
+confirmation. For example, the isolated test network uses the explicit
+policy shape `{"listen":"11.78.1.2:24443","sni":"hy2.fixture.invalid","destinations":["11.78.1.3:19443","11.78.1.3:19444"],"peers":["11.78.1.3"]}`.
+Use only operator-authorized addresses and dedicated certificate files.
+It does not download the archive, change CA trust, firewall,
+DNS, existing listener bindings, or unrelated services. Source private
+keys must be owner-only; the installed dedicated key is root-owned 0640
+with the service effective group. The unprivileged validation command
+checks the executable, certificate hostname/system trust and public-key
+match before changing or stopping the panel. It generates an exact
+systemd drop-in containing the sorted union of `peers` and destination
+IPv4 addresses as /32 entries. systemd IPAddressAllow is bidirectional;
+this is not a peer-only ingress firewall. The engine independently
+enforces authentication and the exact destination port allowlist.
+The original default-deny setting and no-capabilities service remain.
+There is no listener auto-start. On failed startup it attempts to restore
+the previous service configuration and reports if recovery is unconfirmed.
+
+The packaged updater recognizes only this exact local service and checked
+drop-in, verifies the unchanged policy, certificate, key and engine
+fingerprints before and after the package replacement, preserves all files,
+and restores the previous archive, database and service on failed startup.
+Stop the engine before updating; clients reconnect manually. Existing
+custom overrides, HTTPS/published Xray combinations, or mismatched
+policies are refused. Dedicated certificate rotation/renewal, general
+Internet routing and arbitrary public-host acceptance are not automated.
+A disposable installed-package acceptance fixture verifies cancellation,
+untrusted/mismatched certificate refusal, actual package upgrade and
+failed-startup rollback with unchanged profile and repeat native-client
+TCP/UDP traffic, incorrect token/name/CA rejection, denied unlisted and
+private targets, counters and shutdown. It is not a public Internet test.
+The direct Hysteria2 profile requires the configured hostname; general
+subscription export remains local-mode only.
 
 ## Unimplemented
 
-Automatic public exposure and managed deployment/upgrade lifecycle, multiple accounts per port, server obfuscation and Brutal congestion parity, full routing and certificate automation, durable traffic counters, quotas, scheduled expiry and full external client matrix. The pinned server implements CUBIC; settings not supported by this adapter are rejected. The controller counts proxied flows rather than devices; byte counts are per running process.
+Automatic public exposure, shared trusted HTTPS/Xray deployment and certificate lifecycle, multiple accounts per port, server obfuscation and Brutal congestion parity, full routing and certificate automation, durable traffic counters, quotas, scheduled expiry and full external client matrix. The pinned server implements CUBIC; settings not supported by this adapter are rejected. The controller counts proxied flows rather than devices; byte counts are per running process.
 
 CI pins the server and independent native reference-client checksums, generates a disposable TLS CA, exercises TCP/UDP echo, denies unspecified targets, rejects wrong token/CA/SNI and cross-listener credentials, checks per-listener counters and process lifecycle within a loopback-only network namespace. A successful test is evidence for this limited contract, not production readiness.
