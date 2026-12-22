@@ -617,6 +617,7 @@ async fn published_trojan_requires_an_explicit_edge_and_its_own_profile_route() 
     let saved_export=format!("{group_path}/export");
     let access_path=format!("{group_path}/access");
     let fetch_path="/api/v1/subscriptions/fetch";
+    let import_path="/api/v1/subscriptions/import";
     async fn bearer(app:&Router, path:&str, token:&str)->axum::response::Response {
         app.clone().oneshot(Request::builder().uri(path).header(header::AUTHORIZATION,format!("Bearer {token}")).body(Body::empty()).unwrap()).await.unwrap()
     }
@@ -628,10 +629,13 @@ async fn published_trojan_requires_an_explicit_edge_and_its_own_profile_route() 
     assert_eq!(token.len(),64);
     assert!(!access["endpoint"].as_str().unwrap().contains(token));
     assert_eq!(access["endpoint"],format!("{PUBLIC_ORIGIN}{fetch_path}"));
+    assert!(access["import_url"].is_null());
+    assert_eq!(call(&app,"GET",&format!("{import_path}?access={token}"),None,None,None).await.status(),StatusCode::UNAUTHORIZED);
     let stored:String=sqlx::query_scalar("SELECT token_hash FROM subscription_access").fetch_one(db.sqlite().unwrap()).await.unwrap();
     assert_ne!(stored,token);
     let metadata:Value=body(call(&app,"GET",&access_path,Some(&cookie),None,None).await).await;
     assert_eq!(metadata["expires_at"],access["expires_at"]);
+    assert_eq!(metadata["url_import_available"],false);
     assert!(!metadata.to_string().contains(token));
     let fetched=bearer(&app,fetch_path,token).await;
     assert_eq!(fetched.status(),StatusCode::OK);
@@ -643,13 +647,31 @@ async fn published_trojan_requires_an_explicit_edge_and_its_own_profile_route() 
     assert_eq!(bearer(&app,&format!("{fetch_path}?unused=1"),token).await.status(),StatusCode::UNAUTHORIZED);
     assert_eq!(bearer(&app,"/api/v1/connections",token).await.status(),StatusCode::UNAUTHORIZED);
 
-    let new_state=http::AppState::with_xray(db.clone(),PUBLIC_ORIGIN.into(),Some("/nonexecuted/fixture/xray".into())).await.unwrap();
+    let mut new_state=http::AppState::with_xray(db.clone(),PUBLIC_ORIGIN.into(),Some("/nonexecuted/fixture/xray".into())).await.unwrap();
+    assert!(http::AppState::enable_subscription_urls(&mut new_state).await.is_err());
     new_state.configure_xray_publication(true).await.unwrap();
+    http::AppState::enable_subscription_urls(&mut new_state).await.unwrap();
     let restarted=http::router(new_state,None);
     assert_eq!(bearer(&restarted,fetch_path,token).await.status(),StatusCode::OK);
-    let alternate=http::AppState::with_xray(db.clone(),"https://alternate.fixture.invalid:18443".into(),Some("/nonexecuted/fixture/xray".into())).await.unwrap();
+    let imported=call(&restarted,"GET",&format!("{import_path}?access={token}"),None,None,None).await;
+    assert_eq!(imported.status(),StatusCode::OK);
+    assert_eq!(imported.headers()[header::CACHE_CONTROL],"no-store");
+    assert_eq!(imported.headers()[header::REFERRER_POLICY],"no-referrer");
+    let fetched=to_bytes(imported.into_body(),1024*1024).await.unwrap();
+    assert!(STANDARD.decode(fetched).unwrap()==expected.as_bytes());
+    assert_eq!(call(&restarted,"GET",import_path,Some(&cookie),None,None).await.status(),StatusCode::UNAUTHORIZED);
+    for malformed in [format!("{import_path}?access={token}&access={token}"),format!("{import_path}?access={token}&extra=1"),
+        format!("{import_path}?access=%{}",&token[..2]),format!("{import_path}?other={token}")] {
+        assert_eq!(call(&restarted,"GET",&malformed,None,None,None).await.status(),StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(bearer(&restarted,&format!("{import_path}?access={token}"),token).await.status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&restarted,"GET",&format!("{fetch_path}?access={token}"),None,None,None).await.status(),StatusCode::UNAUTHORIZED);
+    let mut alternate=http::AppState::with_xray(db.clone(),"https://alternate.fixture.invalid:18443".into(),Some("/nonexecuted/fixture/xray".into())).await.unwrap();
     alternate.configure_xray_publication(true).await.unwrap();
-    assert_eq!(bearer(&http::router(alternate,None),fetch_path,token).await.status(),StatusCode::UNAUTHORIZED);
+    http::AppState::enable_subscription_urls(&mut alternate).await.unwrap();
+    let alternate_app=http::router(alternate,None);
+    assert_eq!(bearer(&alternate_app,fetch_path,token).await.status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&alternate_app,"GET",&format!("{import_path}?access={token}"),None,None,None).await.status(),StatusCode::UNAUTHORIZED);
 
     let listed:Value=body(call(&restarted,"GET",groups,Some(&cookie),None,None).await).await;
     assert_eq!(listed,json!([group]));
@@ -662,15 +684,24 @@ async fn published_trojan_requires_an_explicit_edge_and_its_own_profile_route() 
     data::update_client(&db,&entry.connection_id,&entry.client_id,disabled).await.unwrap();
     assert_ne!(call(&restarted,"POST",&saved_export,Some(&cookie),Some(PUBLIC_ORIGIN),Some(json!({"format":"links"}))).await.status(),StatusCode::OK);
     assert_eq!(bearer(&restarted,fetch_path,token).await.status(),StatusCode::CONFLICT);
+    assert_eq!(call(&restarted,"GET",&format!("{import_path}?access={token}"),None,None,None).await.status(),StatusCode::CONFLICT);
     data::update_client(&db,&entry.connection_id,&entry.client_id,clients[0].config.clone()).await.unwrap();
     let replacement:Value=body(call(&restarted,"POST",&access_path,Some(&cookie),Some(PUBLIC_ORIGIN),Some(json!({"lifetime_seconds":60}))).await).await;
     let next_token=replacement["token"].as_str().unwrap();
+    assert_eq!(replacement["import_url"],format!("{PUBLIC_ORIGIN}{import_path}?access={next_token}"));
+    assert_eq!(call(&restarted,"GET",&format!("{import_path}?access={token}"),None,None,None).await.status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&restarted,"GET",&format!("{import_path}?access={next_token}"),None,None,None).await.status(),StatusCode::OK);
     assert_eq!(bearer(&restarted,fetch_path,token).await.status(),StatusCode::UNAUTHORIZED);
     assert_eq!(bearer(&restarted,fetch_path,next_token).await.status(),StatusCode::OK);
     assert_eq!(call(&restarted,"DELETE",&access_path,Some(&cookie),Some(PUBLIC_ORIGIN),None).await.status(),StatusCode::NO_CONTENT);
     assert_eq!(bearer(&restarted,fetch_path,next_token).await.status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&restarted,"GET",&format!("{import_path}?access={next_token}"),None,None,None).await.status(),StatusCode::UNAUTHORIZED);
     let last:Value=body(call(&restarted,"POST",&access_path,Some(&cookie),Some(PUBLIC_ORIGIN),Some(json!({"lifetime_seconds":60}))).await).await;
     let last_token=last["token"].as_str().unwrap();
+    let now=connect_hub_server::now();
+    sqlx::query("UPDATE subscription_access SET issued_at=?1,expires_at=?2")
+        .bind(now-70).bind(now-10).execute(db.sqlite().unwrap()).await.unwrap();
+    assert_eq!(call(&restarted,"GET",&format!("{import_path}?access={last_token}"),None,None,None).await.status(),StatusCode::UNAUTHORIZED);
     assert_eq!(call(&restarted,"DELETE",&group_path,Some(&cookie),Some(PUBLIC_ORIGIN),None).await.status(),StatusCode::NO_CONTENT);
     assert_eq!(bearer(&restarted,fetch_path,last_token).await.status(),StatusCode::UNAUTHORIZED);
     assert_eq!(call(&restarted,"POST",&saved_export,Some(&cookie),Some(PUBLIC_ORIGIN),Some(json!({"format":"links"}))).await.status(),StatusCode::NOT_FOUND);

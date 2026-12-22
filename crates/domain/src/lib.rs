@@ -526,6 +526,8 @@ pub struct SavedSubscription {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SubscriptionAccessState {
     pub available: bool,
+    #[serde(default)]
+    pub url_import_available: bool,
     pub expires_at: Option<i64>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -536,6 +538,8 @@ pub struct SubscriptionAccessRequest {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SubscriptionAccessGrant {
     pub endpoint: String,
+    #[serde(default)]
+    pub import_url: Option<String>,
     pub token: String,
     pub expires_at: i64,
 }

@@ -52,6 +52,14 @@ fi
 bash "$app/render-https.sh" "$host" "$external_port" "$local_port" "$tls" "$acme" "$trusted" >"$work/https.caddy"
 install -m 0644 "$work/https.caddy" "$config/https.caddy"
 runuser -u connect-hub-re -- "$app/caddy" validate --config "$config/https.caddy" --adapter caddyfile
+# Only a new trusted install using the exact privacy-filtered template.
+# Historical managed environments are left untouched by the updater.
+if ((trusted || acme)); then
+    [[ -f $app/render-https.sh && ! -L $app/render-https.sh &&
+        $(stat -c '%u:%a' "$app/render-https.sh") == 0:755 ]]
+    printf '%s  %s\n' 58f060efa0f3f31094f863f9e0f188586a0bdb21b5e473b5f9c26f628a5d6637 "$app/render-https.sh" | sha256sum -c --status
+    printf '%s\n' CONNECT_HUB_SUBSCRIPTION_URLS=true >>"$config/environment"
+fi
 
 if ((acme)); then
     dropin=/etc/systemd/system/connect-hub-re-https.service.d/30-acme.conf

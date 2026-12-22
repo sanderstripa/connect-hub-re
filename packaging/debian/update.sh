@@ -55,7 +55,7 @@ installed=${installed#installed }
 
 # Only the installer-managed environment declaration, not arbitrary shell code.
 port= origin= active=$state/connect-hub.sqlite seen_db=0
-engine=0 vless=0 trojan=0 vmess=0
+engine=0 vless=0 trojan=0 vmess=0 urls=0
 while IFS= read -r line || [[ -n $line ]]; do
     case $line in
         CONNECT_HUB_BIND=127.0.0.1:*)
@@ -80,6 +80,9 @@ while IFS= read -r line || [[ -n $line ]]; do
         CONNECT_HUB_XRAY_PUBLISHED_VMESS=true)
             ((vmess == 0)) || die "повторяющийся параметр VMess"
             vmess=1 ;;
+        CONNECT_HUB_SUBSCRIPTION_URLS=true)
+            ((urls == 0)) || die "повторяющийся параметр URL подписок"
+            urls=1 ;;
         ""|"#"*) ;;
         *) die "неизвестный параметр службы RE; конфигурацию не меняю" ;;
     esac
@@ -97,7 +100,7 @@ known_dropin() {
         printf '%s  %s\n' "$2" "$1" | sha256sum -c --status
 }
 if [[ $origin == "http://127.0.0.1:$port" ]]; then
-    [[ -z $panel_dropins && $engine$vless$trojan$vmess == 0000 ]] ||
+    [[ -z $panel_dropins && $engine$vless$trojan$vmess$urls == 00000 ]] ||
         die "нестандартная настройка локальной службы"
 elif [[ $origin =~ ^https://([a-z0-9.-]+):([1-9][0-9]{3,4})$ ]]; then
     https=1
@@ -141,18 +144,22 @@ elif [[ $origin =~ ^https://([a-z0-9.-]+):([1-9][0-9]{3,4})$ ]]; then
     fi
     owned_file "$config_dir/https.caddy" 0:644 ||
         die "неизвестный файл HTTPS; не меняю его"
-    matched=0
+    matched=0 hardened=0
     for template in "$renderer" "$legacy"; do
         if known_renderer "$template" a03abaa8c7071d1c2340f87e8ce3a0c964e2d3ec0f39a7e6800d4d795e29015e ||
             known_renderer "$template" 58f060efa0f3f31094f863f9e0f188586a0bdb21b5e473b5f9c26f628a5d6637; then
             if cmp -s "$config_dir/https.caddy" <(bash "$template" \
                 "$host" "$public_port" "$port" "$state/tls" "$acme" "$trusted"); then
                 matched=1
+                if known_renderer "$template" 58f060efa0f3f31094f863f9e0f188586a0bdb21b5e473b5f9c26f628a5d6637; then hardened=1; fi
                 break
             fi
         fi
     done
     ((matched)) || die "HTTPS не совпадает с конфигурацией мастера; не меняю её"
+    if ((urls)); then
+        ((hardened && (trusted || acme))) || die "URL подписок требуют доверенного HTTPS с защитой журналов"
+    fi
     if ((acme == 0 && trusted == 0)); then
         [[ $host =~ ^[0-9]+(\.[0-9]+){3}$ && -f $state/tls/cert.pem && ! -L $state/tls/cert.pem ]] ||
             die "демонстрационный сертификат не найден"

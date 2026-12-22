@@ -176,7 +176,9 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                                 <strong>{group.name}</strong><span>{format!("Клиентов: {count}")}</span>
                                 {move || access_status.get().filter(|(id,_)| id==&status_id).map(|(_,value)| {
                                     if !value.available { "HTTPS-публикация недоступна" }
+                                    else if value.expires_at.is_some() && value.url_import_available { "Доступ по токену и ссылке активен" }
                                     else if value.expires_at.is_some() { "Доступ по токену активен" }
+                                    else if value.url_import_available { "Нет активной ссылки или токена" }
                                     else { "Нет активного токена" }
                                 })}
                                 <div class="actions">
@@ -211,7 +213,7 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                                         spawn_local(async move {
                                             match api::post::<SubscriptionAccessGrant,_>(&endpoint,&SubscriptionAccessRequest{lifetime_seconds:86400}).await {
                                                 Ok(value)=>{
-                                                    let _=access_status.try_set(Some((id,SubscriptionAccessState{available:true,expires_at:Some(value.expires_at)})));
+                                                    let _=access_status.try_set(Some((id,SubscriptionAccessState{available:true,url_import_available:value.import_url.is_some(),expires_at:Some(value.expires_at)})));
                                                     let _=grant.try_set(Some(value));
                                                 }
                                                 Err(message)=>{let _=error.try_set(message);}
@@ -230,7 +232,7 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                                         busy.set(true);
                                         spawn_local(async move {
                                             match api::delete(&endpoint).await {
-                                                Ok(())=>{let _=access_status.try_set(Some((id,SubscriptionAccessState{available,expires_at:None})));}
+                                                Ok(())=>{let _=access_status.try_set(Some((id,SubscriptionAccessState{available,url_import_available:false,expires_at:None})));}
                                                 Err(message)=>{let _=error.try_set(message);}
                                             }
                                             let _=busy.try_set(false);
@@ -261,7 +263,11 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
             }}
             {move || grant.get().map(|value| view!{
                 <div class="export-output">
-                    <p class="muted">"Токен показывается один раз. Он действует 24 часа и позволяет получить только выбранную подборку. Не добавляйте токен в URL."</p>
+                    <p class="muted">"Токен показывается один раз. Он действует 24 часа и позволяет получить только выбранную подборку."</p>
+                    {value.import_url.map(|url| view!{
+                        <p class="muted">"Ссылка является ключом доступа. Передавайте её только получателю; приложение может сохранить её в истории или журнале."</p>
+                        <label>"Ссылка для импорта по HTTPS"<input readonly prop:value=url/></label>
+                    })}
                     <label>"Адрес API (HTTPS)"<input readonly prop:value=value.endpoint/></label>
                     <label>"Заголовок Authorization"<textarea readonly rows="2" prop:value=format!("Bearer {}",value.token)/></label>
                     <button type="button" on:click=move |_| grant.set(None)>"Скрыть токен"</button>

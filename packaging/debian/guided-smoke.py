@@ -152,6 +152,14 @@ if upgrade_drill:
         return client
 
     before = configuration.read_bytes()
+    assert (b"CONNECT_HUB_SUBSCRIPTION_URLS=true" in before.splitlines()) == (publication and not schema_upgrade)
+    if schema_upgrade:
+        configuration.write_bytes(before + b"CONNECT_HUB_SUBSCRIPTION_URLS=true\n")
+        try:
+            refused = upgrade(new_package, old_package)
+            assert refused.returncode != 0 and "URL подписок требуют" in refused.stderr
+        finally:
+            configuration.write_bytes(before)
     # A custom frontend must be refused without changing service or data.
     frontend.write_bytes(original_frontend + b"\n# disposable custom configuration\n")
     try:
@@ -299,6 +307,14 @@ if upgrade_drill:
         else:
             print("Guided Debian HTTPS upstream failure: synthetic Authorization marker absent from frontend journal")
 
+if not bootstrap and not publication:
+    try:
+        opener.open(origin + "/api/v1/subscriptions/import?access=" + "a"*64,timeout=5).close()
+    except urllib.error.HTTPError as error:
+        assert error.code == 401
+    else:
+        raise AssertionError("subscription URL unexpectedly enabled on untrusted or legacy frontend")
+
 if publication:
     entries = {}
     for kind in protocols:
@@ -361,6 +377,7 @@ if publication:
         assert base64.b64decode(post(f'{saved_url}/{saved["id"]}/export', {"format": "base64"})["data"]).decode() == expected
         access_url = f'{saved_url}/{saved["id"]}/access'
         fetch_url = "/api/v1/subscriptions/fetch"
+        import_url = "/api/v1/subscriptions/import"
         independent_fetch = urllib.request.build_opener(
             urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
         def expect_denied(token=None):
@@ -371,11 +388,30 @@ if publication:
                 assert error.code == 401
             else:
                 raise AssertionError("subscription fetch was not denied")
+        def check_import(path, allowed=False, headers=None):
+            try:
+                with independent_fetch.open(urllib.request.Request(origin + path,
+                        headers=headers or {}),timeout=5) as response:
+                    assert allowed and response.status == 200
+                    assert response.headers["Cache-Control"] == "no-store"
+                    assert response.headers["Referrer-Policy"] == "no-referrer"
+                    assert base64.b64decode(response.read()).decode() == expected
+            except urllib.error.HTTPError as error:
+                assert not allowed and error.code == 401
         expect_denied()
+        check_import(import_url)
         first = post(access_url,{"lifetime_seconds":600})
         assert first["endpoint"] == origin + fetch_url and len(first["token"]) == 64
+        first_path = import_url + "?access=" + first["token"]
+        assert first["import_url"] == origin + first_path
+        check_import(first_path, allowed=True)
+        check_import(first_path + "&access=" + first["token"])
+        check_import(first_path, headers={"Authorization":"Bearer "+first["token"]})
+        check_import(fetch_url+"?access="+first["token"])
+        check_import(import_url,headers={"Authorization":"Bearer "+first["token"]})
         metadata = json.load(opener.open(origin + access_url,timeout=5))
         assert metadata["expires_at"] == first["expires_at"] and first["token"] not in json.dumps(metadata)
+        assert metadata["url_import_available"] is True
         def fetch(token):
             with independent_fetch.open(urllib.request.Request(origin + fetch_url,
                     headers={"Authorization":"Bearer "+token}),timeout=5) as response:
@@ -385,13 +421,19 @@ if publication:
         fetch(first["token"])
         second = post(access_url,{"lifetime_seconds":600})
         expect_denied(first["token"])
+        check_import(first_path)
+        second_path=import_url+"?access="+second["token"]
+        check_import(second_path,allowed=True)
         fetch(second["token"])
         with opener.open(urllib.request.Request(origin + access_url,headers={"Origin":origin},method="DELETE"),timeout=5) as response:
             assert response.status == 204
         expect_denied(second["token"])
+        check_import(second_path)
+        subprocess.run(["journalctl","--sync"],check=True)
         logs = subprocess.check_output(["journalctl","-u","connect-hub-re.service","-u","connect-hub-re-https.service","--no-pager"])
         assert all(grant["token"].encode() not in logs for grant in (first,second)), "synthetic capability appeared in service journal"
         print("Installed Debian subscription bearer: ordered export, rotation, revocation and no credential in journals verified")
+        print("Installed Debian HTTPS subscription URL: ordered import, ambiguity rejection, rotation, revocation and no credential in journals verified")
         with opener.open(urllib.request.Request(origin + f'{saved_url}/{saved["id"]}',
                 headers={"Origin": origin}, method="DELETE"), timeout=5) as response:
             assert response.status == 204

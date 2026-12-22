@@ -26,6 +26,7 @@ pub struct AppState {
     pub db: Store,
     origin: String,
     secure_cookie: bool,
+    subscription_urls: bool,
     dummy_hash: String,
     login_attempts: Mutex<VecDeque<Instant>>,
     login_slots: Semaphore,
@@ -59,6 +60,14 @@ impl AppState {
     }
     pub async fn configure_xray_routes(&self, trojan: bool, vmess: bool) -> anyhow::Result<()> {
         self.runtime.lock().await.xray.enable_publication(&self.origin, trojan, vmess)
+    }
+    /// Startup-only opt-in for a trusted HTTPS edge with verified request-log
+    /// privacy. Never enable this for a generic or legacy proxy.
+    pub async fn enable_subscription_urls(state: &mut Arc<Self>) -> anyhow::Result<()> {
+        anyhow::ensure!(state.secure_cookie && state.runtime.lock().await.xray.publication().is_some(),
+            "subscription URLs need trusted HTTPS publication");
+        Arc::get_mut(state).ok_or_else(|| anyhow::anyhow!("subscription URL setup must precede router startup"))?.subscription_urls = true;
+        Ok(())
     }
     pub async fn new(db: Store, origin: String) -> anyhow::Result<Arc<Self>> {
         Self::with_xray(db, origin, None).await
@@ -103,6 +112,7 @@ impl AppState {
             db,
             origin,
             secure_cookie,
+            subscription_urls: false,
             dummy_hash,
             login_attempts: Mutex::new(VecDeque::new()),
             login_slots: Semaphore::new(2),
@@ -234,6 +244,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/subscriptions/saved/{id}/access", get(subscription_access_state)
             .post(subscription_access_issue).delete(subscription_access_revoke))
         .route("/subscriptions/fetch", get(subscription_fetch))
+        .route("/subscriptions/import", get(subscription_import))
         .route("/runtime/xray", get(runtime_status).post(runtime_action))
         .route("/runtime/xray/usage", get(xray_usage))
         .route("/network/vless", get(|state, headers| published_state(state, headers, PublishedKind::Vless))
@@ -1029,7 +1040,7 @@ async fn subscription_access_state(State(s): State<Arc<AppState>>, headers: Head
     let now = engines.xray.publication_now();
     let available = s.secure_cookie && engines.xray.publication().is_some();
     let expires_at = if available { crate::subscription_access::active_expiry(&s.db,&id,&s.origin,now).await? } else { None };
-    Ok(Json(connect_hub_domain::SubscriptionAccessState {available, expires_at}))
+    Ok(Json(connect_hub_domain::SubscriptionAccessState {available, url_import_available: available && s.subscription_urls, expires_at}))
 }
 
 async fn subscription_access_issue(State(s): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>,
@@ -1050,7 +1061,9 @@ async fn subscription_access_issue(State(s): State<Arc<AppState>>, headers: Head
     },&snapshot,now).map_err(|_| ApiError(StatusCode::CONFLICT,"subscription selection is unavailable".into()))?;
     let (token,expires_at) = crate::subscription_access::issue(&s.db,&id,&s.origin,now,input.lifetime_seconds).await?;
     Ok(Json(connect_hub_domain::SubscriptionAccessGrant {
-        endpoint:format!("{}/api/v1/subscriptions/fetch",s.origin), token, expires_at,
+        endpoint:format!("{}/api/v1/subscriptions/fetch",s.origin),
+        import_url: s.subscription_urls.then(|| format!("{}/api/v1/subscriptions/import?access={token}",s.origin)),
+        token, expires_at,
     }))
 }
 
@@ -1063,7 +1076,7 @@ async fn subscription_access_revoke(State(s): State<Arc<AppState>>, headers: Hea
 }
 
 async fn subscription_fetch(State(s): State<Arc<AppState>>, uri: axum::http::Uri, headers: HeaderMap) -> Result<Response, ApiError> {
-    // A cookie never grants this endpoint; no capability is accepted in a URL.
+    // The header-only endpoint remains header-only on every frontend.
     if !s.secure_cookie || uri.query().is_some() { return Err(ApiError::unauthorized()); }
     let authorization=headers.get_all(header::AUTHORIZATION);
     let mut values=authorization.iter();
@@ -1071,6 +1084,21 @@ async fn subscription_fetch(State(s): State<Arc<AppState>>, uri: axum::http::Uri
         .ok_or_else(ApiError::unauthorized)?;
     if values.next().is_some() { return Err(ApiError::unauthorized()); }
     let hash=crate::subscription_access::fingerprint(value).ok_or_else(ApiError::unauthorized)?;
+    subscription_fetch_hash(s, hash).await
+}
+
+async fn subscription_import(State(s): State<Arc<AppState>>, uri: axum::http::Uri, headers: HeaderMap) -> Result<Response, ApiError> {
+    // Separate route, disabled on legacy/unmanaged frontends. Accept exactly
+    // one canonical raw credential, never percent-decoded or mixed with headers.
+    if !s.secure_cookie || !s.subscription_urls || headers.contains_key(header::AUTHORIZATION) {
+        return Err(ApiError::unauthorized());
+    }
+    let raw=uri.query().and_then(|query|query.strip_prefix("access=")).ok_or_else(ApiError::unauthorized)?;
+    let hash=crate::subscription_access::fingerprint(raw).ok_or_else(ApiError::unauthorized)?;
+    subscription_fetch_hash(s, hash).await
+}
+
+async fn subscription_fetch_hash(s: Arc<AppState>, hash:String) -> Result<Response, ApiError> {
     let _slot=s.subscription_fetch_slot.try_acquire().map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS,"subscription service is busy".into()))?;
     {
         let mut attempts=s.subscription_fetch_attempts.lock().await;
