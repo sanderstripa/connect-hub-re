@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 
 from winpty import PtyProcess
@@ -169,6 +170,14 @@ def verify_https(distro, username, password):
     with opener.open(ORIGIN + "/api/v1/health", timeout=10) as res:
         if json.load(res)["product"] != "Connect Hub Rust Edition":
             raise RuntimeError("Did not reach the installed panel.")
+    metrics_url = ORIGIN + "/api/v1/dashboard/host"
+    try:
+        with opener.open(metrics_url, timeout=10):
+            raise RuntimeError("The installed host metrics are not protected by login.")
+    except urllib.error.HTTPError as error:
+        if error.code != 401:
+            raise
+
     login = urllib.request.Request(
         ORIGIN + "/api/v1/auth/login",
         json.dumps({"username": username, "password": password}).encode(),
@@ -180,6 +189,28 @@ def verify_https(distro, username, password):
     with opener.open(ORIGIN + "/api/v1/auth/session", timeout=10) as res:
         if json.load(res)["username"] != username:
             raise RuntimeError("The authenticated panel session did not persist.")
+    for _ in range(3):
+        with opener.open(metrics_url, timeout=10) as res:
+            metrics = json.load(res)
+        cpu = metrics["cpu_busy_percent"]
+        if cpu is not None:
+            break
+    if cpu is None or not 0 <= cpu <= 100 or metrics["uptime_seconds"] <= 0:
+        raise RuntimeError("The installed package did not report valid CPU and uptime.")
+    for name in ("memory", "root_filesystem"):
+        data = metrics[name]
+        if data["total_bytes"] <= 0 or not 0 <= data["available_bytes"] <= data["total_bytes"]:
+            raise RuntimeError(f"The installed package did not report valid {name}.")
+
+    timer = "connect-hub-re-backup.timer"
+    if wsl(distro, "systemctl", "show", "-p", "UnitFileState", "--value", timer).strip() != b"disabled":
+        raise RuntimeError("The installed backup timer is missing or enabled by default.")
+    if wsl(distro, "systemctl", "show", "-p", "ActiveState", "--value", timer).strip() != b"inactive":
+        raise RuntimeError("The installed backup timer started without authorization.")
+    recovery_help = wsl(distro, "/usr/lib/connect-hub-re/connect-hub", "recover-admin", "--help")
+    if b"recover-admin" not in recovery_help or b"--username" not in recovery_help:
+        raise RuntimeError("The installed package does not contain local administrator recovery.")
+    print("Windows-installed Debian: authenticated host metrics, opt-in backup and recovery command verified.")
 
 
 if __name__ == "__main__":
