@@ -1,6 +1,8 @@
 //! Independent TUIC v5 adapter for the externally supplied Rust engine 2.5.0.
 //! Local listeners or explicit managed singleton; no automatic certificate issuance or installation.
 pub mod managed;
+#[cfg(target_os="linux")]
+pub mod worker;
 use connect_hub_domain::{Client, Connection, Protocol, RuntimeAction, RuntimePhase, RuntimeStatus, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats};
 use rand_core::{OsRng, RngCore};
 use serde::Deserialize;
@@ -190,7 +192,12 @@ fn regular(path:&Path)->Result<PathBuf>{
     Ok(p)
 }
 fn checked_options(options:&TuicOptions)->Result<TuicOptions>{
-    if options.managed.is_some(){managed::validate_deployment(options)?;return Ok(options.clone());}
+    if options.managed.is_some(){
+        if std::fs::read_to_string("/proc/self/cgroup").ok().as_deref()==Some("0::/system.slice/connect-hub-re-tuic.service\n"){
+            managed::validate_worker_deployment(options)?;
+        }else{managed::validate_deployment(options)?;}
+        return Ok(options.clone());
+    }
     let binary=regular(&options.binary)?;
     let certificate=regular(&options.certificate)?;
     let private_key=regular(&options.private_key)?;
@@ -292,16 +299,22 @@ impl TuicRuntime{
         }
         profile(record,c,request,now)
     }
+    pub async fn stop_all(&mut self)->Result<()> {
+        if let Some(a)=self.active.as_mut(){a.stop().await?;}
+        self.active=None;self.clear(RuntimePhase::Stopped,None);Ok(())
+    }
     pub async fn action(&mut self,db:&Store,action:RuntimeAction)->Result<RuntimeStatus>{
+        let rows=if matches!(action,RuntimeAction::Stop){vec![]}else{
+            crate::data::runtime_snapshot(db).await.map_err(|_|"could not read TUIC configuration")?
+        };
+        self.action_with_rows(&rows,action).await
+    }
+    pub(super) async fn action_with_rows(&mut self,rows:&[(Connection,Vec<Client>)],action:RuntimeAction)->Result<RuntimeStatus>{
         self.status();
         let options=self.options.clone().ok_or("TUIC executable and certificate not configured")?;
-        if matches!(action,RuntimeAction::Stop){
-            if let Some(a)=self.active.as_mut(){a.stop().await?;}
-            self.active=None;self.clear(RuntimePhase::Stopped,None);return Ok(self.status());
-        }
+        if matches!(action,RuntimeAction::Stop){self.stop_all().await?;return Ok(self.status());}
         let options=checked_options(&options)?;
         if matches!(action,RuntimeAction::Start)&&self.running(){return Err("TUIC already running".into());}
-        let rows=crate::data::runtime_snapshot(db).await.map_err(|_|"could not read TUIC configuration")?;
         let mut selected=rows.iter().filter(|(r,_)|r.config.enabled&&r.config.protocol==Protocol::Tuic);
         let (record,clients)=selected.next().ok_or("no enabled TUIC connection")?;
         if selected.next().is_some(){return Err("this milestone supports one enabled TUIC connection".into());}
@@ -317,6 +330,70 @@ impl TuicRuntime{
         match Running::start(&options,candidate).await{
             Ok(a)=>{self.active=Some(a);self.status=RuntimeStatus{phase:RuntimePhase::Running,active_connections:1,started_at:Some(crate::now()),message:Some("TUIC UDP listener and authenticated controller observed; client traffic not implied".into())};Ok(self.status())}
             Err(e)=>{self.clear(RuntimePhase::Failed,Some(e.clone()));Err(e)}
+        }
+    }
+}
+
+/// Exact address/name reported by the authenticated dedicated worker at
+/// panel startup. This conveys ownership, not a successful data connection.
+#[derive(Clone,Debug,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WorkerEndpoint {
+    pub listen: SocketAddr,
+    pub sni: String,
+}
+impl WorkerEndpoint {
+    pub(crate) fn owns(&self,record:&Connection)->bool {
+        record.config.protocol==Protocol::Tuic
+            && SocketAddr::new(record.config.listen,record.config.port)==self.listen
+            && Settings::parse(record).is_ok_and(|s|s.sni==self.sni)
+    }
+}
+pub enum TuicControl {
+    Local(TuicRuntime),
+    #[cfg(target_os="linux")]
+    Worker(worker::WorkerClient),
+}
+impl TuicControl {
+    pub fn new(options:Option<TuicOptions>)->Self{Self::Local(TuicRuntime::new(options))}
+    #[cfg(target_os="linux")]
+    pub async fn remote()->Result<Self>{Ok(Self::Worker(worker::WorkerClient::connect().await?))}
+    pub async fn status(&mut self)->RuntimeStatus{
+        match self{
+            Self::Local(r)=>r.status(),
+            #[cfg(target_os="linux")]
+            Self::Worker(w)=>w.status().await.unwrap_or(RuntimeStatus{
+                phase:RuntimePhase::Failed,active_connections:0,started_at:None,
+                message:Some("TUIC worker unavailable; runtime state unknown".into()),
+            }),
+        }
+    }
+    pub async fn running_or_unknown(&mut self)->bool{
+        match self{
+            Self::Local(r)=>r.running(),
+            #[cfg(target_os="linux")]
+            Self::Worker(w)=>w.status().await.map_or(true,|s|s.phase==RuntimePhase::Running),
+        }
+    }
+    pub async fn action(&mut self,db:&Store,action:RuntimeAction)->Result<RuntimeStatus>{
+        match self{
+            Self::Local(r)=>r.action(db,action).await,
+            #[cfg(target_os="linux")]
+            Self::Worker(w)=>w.action(db,action).await,
+        }
+    }
+    pub async fn stats(&mut self)->Result<Vec<TuicUserStats>>{
+        match self{
+            Self::Local(r)=>r.stats().await,
+            #[cfg(target_os="linux")]
+            Self::Worker(w)=>w.stats().await,
+        }
+    }
+    pub async fn profile_for(&self,r:&Connection,client:&Client,request:&TuicProfileRequest,now:i64)->Result<TuicProfile>{
+        match self{
+            Self::Local(v)=>v.profile_for(r,client,request,now).await,
+            #[cfg(target_os="linux")]
+            Self::Worker(w)=>w.profile_for(r,client,request).await,
         }
     }
 }

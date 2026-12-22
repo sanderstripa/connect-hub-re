@@ -411,7 +411,7 @@ jobs:
           net=re-package-tuic-test
           box=re-package-tuic-host
           block=re-package-tuic-blocked-target
-          trap 'docker exec "$box" journalctl -u connect-hub-re --no-pager || true; docker rm -f "$box" "$block" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
+          trap 'docker exec "$box" journalctl -u connect-hub-re -u connect-hub-re-tuic.service --no-pager || true; docker rm -f "$box" "$block" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
           curl -fsSL https://github.com/Itsusinn/tuic/releases/download/v2.5.0/tuic-server-x86_64-linux-musl -o "$fixture/server"
           curl -fsSL https://github.com/Itsusinn/tuic/releases/download/v2.5.0/tuic-client-x86_64-linux-musl -o "$fixture/client"
           echo "d056071a146c04ab8d4455a3798f31f39072f19e209e508595f1879e2d6b372c  $fixture/server" | sha256sum --check
@@ -489,6 +489,39 @@ jobs:
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-tuic-host.py rollback
           run_tuic_client
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-tuic-host.py verify-final
+          # Clean second guest: no reuse of local-managed certificates, service or DB.
+          docker rm -f "$box"
+          docker run -d --name "$box" --privileged --cgroupns=private --network "$net" --ip 11.78.2.2 \
+            --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" -v "$fixture:/fixture:ro" \
+            -v "$PWD/packaging/debian:/packaging:ro" -v "$PWD/packaging/tests:/tests:ro" \
+            connect-hub-re-test /sbin/init
+          for i in {1..20}; do
+            docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec "$box" systemctl disable --now caddy.service || true
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /packaging/installer-smoke.py
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-tuic-worker-host.py prepare
+          docker exec -d "$box" python3 -u -c 'import socketserver
+          class Echo(socketserver.BaseRequestHandler):
+              def handle(self):
+                  while data := self.request.recv(4096): self.request.sendall(data)
+          socketserver.ThreadingTCPServer(("127.0.0.1",19445),Echo).serve_forever()'
+          docker exec "$box" python3 -c 'import socket,time
+          for _ in range(30):
+              try:
+                  with socket.create_connection(("127.0.0.1",19445),timeout=1) as s:
+                      s.sendall(b"proof"); assert s.recv(5)==b"proof"
+                  break
+              except OSError: time.sleep(.2)
+          else: raise RuntimeError("local denied-target fixture missing")'
+          for m in native quic; do
+            (umask 077; docker exec "$box" cat "/var/tmp/re-tuic-worker-profile-$m" > "$fixture/native-client/$m.json")
+          done
+          run_tuic_client
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-tuic-worker-host.py restart-panel
+          run_tuic_client
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-tuic-worker-host.py finish
       - name: Add the verified guided launcher to the artifact
         run: |
           install -m 0644 packaging/debian/install.sh out/install-guided.sh

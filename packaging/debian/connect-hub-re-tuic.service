@@ -1,0 +1,31 @@
+[Unit]
+Description=Connect Hub Rust Edition dedicated TUIC worker
+After=network.target
+
+[Service]
+Type=exec
+User=connect-hub-re-tuic
+Group=connect-hub-re-tuic
+SupplementaryGroups=connect-hub-re
+RuntimeDirectory=connect-hub-re-tuic
+RuntimeDirectoryMode=0750
+ExecStart=/usr/lib/connect-hub-re/connect-hub serve-tuic-worker
+# Complete the start job only after the private socket has its final mode.
+# The panel independently validates both peer identities and the endpoint.
+ExecStartPost=/usr/bin/timeout 15 /bin/sh -c 'while ! test -S /run/connect-hub-re-tuic/control.sock || ! stat -c %%a /run/connect-hub-re-tuic/control.sock 2>/dev/null | grep -qx 660; do sleep .2; done'
+TimeoutStartSec=20s
+TimeoutStopSec=15s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost

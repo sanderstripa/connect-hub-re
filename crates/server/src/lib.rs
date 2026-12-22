@@ -41,3 +41,6 @@ pub use apt_plan::{MaintenanceAction, maintain};
 mod https_status;
 
 mod observed_usage;
+
+#[cfg(target_os="linux")]
+mod local_worker;

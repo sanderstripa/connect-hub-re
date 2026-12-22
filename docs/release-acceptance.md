@@ -152,4 +152,8 @@ running-engine and changed-policy refusal without interruption, exact
 policy/TLS/engine fingerprints, original database retention, restored
 package and DB/archive pointer on failed startup, fresh login and
 repeated native traffic on the original profiles after both update
-and rollback. Coexistence/public-host acceptance remain required.
+and rollback. The dedicated worker candidate must prove distinct UID/cgroup,
+private key/database separation, root IPC rejection, exact engine retention
+across panel restart, actual TCP and both UDP modes, and unavailable worker
+state refusing edits. Worker setup/update and coexistence/public-host
+acceptance remain required.

@@ -54,6 +54,9 @@ enum Command {
     /// Dedicated unprivileged Hysteria2 worker, fixed private Unix socket only.
     #[cfg(target_os = "linux")]
     ServeHy2Worker,
+    /// Dedicated unprivileged TUIC worker, fixed private Unix socket only.
+    #[cfg(target_os="linux")]
+    ServeTuicWorker,
     /// Run the local development/control-plane server.
     Serve {
         #[arg(long, env = "CONNECT_HUB_BIND", default_value = "127.0.0.1:8080")]
@@ -108,6 +111,9 @@ enum Command {
         /// Root-owned singleton TUIC policy for the local-only packaged service.
         #[arg(long,env="CONNECT_HUB_TUIC_MANAGED",conflicts_with_all=["tuic_binary","tuic_cert","tuic_key","allow_tuic_local_destinations","xray_binary","sudoku_binary","telemt_binary","awg_binary","hy2_binary","hy2_managed","hy2_worker","wg_binary","forward_local_target"])]
         tuic_managed: bool,
+        /// Separate dedicated local TUIC worker (only the local panel in this stage).
+        #[arg(long,env="CONNECT_HUB_TUIC_WORKER",conflicts_with_all=["tuic_binary","tuic_cert","tuic_key","allow_tuic_local_destinations","tuic_managed","xray_binary","sudoku_binary","telemt_binary","awg_binary","hy2_binary","hy2_managed","hy2_worker","wg_binary","forward_local_target"])]
+        tuic_worker: bool,
         /// Trusted Rust awgtun-cli, only for a dedicated isolated Linux network.
         #[arg(long, requires_all=["awg_ip_binary","allow_awg_isolated_network"])]
         awg_binary: Option<PathBuf>,
@@ -207,6 +213,8 @@ async fn main() -> anyhow::Result<()> {
         Command::CheckHy2Deployment => {
             print!("{}",connect_hub_server::hy2::managed::deployment_dropin().await.map_err(anyhow::Error::msg)?);
         }
+        #[cfg(target_os = "linux")]
+        Command::ServeTuicWorker => connect_hub_server::tuic::worker::serve().await.map_err(anyhow::Error::msg)?,
         #[cfg(target_os = "linux")]
         Command::ServeHy2Worker => connect_hub_server::hy2::worker::serve().await.map_err(anyhow::Error::msg)?,
         Command::CreateAdmin { username, password_stdin } => {
@@ -315,7 +323,7 @@ async fn main() -> anyhow::Result<()> {
             sudoku_binary,
             allow_sudoku_wildcard,
             telemt_binary,
-            tuic_binary,tuic_cert,tuic_key,allow_tuic_local_destinations,tuic_managed,
+            tuic_binary,tuic_cert,tuic_key,allow_tuic_local_destinations,tuic_managed,tuic_worker,
             awg_binary,awg_ip_binary,allow_awg_isolated_network,
             hy2_binary,hy2_cert,hy2_key,hy2_local_target,hy2_managed,hy2_worker,
             wg_binary,wg_ip_binary,allow_wg_isolated_network,forward_local_target,
@@ -362,7 +370,14 @@ async fn main() -> anyhow::Result<()> {
                 _=>anyhow::bail!("WireGuard requires trusted executable paths and explicit isolated-network permission"),
             };
             let forward=(!forward_local_target.is_empty()).then_some(connect_hub_server::forward::ForwardOptions{local_targets:forward_local_target});
+            anyhow::ensure!(!tuic_worker||origin==format!("http://{bind}"),"managed TUIC worker only supports the local-only packaged panel");
             let mut state = http::AppState::with_networks(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard, telemt_binary,tuic,awg,hy2,wg,forward).await?;
+            if tuic_worker {
+                #[cfg(target_os="linux")]
+                state.configure_tuic_worker().await?;
+                #[cfg(not(target_os="linux"))]
+                anyhow::bail!("managed TUIC worker requires Linux");
+            }
             if hy2_worker {
                 #[cfg(target_os="linux")]
                 state.configure_hy2_worker().await?;

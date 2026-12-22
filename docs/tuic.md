@@ -99,3 +99,29 @@ It checks both real client byte counters and exact UDP listener
 shutdown before and after the package update and forced startup-failure
 rollback, with the original native profiles and a fresh login. Coexistence
 with published Xray and public host acceptance remain separate gates.
+
+## Dedicated local worker candidate
+
+The separate Linux service `connect-hub-re-tuic.service` is a second,
+opt-in deployment mode, not a change to the tested local-only setup.
+It executes under `connect-hub-re-tuic` and owns the private runtime
+directory and fixed Unix socket. The panel and worker have distinct
+UIDs and primary groups; the socket uses the panel group and mode
+0660. Both peers verify effective UID/GID; group membership alone
+does not authorize requests. Typed, bounded messages contain one TUIC
+connection and its enabled clients, or a single requested profile
+client, not a database or arbitrary command. The worker can read the
+root-owned TLS key; the panel cannot. The worker cannot read the panel
+database. The exact fixed root service template and generated /32
+drop-in are verified before startup and before managed engine use.
+Loopback is allowed in the worker cgroup for the token-authenticated
+private controller; native destination protections remain enabled.
+
+The disposable package fixture manually provisions this service from
+the shipped template, proves independent native traffic with both UDP
+modes, verifies that a panel-only restart retains the exact worker and
+engine processes, and checks that unavailable worker state blocks
+configuration edits. Worker restart never automatically starts the
+engine. This candidate is not yet a supported operator setup/upgrade
+path; the existing updater deliberately refuses the unknown worker
+environment. Published Xray coexistence/public deployment remain open.

@@ -43,16 +43,22 @@ struct Engines {
     xray: crate::runtime::Runtime,
     sudoku: sudoku::SudokuRuntime,
     mtproto: mtproto::MtprotoRuntime,
-    tuic: tuic::TuicRuntime,
+    tuic: tuic::TuicControl,
     awg: awg::AwgRuntime,
     hy2: hy2::Hy2Control,
     wg: awg::AwgRuntime,
     forward: forward::ForwardRuntime,
 }
 impl Engines{
-    async fn running(&mut self)->bool{self.xray.running()||self.sudoku.running()||self.mtproto.running()||self.tuic.running()||self.awg.running()||self.wg.running()||self.forward.running()||self.hy2.running_or_unknown().await}
+    async fn running(&mut self)->bool{self.xray.running()||self.sudoku.running()||self.mtproto.running()||self.tuic.running_or_unknown().await||self.awg.running()||self.wg.running()||self.forward.running()||self.hy2.running_or_unknown().await}
 }
 impl AppState {
+    #[cfg(target_os="linux")]
+    pub async fn configure_tuic_worker(&self)->anyhow::Result<()>{
+        let worker=tuic::TuicControl::remote().await.map_err(anyhow::Error::msg)?;
+        self.runtime.lock().await.tuic=worker;
+        Ok(())
+    }
     #[cfg(target_os="linux")]
     pub async fn configure_hy2_worker(&self)->anyhow::Result<()>{
         let worker=hy2::Hy2Control::remote().await.map_err(anyhow::Error::msg)?;
@@ -136,7 +142,7 @@ impl AppState {
             maintenance_slot: Semaphore::new(1),
             observed_usage_started: std::sync::atomic::AtomicBool::new(false),
             host_history: crate::host_metrics::History::start(),
-            runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard),mtproto:mtproto::MtprotoRuntime::new(mtproto),tuic:tuic::TuicRuntime::new(tuic),awg:awg::AwgRuntime::new(awg),hy2:hy2::Hy2Control::new(hy2),wg:awg::AwgRuntime::new_wireguard(wg),forward:forward::ForwardRuntime::new(forward)}),
+            runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard),mtproto:mtproto::MtprotoRuntime::new(mtproto),tuic:tuic::TuicControl::new(tuic),awg:awg::AwgRuntime::new(awg),hy2:hy2::Hy2Control::new(hy2),wg:awg::AwgRuntime::new_wireguard(wg),forward:forward::ForwardRuntime::new(forward)}),
         }))
     }
 }
@@ -658,7 +664,7 @@ async fn local_network(
         (NetworkEngine::Xray, local.xray.status()),
         (NetworkEngine::Sudoku, local.sudoku.status()),
         (NetworkEngine::Mtproto, local.mtproto.status()),
-        (NetworkEngine::Tuic, local.tuic.status()),
+        (NetworkEngine::Tuic, local.tuic.status().await),
         (NetworkEngine::AmneziaWg, local.awg.status()),
         (NetworkEngine::Hysteria2, local.hy2.status().await),
         (NetworkEngine::WireGuard, local.wg.status()),
@@ -889,7 +895,7 @@ async fn mtproto_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((i
 
 async fn tuic_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<RuntimeStatus>,ApiError>{
     identity(&s,&headers).await?;
-    Ok(Json(s.runtime.lock().await.tuic.status()))
+    Ok(Json(s.runtime.lock().await.tuic.status().await))
 }
 async fn tuic_action(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(action):Json<RuntimeAction>)->Result<Json<RuntimeStatus>,ApiError>{
     authorize_write(&s,&headers).await?;

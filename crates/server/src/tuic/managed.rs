@@ -16,8 +16,8 @@ const BASE_SHA:&str="50458bb311ad8bd019308ccd86f4bff6270c09074329b722631437acf3a
 #[derive(Clone,Deserialize,PartialEq,Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Endpoint{
-    listen:SocketAddr,
-    sni:String,
+    pub(super) listen:SocketAddr,
+    pub(super) sni:String,
     allowed_hosts:Vec<Ipv4Addr>,
 }
 fn eligible_ip(ip: Ipv4Addr) -> bool {
@@ -129,6 +129,32 @@ pub fn validate_deployment(o:&TuicOptions)->Result<()>{
     }
     if std::fs::read_to_string("/proc/self/cgroup").ok().as_deref()!=Some("0::/system.slice/connect-hub-re.service\n"){
         return Err("managed TUIC requires the packaged systemd service cgroup".into());
+    }
+    Ok(())
+}
+// The worker must actually run under this fixed, root-controlled service.
+pub fn validate_worker_deployment(o:&TuicOptions)->Result<()> {
+    const UNIT:&str="/etc/systemd/system/connect-hub-re-tuic.service";
+    const DROP:&str="/etc/systemd/system/connect-hub-re-tuic.service.d/30-policy.conf";
+    const UNIT_SHA:&str="1d3e5d13f943310577fc8193eedbfad348cb7bd0756c4f12fcedc49dd137be13";
+    let current=load()?;
+    if current.managed!=o.managed||current.binary!=o.binary||current.certificate!=o.certificate||
+        current.private_key!=o.private_key||o.allow_local_destinations{return Err("managed TUIC worker policy changed".into());}
+    root_file(Path::new(UNIT),16384,false,false)?;
+    sha(Path::new(UNIT),UNIT_SHA)?;
+    root_file(Path::new(DROP),16384,false,false)?;
+    let endpoint=current.managed.as_ref().ok_or("missing managed TUIC worker policy")?;
+    if std::fs::read(DROP).ok().as_deref()!=Some(endpoint.dropin().as_bytes()){
+        return Err("managed TUIC worker requires the exact generated service drop-in".into());
+    }
+    let entries=std::fs::read_dir(Path::new(DROP).parent().ok_or("missing worker drop-in directory")?)
+        .map_err(|_|"cannot inspect managed TUIC worker drop-ins")?
+        .collect::<std::io::Result<Vec<_>>>().map_err(|_|"cannot enumerate worker drop-ins")?;
+    if entries.len()!=1||entries[0].path()!=Path::new(DROP){
+        return Err("managed TUIC worker does not accept additional service drop-ins".into());
+    }
+    if std::fs::read_to_string("/proc/self/cgroup").ok().as_deref()!=Some("0::/system.slice/connect-hub-re-tuic.service\n"){
+        return Err("managed TUIC worker requires its dedicated systemd cgroup".into());
     }
     Ok(())
 }
