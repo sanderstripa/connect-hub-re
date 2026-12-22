@@ -153,8 +153,12 @@ jobs:
             sleep 1
           done
           docker exec "$box" systemctl disable --now caddy.service || true
-          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_GUIDED_UPGRADE=1 \
-            -e CONNECT_HUB_RE_CI_SCHEMA_UPGRADE=1 "$box" python3 /packaging/guided-smoke.py
+          if ! docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_GUIDED_UPGRADE=1 \
+            -e CONNECT_HUB_RE_CI_SCHEMA_UPGRADE=1 "$box" python3 /packaging/guided-smoke.py; then
+            docker exec "$box" systemctl show -p Result -p StartLimitBurst -p StartLimitIntervalUSec connect-hub-re.service connect-hub-re-https.service || true
+            docker exec "$box" journalctl -u connect-hub-re.service -u connect-hub-re-https.service --no-pager || true
+            exit 1
+          fi
       - name: Install trusted HTTPS and test concurrent VLESS, Trojan and VMess from separate containers
         run: |
           fixture=$(mktemp -d)

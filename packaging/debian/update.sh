@@ -475,6 +475,15 @@ stop_panel() {
     if ((tuic_worker)); then systemctl stop "$tw" || return 1; fi
 }
 start_panel() {
+    # A verified maintenance transaction may replace a process that exhausted
+    # systemd's start-rate limit on the failed candidate. Clear the counters
+    # only for the exact services this transaction stopped, once per attempt.
+    # Do not change their configured limits, automatic restart policy or units.
+    local units=("$service")
+    if ((https)); then units+=("$proxy"); fi
+    if ((worker_mode)); then units+=("$worker"); fi
+    if ((tuic_worker)); then units+=("$tw"); fi
+    systemctl reset-failed "${units[@]}" || return 1
     if ((worker_mode)); then systemctl start "$worker" || return 1; fi
     if ((tuic_worker)); then systemctl start "$tw" || return 1; fi
     systemctl start "$service" || return 1

@@ -22,6 +22,14 @@ assert Path("/proc/1/comm").read_text().strip() == "systemd"
 upgrade_drill = os.getenv("CONNECT_HUB_RE_CI_GUIDED_UPGRADE") == "1"
 schema_upgrade = os.getenv("CONNECT_HUB_RE_CI_SCHEMA_UPGRADE") == "1"
 assert not schema_upgrade or upgrade_drill
+if schema_upgrade:
+    # Deterministic regression: only this disposable systemd guest has a
+    # one-start budget over a long interval. Each explicitly validated package
+    # transition needs a fresh budget, including the single rollback attempt.
+    manager = Path("/etc/systemd/system.conf.d/90-re-ci-start-limit.conf")
+    manager.parent.mkdir(parents=True, exist_ok=True)
+    manager.write_text("[Manager]\nDefaultStartLimitIntervalSec=5min\nDefaultStartLimitBurst=1\n")
+    subprocess.run(["systemctl", "daemon-reexec"], check=True)
 package = ("/package/fixture-schema-two.deb" if schema_upgrade else
            "/package/fixture-before.deb" if upgrade_drill else "/package/connect-hub-re_amd64.deb")
 bootstrap = os.getenv("CONNECT_HUB_RE_CI_BOOTSTRAP")
@@ -225,6 +233,8 @@ if upgrade_drill:
     assert (b"CONNECT_HUB_SUBSCRIPTION_URLS=true" in before.splitlines()) == (publication and not schema_upgrade)
     assert (b"CONNECT_HUB_XRAY_PUBLISHED_GRPC=true" in before.splitlines()) == (publication and not schema_upgrade)
     if schema_upgrade:
+        for unit in ("connect-hub-re.service", "connect-hub-re-https.service"):
+            assert subprocess.check_output(["systemctl", "show", "-p", "StartLimitBurst", "--value", unit], text=True).strip() == "1"
         # Emulate an earlier installer that did not publish a cached package;
         # the exact old package remains available only through explicit input.
         pointer.rename(pointer.with_name("fixture-original-package"))
@@ -321,6 +331,10 @@ if upgrade_drill:
     assert frontend.read_bytes() == original_frontend
     assert json.load(opener.open(origin + network_path, timeout=5))["available"] == publication
     print("Guided Debian HTTPS upgrade and rollback: exact TLS identity and frontend unchanged; configuration and fresh login retained")
+    if schema_upgrade:
+        for unit in ("connect-hub-re.service", "connect-hub-re-https.service"):
+            assert subprocess.check_output(["systemctl", "show", "-p", "StartLimitBurst", "--value", unit], text=True).strip() == "1"
+        print("Guided Debian schema upgrade: repeated failure rollback respected unchanged one-start rate limit")
     if upgrade_drill:
         # The disposable upgrade fixtures have no running engines yet.
         # The packaged HTTPS unit Requires= the panel; stopping the panel
@@ -366,6 +380,10 @@ if upgrade_drill:
                 raise AssertionError("frontend did not report the expected upstream failure")
         finally:
             subprocess.run(["systemctl", "stop", proxy_probe], check=False)
+            if schema_upgrade:
+                # The subsequent independent journal test has its own explicit
+                # stop/start, outside the package-maintenance regression.
+                subprocess.run(["systemctl", "reset-failed", "connect-hub-re.service", "connect-hub-re-https.service"], check=True)
             subprocess.run(["systemctl", "start", "connect-hub-re.service", "connect-hub-re-https.service"], check=True)
         subprocess.run(["journalctl", "--sync"], check=True)
         log = subprocess.check_output(["journalctl", "-u", proxy_probe, "--no-pager"])
