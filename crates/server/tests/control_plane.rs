@@ -697,5 +697,7 @@ async fn maintenance_inventory_is_auth_only_and_uses_a_fixed_component_list() {
     let data: connect_hub_domain::ComponentInventory = serde_json::from_value(body(response).await).unwrap();
     assert!(data.checked_at > 0 && !data.panel_version.is_empty());
     assert!(data.items.iter().any(|row| row.id == "connect-hub-re"));
-    assert!(data.items.len() <= 6);
+    assert!(data.items.len() <= 7);
+    #[cfg(target_os = "linux")]
+    assert!(data.items.iter().any(|row| row.id == "caddy-managed" && row.candidate.is_none()));
 }

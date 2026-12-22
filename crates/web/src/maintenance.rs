@@ -11,6 +11,7 @@ fn status(row: &ComponentVersion) -> &'static str {
         "not_installed" => "Не установлен",
         "no_candidate" => "Нет кандидата APT",
         "verified" => "Версия подтверждена",
+        "reported" => "Версия отдельной копии",
         _ => "Нет данных",
     }
 }
@@ -41,7 +42,7 @@ pub(crate) fn ComponentVersions() -> impl IntoView {
                     {move || if busy.get() {"Проверяю…"} else {"Проверить версии"}}
                 </button>
             </div>
-            <p class="muted">"Установленные версии и кандидаты из локального кэша APT. Это не проверка свежих обновлений в интернете. Установка и обновление пакетов здесь не выполняются."</p>
+            <p class="muted">"Установленные версии, отдельные компоненты панели и кандидаты из локального кэша APT. Это не проверка свежих обновлений в интернете. Установка и обновление пакетов здесь не выполняются."</p>
             <p class="error" role="alert">{move || error.get()}</p>
             {move || inventory.get().map(|data| view! {
                 <p data-panel-version="true">"Версия работающей панели: " {data.panel_version}</p>

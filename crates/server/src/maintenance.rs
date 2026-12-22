@@ -4,7 +4,7 @@ use connect_hub_domain::{ComponentInventory, ComponentVersion};
 
 const MANAGED: [(&str, &str, &str); 5] = [
     ("connect-hub-re", "panel", "Connect Hub RE"),
-    ("caddy", "network", "Caddy"),
+    ("caddy", "network", "Caddy (системный пакет APT)"),
     ("fail2ban", "security", "Fail2ban"),
     ("openssl", "security", "OpenSSL"),
     ("base-files", "os", "Debian base-files"),
@@ -100,6 +100,33 @@ mod linux {
         rows
     }
 
+    fn caddy_version(output: &str) -> Option<String> {
+        let version = output.split_whitespace().next()?;
+        version_value(version.strip_prefix('v').unwrap_or(version))
+    }
+
+    // The managed HTTPS copy is independent of the system APT package.
+    // Ask only the fixed, root-controlled executable for its own version;
+    // never run a caller-supplied path, shell, or Caddy configuration.
+    pub(super) async fn caddy() -> ComponentVersion {
+        use std::{fs, os::unix::fs::MetadataExt};
+        const PATH: &str = "/usr/lib/connect-hub-re/caddy";
+        let metadata = fs::symlink_metadata(PATH);
+        let safe = metadata.as_ref().is_ok_and(|m| m.is_file() && m.uid() == 0 &&
+            m.mode() & 0o6022 == 0 && m.mode() & 0o111 != 0) &&
+            ["/", "/usr", "/usr/lib", "/usr/lib/connect-hub-re"].iter().all(|path|
+                fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0));
+        let installed = if safe {
+            command(PATH, &["version"]).await.filter(|(status, _)| *status == 0)
+                .and_then(|(_, output)| caddy_version(&output))
+        } else { None };
+        let state = if installed.is_some() { "reported" }
+            else if metadata.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) { "not_installed" }
+            else { "unknown" };
+        ComponentVersion {id: "caddy-managed".into(), group: "network".into(),
+            label: "Caddy (HTTPS панели)".into(), installed, candidate: None, state: state.into()}
+    }
+
     // Only the exact package-managed binary hash proves a known installed
     // version. Never execute a binary just to display a version in the panel.
     pub(super) fn xray() -> ComponentVersion {
@@ -134,6 +161,14 @@ mod linux {
     mod tests {
         use super::*;
         #[test]
+        fn parses_only_a_real_caddy_version_token() {
+            assert_eq!(caddy_version("v2.10.2 h1:abc\n"), Some("2.10.2".into()));
+            assert_eq!(caddy_version("2.10.2"), Some("2.10.2".into()));
+            assert_eq!(caddy_version("(devel)"), None);
+            assert_eq!(caddy_version("error v2.10.2"), None);
+        }
+
+        #[test]
         fn policy_preserves_debian_epochs_and_missing_candidates() {
             let data = "caddy:\n  Installed: 2:2.1.0-1\n  Candidate: 2:2.1.0-2\n  Version table:\nfail2ban:\n  Installed: (none)\n  Candidate: 1.1.0~rc1-2\n";
             assert_eq!(policy_for(data, "caddy"), (Some("2:2.1.0-1".into()), Some("2:2.1.0-2".into()), true));
@@ -148,6 +183,7 @@ pub(crate) async fn inventory() -> ComponentInventory {
     #[cfg(target_os = "linux")]
     let items = {
         let mut rows = linux::managed().await;
+        rows.push(linux::caddy().await);
         if let Ok(row) = tokio::task::spawn_blocking(linux::xray).await { rows.push(row); }
         rows
     };

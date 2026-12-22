@@ -258,6 +258,21 @@ if not bootstrap:
         installed = subprocess.check_output(
             ["/usr/bin/dpkg-query", "-W", "-f=${Version}", name]).decode()
         assert rows[name]["installed"] == installed, f"installed package version not observed: {name}"
+    caddy_version = subprocess.check_output(
+        ["/usr/lib/connect-hub-re/caddy", "version"]).decode().split()[0].removeprefix("v")
+    assert rows["caddy-managed"]["installed"] == caddy_version
+    assert rows["caddy-managed"]["state"] == "reported"
+    assert rows["caddy-managed"]["candidate"] is None
+    if os.getenv("CONNECT_HUB_RE_CI_NO_CADDY_PACKAGE") == "1":
+        # Separate disposable fixture: the private HTTPS copy must survive
+        # removing the system package. No package changes on a real host.
+        subprocess.run(["/usr/bin/dpkg", "--remove", "caddy"], check=True)
+        assert not Path("/usr/bin/caddy").exists()
+        after = json.load(opener.open(origin + "/api/v1/maintenance/components", timeout=30))
+        after_rows = {row["id"]: row for row in after["items"]}
+        assert after_rows["caddy"]["installed"] is None
+        assert after_rows["caddy-managed"]["installed"] == caddy_version
+        print("Installed Debian managed Caddy: version observed without a system Caddy package")
     if publication:
         assert rows["xray"]["installed"] == "26.11.9"
         assert rows["xray"]["state"] == "verified"
