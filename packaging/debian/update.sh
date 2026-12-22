@@ -90,7 +90,7 @@ done
 
 # Only the installer-managed environment declaration, not arbitrary shell code.
 port= origin= active=$state/connect-hub.sqlite seen_db=0
-engine=0 vless=0 trojan=0 vmess=0 urls=0 grpc=0 hy2=0
+engine=0 vless=0 trojan=0 vmess=0 urls=0 grpc=0 hy2=0 worker_mode=0
 while IFS= read -r line || [[ -n $line ]]; do
     case $line in
         CONNECT_HUB_BIND=127.0.0.1:*)
@@ -121,6 +121,9 @@ while IFS= read -r line || [[ -n $line ]]; do
         CONNECT_HUB_HY2_MANAGED=true)
             ((hy2 == 0)) || die "повторяющийся параметр Hysteria2"
             hy2=1 ;;
+        CONNECT_HUB_HY2_WORKER=true)
+            ((worker_mode == 0)) || die "повторяющийся параметр отдельной службы Hysteria2"
+            worker_mode=1 ;;
         CONNECT_HUB_SUBSCRIPTION_URLS=true)
             ((urls == 0)) || die "повторяющийся параметр URL подписок"
             urls=1 ;;
@@ -161,8 +164,91 @@ check_hy2_loaded() {
     ((hy2)) || return 0
     [[ $(systemctl show -p DropInPaths --value "$service") == "$hy2_dropin" ]]
 }
+# The worker variant is a separate, fixed-certificate trusted installation.
+# The same exact unit and root policy must survive both update and rollback.
+worker_name=$name-hy2
+worker=$worker_name.service
+worker_unit=/etc/systemd/system/$worker
+worker_policy=$worker_unit.d/30-policy.conf
+worker_dependency=/etc/systemd/system/$service.d/40-hy2-worker.conf
+xray_dropin=/etc/systemd/system/$service.d/30-published-vless.conf
+worker_socket=/run/$worker_name/control.sock
+worker_fingerprint=
+worker_id=
+worker_files() {
+    sha256sum "$config_dir/hy2/publication.json" "$config_dir/hy2/server.pem" \
+        "$config_dir/hy2/server.key" /usr/lib/connect-hub-re/shoes "$worker_unit" \
+        "$worker_policy" "$worker_dependency" "$xray_dropin" "$config_dir/https.caddy" \
+        "$state/tls/cert.pem" "$state/tls/key.pem" /usr/lib/connect-hub-re/xray /usr/lib/connect-hub-re/caddy
+}
+worker_accounts() {
+    local pu pg wu wg
+    pu=$(id -u "$name") && pg=$(id -g "$name") &&
+        wu=$(id -u "$worker_name") && wg=$(id -g "$worker_name") || return 1
+    [[ $pu != 0 && $pg != 0 && $wu != 0 && $wg != 0 && $pu != "$wu" && $pg != "$wg" ]] || return 1
+    printf '%s:%s:%s:%s' "$pu" "$pg" "$wu" "$wg"
+}
+check_worker_deployment() {
+    ((worker_mode)) || return 0
+    local expected current_files accounts
+    accounts=$(worker_accounts) || return 1
+    [[ -z $worker_id || $worker_id == "$accounts" ]] || return 1
+    known_dropin /usr/lib/systemd/system/connect-hub-re.service 50458bb311ad8bd019308ccd86f4bff6270c09074329b722631437acf3a2f9cf &&
+        known_dropin /usr/lib/systemd/system/connect-hub-re-https.service dd719a12b51a91bf8443b1ba90b7d9a2bba685d420e9773bf4cf4ceebecb6223 &&
+        known_dropin /usr/lib/connect-hub-re/connect-hub-re-hy2.service 63b6b4fb982e80f86bbfaa9fef7c385edc2a4bfdaa137f4cf33926f1cfc6aa06 &&
+        known_dropin "$worker_unit" 63b6b4fb982e80f86bbfaa9fef7c385edc2a4bfdaa137f4cf33926f1cfc6aa06 &&
+        known_dropin "$xray_dropin" 45fad884bbafff98cd9d9f8e686d5db98bef9a0667ec4a4a637230d1f503db77 &&
+        known_dropin "$worker_dependency" e8642cf47ae2436c9ca0598ec4c5a0fe9d095be6b32c68002b6c088bb50684d8 &&
+        owned_file "$worker_policy" 0:644 &&
+        owned_file /usr/lib/connect-hub-re/xray 0:755 &&
+        printf '%s  %s\n' e87bce586acdb9136aa5b1f1d9c8db9f1ea1d145b6d86368c7f6f662f9f6a66d /usr/lib/connect-hub-re/xray | sha256sum -c --status || return 1
+    [[ -d $worker_unit.d && ! -L $worker_unit.d && $(stat -c '%u:%a' "$worker_unit.d") == 0:755 &&
+       -d $state/tls && ! -L $state/tls ]] &&
+       owned_file "$state/tls/cert.pem" "$(id -u "$name"):600" &&
+       owned_file "$state/tls/key.pem" "$(id -u "$name"):600" &&
+       owned_file /usr/lib/connect-hub-re/caddy 0:755 &&
+       owned_file "$config_dir/https.caddy" 0:644 || return 1
+    expected=$(runuser -u "$worker_name" -- env -i PATH=/usr/bin:/bin "$bin" check-hy2-deployment) || return 1
+    [[ -n $expected ]] && cmp -s "$worker_policy" <(printf '%s\n' "$expected") || return 1
+    # Test separation using the actual groups granted to each service.
+    runuser -u "$name" -- test ! -r "$config_dir/hy2/server.key" &&
+        runuser -u "$worker_name" -g "$worker_name" -G "$name" -- test ! -r "$active" &&
+        runuser -u "$worker_name" -g "$worker_name" -G "$name" -- test ! -r "$state/tls/key.pem" || return 1
+    if [[ -n ${new_db:-} && -f $new_db ]]; then
+        runuser -u "$worker_name" -g "$worker_name" -G "$name" -- test ! -r "$new_db" || return 1
+    fi
+    current_files=$(worker_files) || return 1
+    [[ -z $worker_fingerprint || $current_files == "$worker_fingerprint" ]]
+}
+check_worker_loaded() {
+    ((worker_mode)) || return 0
+    [[ $(systemctl show -p FragmentPath --value "$worker") == "$worker_unit" &&
+       $(systemctl show -p DropInPaths --value "$worker") == "$worker_policy" &&
+       $(readlink -f -- "$(systemctl show -p FragmentPath --value "$service")") == /usr/lib/systemd/system/connect-hub-re.service &&
+       $(readlink -f -- "$(systemctl show -p FragmentPath --value "$proxy")") == /usr/lib/systemd/system/connect-hub-re-https.service &&
+       $(systemctl show -p DropInPaths --value "$service") == "$xray_dropin $worker_dependency" &&
+       -z $(systemctl show -p DropInPaths --value "$proxy") ]]
+}
+worker_ready() {
+    ((worker_mode)) || return 0
+    systemctl is-active --quiet "$worker" &&
+        [[ -S $worker_socket && ! -L $worker_socket &&
+           $(stat -c '%u:%g:%a' "$worker_socket") == "$(id -u "$worker_name"):$(id -g "$name"):660" &&
+           $(systemctl show -p ControlGroup --value "$worker") == /system.slice/$worker &&
+           $(systemctl show -p ControlGroup --value "$service") == /system.slice/$service ]]
+}
+worker_idle() {
+    ((worker_mode)) || return 0
+    local unit cg main
+    for unit in "$service" "$worker"; do
+        cg=$(systemctl show -p ControlGroup --value "$unit") &&
+            main=$(systemctl show -p MainPID --value "$unit") || return 1
+        [[ $cg == "/system.slice/$unit" && $main =~ ^[1-9][0-9]*$ &&
+           $(cat "/sys/fs/cgroup$cg/cgroup.procs") == "$main" ]] || return 1
+    done
+}
 if [[ $origin == "http://127.0.0.1:$port" ]]; then
-    [[ $engine$vless$trojan$vmess$urls$grpc == 000000 ]] || die "нестандартная настройка локальной службы"
+    [[ $engine$vless$trojan$vmess$urls$grpc$worker_mode == 0000000 ]] || die "нестандартная настройка локальной службы"
     if ((hy2)); then
         [[ $panel_dropins == "$hy2_dropin" ]] && check_hy2_deployment ||
             die "управляемая политика Hysteria2 не прошла проверку; обновление не начато"
@@ -189,14 +275,16 @@ elif [[ $origin =~ ^https://([a-z0-9.-]+):([1-9][0-9]{3,4})$ ]]; then
         acme=1
     fi
     if [[ $engine$vless$trojan$vmess == 1111 ]]; then
-        [[ $panel_dropins == /etc/systemd/system/connect-hub-re.service.d/30-published-vless.conf ]] &&
-            known_dropin "$panel_dropins" 45fad884bbafff98cd9d9f8e686d5db98bef9a0667ec4a4a637230d1f503db77 ||
+        expected_panel_dropins=$xray_dropin
+        if ((worker_mode)); then expected_panel_dropins+=" $worker_dependency"; fi
+        [[ $panel_dropins == "$expected_panel_dropins" ]] &&
+            known_dropin "$xray_dropin" 45fad884bbafff98cd9d9f8e686d5db98bef9a0667ec4a4a637230d1f503db77 ||
             die "нестандартное переопределение панели; не меняю его"
         # Managed ACME uses the same published routes; the fixed-certificate
         # renderer needs the trusted flag only when ACME is off.
         trusted=$((1-acme))
     else
-        [[ $engine$vless$trojan$vmess == 0000 && -z $panel_dropins && $acme == 0 ]] ||
+        [[ $engine$vless$trojan$vmess$worker_mode == 00000 && -z $panel_dropins && $acme == 0 ]] ||
             die "нестандартная конфигурация сетевых компонентов"
     fi
     # Upgrades preserve the exact installed frontend. Recognize only the
@@ -236,6 +324,14 @@ elif [[ $origin =~ ^https://([a-z0-9.-]+):([1-9][0-9]{3,4})$ ]]; then
     if ((urls)); then
         ((hardened && (trusted || acme))) || die "URL подписок требуют доверенного HTTPS с защитой журналов"
     fi
+    if ((worker_mode)); then
+        ((trusted && !acme && grpc && urls && grpc_edge && hardened)) ||
+            die "отдельная служба требует точного доверенного HTTPS без ACME"
+        check_worker_loaded && check_worker_deployment && worker_ready && worker_idle ||
+            die "отдельная служба не прошла проверку; останови оба ядра перед обновлением"
+        worker_id=$(worker_accounts)
+        worker_fingerprint=$(worker_files)
+    fi
     if ((acme == 0 && trusted == 0)); then
         [[ $host =~ ^[0-9]+(\.[0-9]+){3}$ && -f $state/tls/cert.pem && ! -L $state/tls/cert.pem ]] ||
             die "демонстрационный сертификат не найден"
@@ -253,6 +349,7 @@ probe() {
     systemctl is-active --quiet "$service" || return 1
     health=$(curl --noproxy '*' -fsS --max-time 2 "http://127.0.0.1:$port/api/v1/health") || return 1
     health_ok "$health" || return 1
+    worker_ready || return 1
     if ((https)); then
         systemctl is-active --quiet "$proxy" || return 1
         health=$(curl --noproxy '*' -fsS --max-time 2 "${ca[@]}" \
@@ -262,9 +359,11 @@ probe() {
 }
 stop_panel() {
     if ((https)); then systemctl stop "$proxy" || return 1; fi
-    systemctl stop "$service"
+    systemctl stop "$service" || return 1
+    if ((worker_mode)); then systemctl stop "$worker" || return 1; fi
 }
 start_panel() {
+    if ((worker_mode)); then systemctl start "$worker" || return 1; fi
     systemctl start "$service" || return 1
     if ((https)); then systemctl start "$proxy" || return 1; fi
 }
@@ -320,11 +419,11 @@ recover() {
         if stop_panel &&
             { ((changed == 0)) || dpkg -i --force-downgrade "$tx/previous.deb"; } &&
             atomic_env "$tx/previous.env" &&
-            check_hy2_deployment &&
+            check_hy2_deployment && check_worker_deployment &&
             systemctl daemon-reload &&
-            check_hy2_loaded &&
+            check_hy2_loaded && check_worker_loaded &&
             start_panel &&
-            wait_for_panel &&
+            wait_for_panel && check_worker_deployment && check_worker_loaded &&
             restore_current; then
             echo 'Предыдущая версия снова отвечает. Исходная база не заменялась.' >&2
         else
@@ -360,17 +459,20 @@ new_db=$state/upgrade-${tx##*.}.sqlite
 awk '!/^CONNECT_HUB_DATABASE=/' "$tx/previous.env" >"$tx/next.env"
 printf 'CONNECT_HUB_DATABASE=%s\n' "$new_db" >>"$tx/next.env"
 
+# Recheck immediately before the maintenance stop, after archive verification.
+worker_idle && check_worker_deployment && check_worker_loaded && worker_ready ||
+    die "состояние отдельной службы изменилось; обновление отменено"
 phase=updating
 stop_panel
 runuser -u "$name" -- "$bin" --database "$active" backup-db --destination "$new_db"
 changed=1
 dpkg -i "$tx/next.deb"
-check_hy2_deployment || die "новая версия не приняла неизменную политику Hysteria2"
+check_hy2_deployment && check_worker_deployment || die "новая версия не приняла неизменную политику Hysteria2"
 atomic_env "$tx/next.env"
 systemctl daemon-reload
-check_hy2_loaded || die "неожиданное переопределение службы Hysteria2"
+check_hy2_loaded && check_worker_loaded || die "неожиданное переопределение службы Hysteria2"
 start_panel
-wait_for_panel || die "новая версия не отвечает (journalctl -u $service)"
+wait_for_panel && check_worker_deployment && check_worker_loaded || die "новая версия или неизменная политика не прошла проверку (journalctl -u $service)"
 atomic_current "$tx/next.current" || die "не удалось сохранить указатель проверенного пакета"
 phase=complete
 printf 'Обновлено: %s. Войди снова: предыдущие сеансы не переносились.\n' "$next"

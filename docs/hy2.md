@@ -134,13 +134,26 @@ if the newly configured panel fails to start.
 The installed coexistence fixture now calls this exact packaged command,
 tests cancellation, untrusted certificate and mismatched key, then
 starts the panel without prestarting the worker and tests independent
-real traffic. Package upgrades with a dedicated worker are still
-refused pending an exact upgrade/rollback acceptance fixture. Do not
-attempt to bypass that refusal. ACME-worker combination and public host
-acceptance remain outside this bounded candidate.
+real traffic.
+
+The packaged updater now accepts only this exact fixed-certificate
+worker setup. Stop both engines before maintenance. It checks the
+separate worker identity, private-key/database separation, fixed
+service templates and regenerated policy, and refuses while either
+engine is active. The original service and TLS fingerprints must
+match before and after the transaction. It stops panel/frontend
+and worker, retains the original database and archive, performs the
+verified package change, then starts the worker before the panel.
+On a failed startup it restores the prior package, environment,
+database pointer and cached archive manifest and verifies HTTPS health.
+The isolated fixture requires real traffic with the same profiles
+after both a successful update and a forced startup-failure rollback.
+This is not a zero-downtime update or a certificate rotation tool.
+ACME-worker combination and public host acceptance remain outside
+this bounded candidate.
 
 ## Unimplemented
 
-Automatic public exposure, dedicated-worker package upgrades, ACME coexistence, and certificate lifecycle, multiple accounts per port, server obfuscation and Brutal congestion parity, full routing and certificate automation, durable traffic counters, quotas, scheduled expiry and full external client matrix. The pinned server implements CUBIC; settings not supported by this adapter are rejected. The controller counts proxied flows rather than devices; byte counts are per running process.
+Automatic public exposure, ACME coexistence, and certificate lifecycle, multiple accounts per port, server obfuscation and Brutal congestion parity, full routing and certificate automation, durable traffic counters, quotas, scheduled expiry and full external client matrix. The pinned server implements CUBIC; settings not supported by this adapter are rejected. The controller counts proxied flows rather than devices; byte counts are per running process.
 
 CI pins the server and independent native reference-client checksums, generates a disposable TLS CA, exercises TCP/UDP echo, denies unspecified targets, rejects wrong token/CA/SNI and cross-listener credentials, checks per-listener counters and process lifecycle within a loopback-only network namespace. A successful test is evidence for this limited contract, not production readiness.

@@ -131,4 +131,8 @@ the existing panel, installation creates the exact separate unit and
 account, and a fresh panel start activates the worker through its
 dependency without manually prestarting it. The original Caddy/Xray
 policies and trust must remain unchanged. Dedicated-worker package
-upgrade and rollback remain separate required acceptance gates.
+update and rollback acceptance must additionally prove active-engine
+and changed-policy refusal without a service stop, exact prior package,
+TLS and DB-pointer restoration on failed startup, fresh trusted login,
+and independent real TCP/UDP with the original profiles after each
+transaction. ACME coexistence and public deployment remain separate gates.

@@ -666,7 +666,7 @@ if not bootstrap:
         fixture_cookie = response.headers["Set-Cookie"].split(";", 1)[0]
     if coexist_fixture:
         fd=os.open("/var/tmp/re-ci-coexist-session",os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
-        with os.fdopen(fd,"w") as stream:json.dump({"cookie":fixture_cookie,"xray":entries["vless"],"hy2":hselection},stream)
+        with os.fdopen(fd,"w") as stream:json.dump({"cookie":fixture_cookie,"xray":entries["vless"],"hy2":hselection,"username":username,"password":new_password},stream)
     if publication and expiry_client is not None:
         usage_url = origin + "/api/v1/runtime/xray/usage"
         try:

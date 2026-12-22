@@ -220,6 +220,18 @@ jobs:
             connect-hub-re-test python3 /client.py
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /packaging/observed-recovery-smoke.py
           docker rm -f "$box"
+          # Repack the exact installed binary with a newer version and a failing
+          # UI candidate for the disposable combined-service update transaction.
+          stage=$(mktemp -d)
+          version=$(dpkg-deb -f out/connect-hub-re_amd64.deb Version)
+          dpkg-deb -R out/connect-hub-re_amd64.deb "$stage/next"
+          sed -i "s/^Version:.*/Version: $version+coexistok/" "$stage/next/DEBIAN/control"
+          dpkg-deb --root-owner-group --build "$stage/next" out/fixture-coexist-next.deb
+          dpkg-deb -R out/connect-hub-re_amd64.deb "$stage/broken"
+          sed -i "s/^Version:.*/Version: $version+coexistok+broken/" "$stage/broken/DEBIAN/control"
+          rm -- "$stage/broken/usr/share/connect-hub-re/web/index.html"
+          dpkg-deb --root-owner-group --build "$stage/broken" out/fixture-coexist-broken.deb
+          rm -rf -- "$stage"
           # Fresh separate guest: standard VLESS gRPC alternative, no change to
           # the WebSocket acceptance or any real host configuration.
           # A dedicated synthetic TLS identity for the worker. Neither
@@ -292,6 +304,25 @@ jobs:
             -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" \
             connect-hub-re-test python3 /client.py
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-coexist-verify.py finish
+          run_combined_after_maintenance() {
+            docker run --rm --network "$net" --ip 11.78.0.3 -e CONNECT_HUB_RE_CI_PROTOCOL=vless \
+              -e CONNECT_HUB_RE_CI_GRPC=1 \
+              -v "$fixture/xray-client:/fixture:ro" -v "$fixture/xray:/usr/local/bin/xray:ro" \
+              -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" \
+              connect-hub-re-test python3 /client.py
+            docker run --rm --network "$net" --ip 11.78.0.4 --add-host hy2.fixture.invalid:11.78.0.2 \
+              -e CONNECT_HUB_RE_CI_HY2_IP=11.78.0.4 \
+              -v "$fixture/coexist-client:/fixture:ro" \
+              -v "$PWD/packaging/tests/package-hy2-client.py:/client.py:ro" \
+              connect-hub-re-test python3 /client.py
+            docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-coexist-verify.py stop-hy2
+          }
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-coexist-verify.py upgrade
+          run_combined_after_maintenance
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-coexist-verify.py finish
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-coexist-verify.py rollback
+          run_combined_after_maintenance
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-hy2-coexist-verify.py finish-final
           docker rm -f "$box"
       - name: Verify root-configured Hysteria2 with a separate native client on an isolated network
         run: |
