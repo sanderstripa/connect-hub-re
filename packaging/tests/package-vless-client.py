@@ -15,6 +15,8 @@ profile = Path("/fixture/profile").read_text().strip()
 protocol = os.environ.get("CONNECT_HUB_RE_CI_PROTOCOL", "vless")
 assert protocol in {"vless", "trojan", "vmess"} and profile.startswith(f"{protocol}://")
 hostname = "panel.fixture.invalid"
+grpc_mode = os.getenv("CONNECT_HUB_RE_CI_GRPC") == "1"
+assert not grpc_mode or protocol == "vless"
 if protocol == "vmess":
     parsed = json.loads(base64.b64decode(profile.removeprefix("vmess://"), validate=True))
     assert parsed["v"] == "2" and parsed["aid"] == "0" and parsed["scy"] == "auto"
@@ -25,11 +27,18 @@ if protocol == "vmess":
 else:
     uri = urllib.parse.urlsplit(profile)
     args = urllib.parse.parse_qs(uri.query)
-    assert uri.hostname == hostname and args["security"] == ["tls"] and args["type"] == ["ws"]
+    assert uri.hostname == hostname and args["security"] == ["tls"] and args["type"] == (["grpc"] if grpc_mode else ["ws"])
     assert "allowInsecure" not in args
-    port, path, host, sni = uri.port, args["path"][0], args["host"][0], args["sni"][0]
+    if grpc_mode:
+        assert args["serviceName"] == ["connect-re-vless"] and args["mode"] == ["gun"] and args["alpn"] == ["h2"]
+        assert "path" not in args and "host" not in args
+        port, sni = uri.port, args["sni"][0]
+    else:
+        port, path, host, sni = uri.port, args["path"][0], args["host"][0], args["sni"][0]
     credential = urllib.parse.unquote(uri.username)
-assert port == 18443 and path == f"/connect-re/{protocol}" and host == sni == hostname
+assert port == 18443 and sni == hostname
+if not grpc_mode:
+    assert path == f"/connect-re/{protocol}" and host == hostname
 endpoint = {"address": "11.78.0.2", "port": port}
 if protocol in {"vless", "vmess"}:
     if protocol == "vmess":
@@ -48,9 +57,10 @@ target.mkdir()
 config = {
     "inbounds": [{"listen": "127.0.0.1", "port": 19801, "protocol": "socks", "settings": {"auth": "noauth"}}],
     "outbounds": [{"protocol": protocol, "settings": settings, "streamSettings": {
-        "network": "ws", "security": "tls",
-        "wsSettings": {"path": path, "host": host},
+        "network": "grpc" if grpc_mode else "ws", "security": "tls",
+        **({"grpcSettings": {"serviceName": "connect-re-vless", "multiMode": False}} if grpc_mode else {"wsSettings": {"path": path, "host": host}}),
         "tlsSettings": {"serverName": sni, "allowInsecure": False,
+            **({"alpn":["h2"]} if grpc_mode else {}),
             "certificates": [{"usage": "verify", "certificate": Path("/fixture/ca.crt").read_text().splitlines()}]},
     }}],
 }
@@ -169,6 +179,11 @@ try:
     assert all(process.poll() is None for process in processes)
     assert fetch(19802, address).returncode != 0, "wrong fixture credential relayed traffic"
     print(f"Installed Debian {protocol}: trusted TLS, second host traffic, wrong credential rejected")
+    if grpc_mode:
+        # The installed panel's private backend remains denied by the same
+        # default Xray safety policy. This is only this disposable guest.
+        assert fetch(19801, "http://127.0.0.1:18080/api/v1/health").returncode != 0
+        print("Installed Debian VLESS gRPC: fixed trusted HTTP/2 edge, exact imported profile, real second-host TCP, wrong credential and private backend rejected")
     if expiry_fixture:
         check_expiry()
         for _ in range(10):

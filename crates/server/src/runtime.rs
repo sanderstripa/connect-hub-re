@@ -232,13 +232,14 @@ impl Runtime {
         origin: &str,
         trojan: bool,
         vmess: bool,
+        grpc_vless: bool,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.binary.is_some() && self.engine.is_none(),
             "configure Xray before enabling publication"
         );
-        self.publication = Some(xray::publication::Publication::with_routes(
-            origin, trojan, vmess,
+        self.publication = Some(xray::publication::Publication::with_transports(
+            origin, trojan, vmess, grpc_vless,
         )?);
         Ok(())
     }

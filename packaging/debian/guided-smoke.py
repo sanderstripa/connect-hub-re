@@ -38,6 +38,8 @@ if pid == 0:
     os.execvp("bash", command)
 host = os.getenv("CONNECT_HUB_RE_CI_HOST", "127.0.0.1")
 publication = os.getenv("CONNECT_HUB_RE_CI_PUBLICATION") == "1"
+grpc_fixture = os.getenv("CONNECT_HUB_RE_CI_GRPC") == "1"
+assert not grpc_fixture or (publication and not bootstrap and not schema_upgrade)
 transcript = b""
 status = None
 try:
@@ -169,6 +171,9 @@ if not bootstrap:
     for kind in ("vless", "trojan", "vmess"):
         advertised = json.load(opener.open(origin + f"/api/v1/network/{kind}", timeout=5))
         assert advertised["available"] == publication
+    if not schema_upgrade:
+        grpc_status = json.load(opener.open(origin + "/api/v1/network/vless-grpc",timeout=5))
+        assert grpc_status["available"] == publication
 
 def post(path, payload):
     req = urllib.request.Request(origin + path, data=json.dumps(payload).encode(),
@@ -216,6 +221,7 @@ if upgrade_drill:
 
     before = configuration.read_bytes()
     assert (b"CONNECT_HUB_SUBSCRIPTION_URLS=true" in before.splitlines()) == (publication and not schema_upgrade)
+    assert (b"CONNECT_HUB_XRAY_PUBLISHED_GRPC=true" in before.splitlines()) == (publication and not schema_upgrade)
     if schema_upgrade:
         # Emulate an earlier installer that did not publish a cached package;
         # the exact old package remains available only through explicit input.
@@ -227,6 +233,12 @@ if upgrade_drill:
         try:
             refused = upgrade(new_package, old_package)
             assert refused.returncode != 0 and "URL подписок требуют" in refused.stderr
+        finally:
+            configuration.write_bytes(before)
+        configuration.write_bytes(before + b"CONNECT_HUB_XRAY_PUBLISHED_GRPC=true\n")
+        try:
+            refused = upgrade(new_package, old_package)
+            assert refused.returncode != 0 and "gRPC требует соответствующего" in refused.stderr
         finally:
             configuration.write_bytes(before)
     # A custom frontend must be refused without changing service or data.
@@ -393,7 +405,7 @@ if not bootstrap and not publication:
 if publication:
     entries = {}
     for kind in protocols:
-        endpoint = f"/api/v1/network/{kind}"
+        endpoint = "/api/v1/network/vless-grpc" if kind=="vless" and grpc_fixture else f"/api/v1/network/{kind}"
         status = json.load(opener.open(origin + endpoint, timeout=5))
         assert status["entry"] is None
         entries[kind] = post(endpoint, None)
@@ -422,6 +434,8 @@ if publication:
     for kind, ids in entries.items():
         path = "/api/v1/connections/{connection_id}/clients/{client_id}/published-".format(**ids)
         profile = post(path + kind, None)
+        if grpc_fixture and kind=="vless":
+            assert "type=grpc" in profile["uri"] and "serviceName=connect-re-vless" in profile["uri"]
         output = Path(f"/var/tmp/re-ci-published-profile-{kind}")
         fd = os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "w") as stream:

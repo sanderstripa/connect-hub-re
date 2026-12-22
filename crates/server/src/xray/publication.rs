@@ -13,6 +13,8 @@ use uuid::Uuid;
 
 pub const PUBLISHED_WS_PATH: &str = "/connect-re/vless";
 pub const PUBLISHED_WS_PORT: u16 = 19090;
+pub const VLESS_GRPC_PORT: u16 = 19093;
+pub const VLESS_GRPC_SERVICE: &str = "connect-re-vless";
 pub const TROJAN_WS_PATH: &str = "/connect-re/trojan";
 pub const TROJAN_WS_PORT: u16 = 19091;
 pub const VMESS_WS_PATH: &str = "/connect-re/vmess";
@@ -65,6 +67,7 @@ pub struct Publication {
     port: u16,
     trojan: bool,
     vmess: bool,
+    grpc_vless: bool,
 }
 
 impl Publication {
@@ -77,6 +80,10 @@ impl Publication {
     }
 
     pub fn with_routes(origin: &str, trojan: bool, vmess: bool) -> anyhow::Result<Self> {
+        Self::with_transports(origin,trojan,vmess,false)
+    }
+
+    pub fn with_transports(origin: &str, trojan: bool, vmess: bool, grpc_vless: bool) -> anyhow::Result<Self> {
         let uri: axum::http::Uri = origin.parse()?;
         let authority = uri
             .authority()
@@ -107,6 +114,7 @@ impl Publication {
             port,
             trojan,
             vmess,
+            grpc_vless,
         })
     }
 
@@ -172,6 +180,8 @@ impl Publication {
         }
         Ok(config)
     }
+
+    pub fn supports_vless_grpc(&self) -> bool { self.grpc_vless }
 
     pub fn supports(&self, kind: Kind) -> bool {
         match kind {
@@ -262,6 +272,12 @@ impl Publication {
                 ("trojan", encode_component(&credential.password), "")
             }
         };
+        if kind == Kind::Vless && record.config.port == VLESS_GRPC_PORT {
+            return Ok(PublishedVlessProfile {
+                uri: format!("vless://{key}@{}:{}?encryption=none&security=tls&type=grpc&sni={}&alpn=h2&serviceName={}&mode=gun#Connect-Hub-RE",
+                    self.host,self.port,self.host,encode_component(VLESS_GRPC_SERVICE)),
+            });
+        }
         Ok(PublishedVlessProfile {
             uri: format!(
                 "{scheme}://{key}@{}:{}?{extra}security=tls&type=ws&host={}&sni={}&path={}#Connect-Hub-RE",
@@ -295,16 +311,16 @@ impl Publication {
                 Protocol::Vmess if self.vmess => (Kind::Vmess, &mut vmess),
                 _ => return Err(fail()),
             };
-            if *seen
-                || record.config.listen != Ipv4Addr::LOCALHOST
-                || record.config.port != kind.port()
-            {
-                return Err(fail());
-            }
+            if *seen || record.config.listen != Ipv4Addr::LOCALHOST { return Err(fail()); }
             let settings: Settings =
                 serde_json::from_value(record.config.settings.clone()).map_err(|_| fail())?;
-            if !matches!(settings.transport, Transport::Websocket { ref path, ref host }
-                if path == kind.path() && host.is_empty())
+            let websocket = record.config.port == kind.port()
+                && matches!(&settings.transport, Transport::Websocket { path, host }
+                    if path == kind.path() && host.is_empty());
+            let grpc = kind == Kind::Vless && self.grpc_vless && record.config.port == VLESS_GRPC_PORT
+                && matches!(&settings.transport, Transport::Grpc { service_name, multi_mode }
+                    if service_name == VLESS_GRPC_SERVICE && !multi_mode);
+            if !(websocket || grpc)
                 || !matches!(settings.security, Security::None)
                 || settings.method.is_some()
             {

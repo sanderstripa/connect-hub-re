@@ -532,6 +532,49 @@ async fn first_published_connection_is_created_once_with_an_independent_client_k
 }
 
 #[tokio::test]
+async fn published_vless_grpc_requires_a_separate_trusted_edge_flag() {
+    use connect_hub_domain::{PublishedVlessEntry, PublishedVlessState};
+    const PUBLIC_ORIGIN: &str = "https://panel.fixture.invalid:18443";
+    let dir = tempfile::tempdir().unwrap();
+    let db = data::open(&dir.path().join("grpc.sqlite")).await.unwrap();
+    auth::create_admin(&db, "admin", PASSWORD.into()).await.unwrap();
+    let hash = auth::hash("dummy fixture password".into()).await.unwrap();
+    let token = auth::authenticate(&db, "admin", PASSWORD.into(), &hash).await.unwrap();
+    let cookie = format!("{}={token}", auth::COOKIE);
+    let state = http::AppState::with_xray(db.clone(),PUBLIC_ORIGIN.into(),Some("/nonexecuted/fixture/xray".into())).await.unwrap();
+    state.enable_xray_publication().await.unwrap();
+    let app = http::router(state.clone(),None);
+    let endpoint="/api/v1/network/vless-grpc";
+    assert_eq!(call(&app,"GET",endpoint,None,None,None).await.status(),StatusCode::UNAUTHORIZED);
+    let status:PublishedVlessState=body(call(&app,"GET",endpoint,Some(&cookie),None,None).await).await;
+    assert!(!status.available);
+    assert_eq!(call(&app,"POST",endpoint,Some(&cookie),Some(PUBLIC_ORIGIN),None).await.status(),StatusCode::CONFLICT);
+    state.configure_xray_transports(true,true,true).await.unwrap();
+    assert_eq!(call(&app,"POST",endpoint,Some(&cookie),Some(ORIGIN),None).await.status(),StatusCode::FORBIDDEN);
+    let response=call(&app,"POST",endpoint,Some(&cookie),Some(PUBLIC_ORIGIN),None).await;
+    assert_eq!(response.status(),StatusCode::CREATED);
+    let entry:PublishedVlessEntry=body(response).await;
+    assert_eq!(call(&app,"POST","/api/v1/network/vless",Some(&cookie),Some(PUBLIC_ORIGIN),None).await.status(),StatusCode::CONFLICT);
+    let snapshot=data::runtime_snapshot(&db).await.unwrap();
+    assert_eq!(snapshot[0].0.config.port,19093);
+    assert_eq!(snapshot[0].0.config.settings["transport"]["service_name"],"connect-re-vless");
+    let profile=format!("/api/v1/connections/{}/clients/{}/published-vless",entry.connection_id,entry.client_id);
+    let response:Value=body(call(&app,"POST",&profile,Some(&cookie),Some(PUBLIC_ORIGIN),None).await).await;
+    let uri=response["uri"].as_str().unwrap();
+    assert!(uri.contains("type=grpc")&&uri.contains("serviceName=connect-re-vless")&&uri.contains("alpn=h2")&&!uri.contains("allowInsecure"));
+    state.configure_xray_routes(true,true).await.unwrap();
+    assert_eq!(call(&app,"POST",&profile,Some(&cookie),Some(PUBLIC_ORIGIN),None).await.status(),StatusCode::BAD_REQUEST);
+    state.configure_xray_transports(true,true,true).await.unwrap();
+    let mut invalid=snapshot.clone();
+    invalid[0].0.config.settings["transport"]["service_name"]=json!("arbitrary");
+    let publication=connect_hub_server::xray::publication::Publication::with_transports(PUBLIC_ORIGIN,true,true,true).unwrap();
+    assert!(publication.render(&invalid,0).is_err());
+    invalid[0].0.config.settings["transport"]["service_name"]=json!("connect-re-vless");
+    invalid[0].0.config.settings["transport"]["multi_mode"]=json!(true);
+    assert!(publication.render(&invalid,0).is_err());
+}
+
+#[tokio::test]
 async fn published_trojan_requires_an_explicit_edge_and_its_own_profile_route() {
     use connect_hub_domain::{PublishedVlessEntry, PublishedVlessState};
     const PUBLIC_ORIGIN: &str = "https://panel.fixture.invalid:18443";

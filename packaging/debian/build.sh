@@ -17,6 +17,7 @@ install -m 0644 "$script_dir/connect-hub-re-backup.timer" "$root/usr/lib/systemd
 install -m 0755 "$script_dir/setup-https.sh" "$root/usr/lib/connect-hub-re/setup-https.sh"
 install -m 0755 "$script_dir/render-https.sh" "$root/usr/lib/connect-hub-re/render-https.sh"
 install -m 0755 "$script_dir/render-https-v1.sh" "$root/usr/lib/connect-hub-re/render-https-v1.sh"
+install -m 0755 "$script_dir/render-https-v2.sh" "$root/usr/lib/connect-hub-re/render-https-v2.sh"
 install -m 0755 "$script_dir/setup-vless-engine.sh" "$root/usr/lib/connect-hub-re/setup-vless-engine.sh"
 install -m 0755 "$script_dir/update.sh" "$root/usr/lib/connect-hub-re/update.sh"
 while IFS= read -r -d '' asset; do

@@ -38,6 +38,7 @@ pub(crate) fn PublishedWebsocket() -> impl IntoView {
             PublishedVlessState,
             PublishedVlessState,
             PublishedVlessState,
+            PublishedVlessState,
         )>,
     );
     let busy = RwSignal::new(false);
@@ -50,7 +51,8 @@ pub(crate) fn PublishedWebsocket() -> impl IntoView {
                 let vless = api::get::<PublishedVlessState>("/network/vless").await?;
                 let trojan = api::get::<PublishedVlessState>("/network/trojan").await?;
                 let vmess = api::get::<PublishedVlessState>("/network/vmess").await?;
-                Ok((vless, trojan, vmess))
+                let grpc = api::get::<PublishedVlessState>("/network/vless-grpc").await?;
+                Ok((vless, trojan, vmess, grpc))
             }
             .await;
             match result {
@@ -68,7 +70,7 @@ pub(crate) fn PublishedWebsocket() -> impl IntoView {
     let entry = move |protocol| {
         states
             .get()
-            .and_then(|(vless, trojan, vmess)| match protocol {
+            .and_then(|(vless, trojan, vmess, _)| match protocol {
                 Protocol::Vless => vless.entry,
                 Protocol::Trojan => trojan.entry,
                 Protocol::Vmess => vmess.entry,
@@ -77,7 +79,7 @@ pub(crate) fn PublishedWebsocket() -> impl IntoView {
     let available = move |protocol| {
         states
             .get()
-            .is_some_and(|(vless, trojan, vmess)| match protocol {
+            .is_some_and(|(vless, trojan, vmess, _)| match protocol {
                 Protocol::Vless => vless.available,
                 Protocol::Trojan => trojan.available,
                 Protocol::Vmess => vmess.available,
@@ -86,16 +88,17 @@ pub(crate) fn PublishedWebsocket() -> impl IntoView {
     let running = move || {
         states
             .get()
-            .is_some_and(|(s, _, _)| s.phase == RuntimePhase::Running)
+            .is_some_and(|(s, _, _, _)| s.phase == RuntimePhase::Running)
     };
-    let generate = move |protocol: Protocol| {
+    let grpc_available = move || states.get().is_some_and(|(_,_,_,grpc)| grpc.available);
+    let generate = move |protocol: Protocol,grpc:bool| {
         if busy.get_untracked() {
             return;
         }
         busy.set(true);
         error.set(String::new());
         spawn_local(async move {
-            let endpoint = format!("/network/{}", protocol.slug());
+            let endpoint = if grpc {"/network/vless-grpc".into()} else {format!("/network/{}", protocol.slug())};
             let result: Result<PublishedVlessEntry, String> = api::post(&endpoint, &()).await;
             match result {
                 Ok(_) => refresh(),
@@ -157,7 +160,11 @@ pub(crate) fn PublishedWebsocket() -> impl IntoView {
                     <Show when=move || entry(protocol).is_some() fallback=move || view! {
                         <button type="button" disabled=move || busy.get() || running()
                             aria-label=format!("Создать {} и первого клиента", protocol.label())
-                            on:click=move |_| generate(protocol)>"Создать подключение и клиента"</button>
+                            on:click=move |_| generate(protocol,false)>"Создать подключение и клиента"</button>
+                        <Show when=move || matches!(protocol,Protocol::Vless) && grpc_available()>
+                            <button type="button" disabled=move || busy.get() || running()
+                                on:click=move |_| generate(protocol,true)>"Создать VLESS gRPC и клиента"</button>
+                        </Show>
                     }>
                         <button type="button" disabled=move || busy.get() || !running()
                             on:click=move |_| reveal(protocol)>"Показать ссылку клиента"</button>

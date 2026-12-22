@@ -75,3 +75,27 @@ Only one panel process may own the database; concurrent deployment is not
 supported. SQLite snapshots and offline SQLite-to-PostgreSQL copying retain
 the observed lower bound. This neither establishes exact accounting nor
 enables quota policies.
+
+### Standard VLESS gRPC alternative
+
+Fresh trusted managed HTTPS installations may opt in to one fixed
+standard VLESS gRPC route as an alternative to the existing VLESS
+WebSocket route. They cannot enable both VLESS listeners simultaneously.
+The fixed single-stream method is `/connect-re-vless/Tun`; the
+managed edge uses authenticated TLS and HTTP/2 to relay only that path
+to a distinct loopback backend. The backend port must be free on
+installation, and reserved for the managed service afterwards.
+Legacy managed HTTPS templates and the demo certificate configuration
+do not enable the new route; upgrades preserve their existing edge
+and reject an inconsistent publication flag. Only the exact known
+managed template enables the option. The existing private/reserved
+destination safety policy remains in place. No TLS bypass, custom
+paths, multi-mode or UDP is supported. Published profiles use the
+[standard gRPC transport](https://xtls.github.io/en/config/transports/grpc.html)
+and the [VLESS link proposal](https://github.com/XTLS/Xray-core/discussions/716).
+This compatibility transport is deprecated upstream; existing WebSocket
+remains the default. The separate installed-package acceptance fixture
+must import the exact link with an independent trusted TLS client,
+relay actual TCP traffic and reject incorrect credentials and access
+to the private panel backend. A local handshake probe alone does not
+establish installed traffic acceptance.

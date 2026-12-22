@@ -42,6 +42,9 @@ ACME
     handle /connect-re/vless {
         reverse_proxy 127.0.0.1:19090
     }
+    handle /connect-re-vless/Tun {
+        reverse_proxy h2c://127.0.0.1:19093
+    }
     handle /connect-re/trojan {
         reverse_proxy 127.0.0.1:19091
     }

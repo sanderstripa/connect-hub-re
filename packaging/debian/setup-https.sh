@@ -47,6 +47,12 @@ if ((acme == 0)) && [[ ! -s $tls/cert.pem ]]; then
     : >"$work/self-signed"
 fi
 if ((trusted || acme)); then
+    # Reserve the managed loopback backend ports; never route the fresh
+    # public edge to an unrelated service already listening on a port.
+    for backend_port in 19090 19091 19092 19093; do
+        [[ $local_port != "$backend_port" && $external_port != "$backend_port" &&
+           -z $(ss -H -ltn "sport = :$backend_port") ]] || { printf 'Managed backend port %s already in use or reserved by panel\n' "$backend_port" >&2; exit 65; }
+    done
     bash "$app/setup-vless-engine.sh" "$work"
 fi
 bash "$app/render-https.sh" "$host" "$external_port" "$local_port" "$tls" "$acme" "$trusted" >"$work/https.caddy"
@@ -57,8 +63,8 @@ runuser -u connect-hub-re -- "$app/caddy" validate --config "$config/https.caddy
 if ((trusted || acme)); then
     [[ -f $app/render-https.sh && ! -L $app/render-https.sh &&
         $(stat -c '%u:%a' "$app/render-https.sh") == 0:755 ]]
-    printf '%s  %s\n' 58f060efa0f3f31094f863f9e0f188586a0bdb21b5e473b5f9c26f628a5d6637 "$app/render-https.sh" | sha256sum -c --status
-    printf '%s\n' CONNECT_HUB_SUBSCRIPTION_URLS=true >>"$config/environment"
+    printf '%s  %s\n' bd2053997c0a7357803fe6f529599b77fd87bfb3502ca06887db61acd6435a29 "$app/render-https.sh" | sha256sum -c --status
+    printf '%s\n' CONNECT_HUB_SUBSCRIPTION_URLS=true CONNECT_HUB_XRAY_PUBLISHED_GRPC=true >>"$config/environment"
 fi
 
 if ((acme)); then

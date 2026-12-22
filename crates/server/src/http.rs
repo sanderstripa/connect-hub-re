@@ -60,7 +60,10 @@ impl AppState {
         self.configure_xray_routes(trojan, false).await
     }
     pub async fn configure_xray_routes(&self, trojan: bool, vmess: bool) -> anyhow::Result<()> {
-        self.runtime.lock().await.xray.enable_publication(&self.origin, trojan, vmess)
+        self.configure_xray_transports(trojan,vmess,false).await
+    }
+    pub async fn configure_xray_transports(&self,trojan:bool,vmess:bool,grpc_vless:bool)->anyhow::Result<()> {
+        self.runtime.lock().await.xray.enable_publication(&self.origin, trojan, vmess, grpc_vless)
     }
     /// Startup-only opt-in for a trusted HTTPS edge with verified request-log
     /// privacy. Never enable this for a generic or legacy proxy.
@@ -253,12 +256,14 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/runtime/xray", get(runtime_status).post(runtime_action))
         .route("/runtime/xray/usage", get(xray_usage))
         .route("/runtime/xray/observed-usage", get(observed_xray_usage))
-        .route("/network/vless", get(|state, headers| published_state(state, headers, PublishedKind::Vless))
-            .post(|state, headers| seed_published(state, headers, PublishedKind::Vless)))
-        .route("/network/trojan", get(|state, headers| published_state(state, headers, PublishedKind::Trojan))
-            .post(|state, headers| seed_published(state, headers, PublishedKind::Trojan)))
-        .route("/network/vmess", get(|state, headers| published_state(state, headers, PublishedKind::Vmess))
-            .post(|state, headers| seed_published(state, headers, PublishedKind::Vmess)))
+        .route("/network/vless", get(|state, headers| published_state(state, headers, PublishedKind::Vless, false))
+            .post(|state, headers| seed_published(state, headers, PublishedKind::Vless, false)))
+        .route("/network/vless-grpc", get(|state, headers| published_state(state, headers, PublishedKind::Vless, true))
+            .post(|state, headers| seed_published(state, headers, PublishedKind::Vless, true)))
+        .route("/network/trojan", get(|state, headers| published_state(state, headers, PublishedKind::Trojan, false))
+            .post(|state, headers| seed_published(state, headers, PublishedKind::Trojan, false)))
+        .route("/network/vmess", get(|state, headers| published_state(state, headers, PublishedKind::Vmess, false))
+            .post(|state, headers| seed_published(state, headers, PublishedKind::Vmess, false)))
         .route("/connections/{id}/clients/{client}/published-vless",
             post(|state, headers, ids| published_profile(state, headers, ids, PublishedKind::Vless)))
         .route("/connections/{id}/clients/{client}/published-trojan",
@@ -670,11 +675,12 @@ async fn published_state(
     State(s): State<Arc<AppState>>,
     headers: HeaderMap,
     kind: PublishedKind,
+    grpc: bool,
 ) -> Result<Json<connect_hub_domain::PublishedVlessState>, ApiError> {
     use connect_hub_domain::PublishedVlessState;
     identity(&s, &headers).await?;
     let mut engines = s.runtime.lock().await;
-    if !engines.xray.publication().is_some_and(|p| p.supports(kind)) {
+    if !engines.xray.publication().is_some_and(|p| p.supports(kind) && (!grpc || p.supports_vless_grpc())) {
         let phase = engines.xray.status().phase;
         return Ok(Json(PublishedVlessState { available: false, phase, entry: None }));
     }
@@ -689,10 +695,11 @@ async fn seed_published(
     State(s): State<Arc<AppState>>,
     headers: HeaderMap,
     kind: PublishedKind,
+    grpc: bool,
 ) -> Result<(StatusCode, Json<connect_hub_domain::PublishedVlessEntry>), ApiError> {
     authorize_write(&s, &headers).await?;
     let mut engines = s.runtime.lock().await;
-    if !engines.xray.publication().is_some_and(|p| p.supports(kind)) || engines.running() {
+    if !engines.xray.publication().is_some_and(|p| p.supports(kind) && (!grpc || p.supports_vless_grpc())) || engines.running() {
         return Err(ApiError(StatusCode::CONFLICT, "published WebSocket is unavailable or an engine is already running".into()));
     }
     let records = crate::xray::stored_records(&s.db).await?;
@@ -703,7 +710,7 @@ async fn seed_published(
         publication.plan(&records, now)
             .map_err(|err| ApiError(StatusCode::CONFLICT, err.to_string()))?;
     }
-    let entry = data::seed_published_websocket(&s.db, kind).await?;
+    let entry = data::seed_published_connection(&s.db, kind, grpc).await?;
     Ok((StatusCode::CREATED, Json(entry)))
 }
 
