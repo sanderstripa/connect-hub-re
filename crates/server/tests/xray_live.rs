@@ -484,3 +484,92 @@ async fn xray_accepts_the_exact_published_websocket_candidate() {
     colliding[1].0.config.port = Kind::Vless.port();
     assert!(route.render(&colliding, 0).is_err());
 }
+
+/// Check the pinned upstream statistics API in a disposable local process.
+/// The only management listener is a filesystem socket in a private directory.
+/// No credentials, traffic contents, IP statistics, reset or write calls are used.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires a verified external Xray core"]
+async fn real_private_unix_per_client_byte_counters() {
+    use std::{collections::BTreeMap, os::unix::fs::{FileTypeExt, PermissionsExt}, process::Stdio};
+    async fn counters(bin: &std::path::Path, socket: &std::path::Path) -> BTreeMap<String, u64> {
+        let output = timeout(Duration::from_secs(5), tokio::process::Command::new(bin)
+            .args(["api", "statsquery", "--timeout=3", "-pattern", "user>>>", "-reset=false"])
+            .arg(format!("--server=unix:{}", socket.display()))
+            .stdin(Stdio::null()).kill_on_drop(true).output()).await.unwrap().unwrap();
+        assert!(output.status.success(), "private statistics query failed: {}", String::from_utf8_lossy(&output.stderr));
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let mut rows = BTreeMap::new();
+        if let Some(stats) = result.get("stat").and_then(Value::as_array) {
+            for stat in stats {
+                let name = stat["name"].as_str().expect("counter name");
+                let value = stat.get("value").map(|v| v.as_u64().expect("nonnegative bytes")).unwrap_or(0);
+                assert!(rows.insert(name.to_owned(), value).is_none());
+            }
+        }
+        rows
+    }
+
+    timeout(Duration::from_secs(45), async {
+        let bin = binary();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777, 0o700);
+        let socket = dir.path().join("stats.sock");
+        let labels = ["fixture-first", "fixture-second"];
+        let secrets = ["93640058-3f65-43d9-820f-668c361d3055", "6df9f303-899e-4e59-9ec8-0e93946eaa19"];
+        let server_port = free_port();
+        let mut client_port = free_port();
+        while client_port == server_port { client_port = free_port(); }
+        let (record, first) = records_with(server_port, Protocol::Vless, json!({"id":secrets[0]}), json!({}));
+        let mut second = first.clone();
+        second.id = "second".into();
+        second.config.credentials = json!({"id":secrets[1]});
+        let mut config = xray::render_local(&[(record.clone(), vec![first.clone(), second.clone()])], 0).unwrap();
+        let (echo_first, task_first) = target().await;
+        let (echo_second, task_second) = target().await;
+        // Only permit the two test echo listeners in this synthetic fixture.
+        config["outbounds"][0]["settings"] = json!({"finalRules":[
+            {"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":echo_first.port()},
+            {"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":echo_second.port()}
+        ]});
+        config["api"] = json!({"tag":"test-stats","listen":socket.to_str().unwrap(),"services":["StatsService"]});
+        config["stats"] = json!({});
+        config["policy"] = json!({"levels":{"0":{"statsUserUplink":true,"statsUserDownlink":true}}});
+        for (i, label) in labels.iter().enumerate() {
+            config["inbounds"][0]["settings"]["users"][i]["email"] = json!(label);
+        }
+        let mut engine = start_fixture(&bin, &config).await;
+        assert!(std::fs::symlink_metadata(&socket).unwrap().file_type().is_socket());
+        let before = counters(&bin, &socket).await;
+        let count = |rows: &BTreeMap<String, u64>, label: &str, direction: &str| {
+            rows.get(&format!("user>>>{label}>>>traffic>>>{direction}")).copied().unwrap_or(0)
+        };
+        for label in labels {
+            for direction in ["uplink", "downlink"] { assert_eq!(count(&before, label, direction), 0); }
+        }
+        let mut baseline = before;
+        for (i, (account, (echo, task))) in [(first, (echo_first, task_first)), (second, (echo_second, task_second))].into_iter().enumerate() {
+            let client_config = xray::client_profile(&record, &[account.clone()], &account, "127.0.0.1", client_port, None, 0).unwrap();
+            let mut client = start_fixture(&bin, &client_config).await;
+            relay(client_port, echo, false).await;
+            task.await.unwrap();
+            client.stop().await.unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+            let observed = loop {
+                let rows = counters(&bin, &socket).await;
+                if ["uplink", "downlink"].iter().all(|d| count(&rows, labels[i], d) >= 17) { break rows; }
+                assert!(tokio::time::Instant::now() < deadline, "no real byte statistics observed");
+                sleep(Duration::from_millis(100)).await;
+            };
+            for direction in ["uplink", "downlink"] {
+                assert_eq!(count(&observed, labels[1-i], direction), count(&baseline, labels[1-i], direction));
+            }
+            assert_eq!(counters(&bin, &socket).await, observed, "read unexpectedly reset counters");
+            baseline = observed;
+        }
+        engine.stop().await.unwrap();
+        eprintln!("Private Unix statistics fixture: two independent clients, real nonzero byte counters, read did not reset");
+    }).await.unwrap();
+}
