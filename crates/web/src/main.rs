@@ -68,7 +68,7 @@ fn Login(session: RwSignal<Option<Identity>>, rotation_notice: RwSignal<bool>) -
     view! {<div class="center"><form class="login card" on:submit=move|event|{
         event.prevent_default();if busy.get_untracked(){return;}busy.set(true);error.set(String::new());
         let request=LoginRequest{username:username.get_untracked(),password:password.get_untracked()};password.set(String::new());
-        spawn_local(async move{match api::post("/auth/login",&request).await {Ok(user)=>{rotation_notice.set(false);session.set(Some(user));},Err(e)=>error.set(e)}busy.set(false);});
+        spawn_local(async move{match api::post("/auth/login",&request).await {Ok(user)=>{rotation_notice.set(false);if let Some(window)=web_sys::window(){let _=window.location().set_hash("#/");}session.set(Some(user));},Err(e)=>error.set(e)}busy.set(false);});
     }><div class="login-brand"><span class="wordmark">"Connect.Hub"</span><i aria-hidden="true"></i></div>
         <Show when=move||rotation_notice.get()><p role="status">"Пароль изменён. Войдите с новым паролем."</p></Show>
         <label>"Логин"<span class="login-field"><Icon name="user"/><input autocomplete="username" placeholder="Логин" required prop:value=move||username.get() on:input=move|e|username.set(event_target_value(&e))/></span></label>
