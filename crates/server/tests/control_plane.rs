@@ -899,9 +899,9 @@ async fn maintenance_inventory_is_auth_only_and_uses_a_fixed_component_list() {
     let mut ids: Vec<_> = data.items.iter().map(|row| row.id.as_str()).collect();
     ids.sort_unstable();
     #[cfg(target_os = "linux")]
-    assert_eq!(ids, ["base-files", "caddy", "caddy-managed", "connect-hub-re", "fail2ban", "hysteria2", "openssl", "tuic", "xray"]);
+    assert_eq!(ids, ["acme", "awg", "base-files", "caddy", "caddy-managed", "connect-hub-re", "fail2ban", "forward", "hysteria2", "mtproto", "openssl", "sudoku", "tuic", "wg", "xray"]);
     #[cfg(not(target_os = "linux"))]
-    assert_eq!(ids, ["base-files", "caddy", "connect-hub-re", "fail2ban", "openssl"]);
+    assert_eq!(ids, ["acme", "awg", "base-files", "caddy", "connect-hub-re", "fail2ban", "forward", "mtproto", "openssl", "sudoku", "wg"]);
     #[cfg(target_os = "linux")]
     assert!(data.items.iter().any(|row| row.id == "caddy-managed" && row.candidate.is_none()));
     let endpoint="/api/v1/maintenance/os-plan";
