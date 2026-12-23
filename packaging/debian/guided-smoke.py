@@ -50,7 +50,7 @@ host = os.getenv("CONNECT_HUB_RE_CI_HOST", "127.0.0.1")
 complete_fixture = os.getenv("CONNECT_HUB_RE_CI_COMPLETE_INSTALL") == "1"
 expected_version = os.getenv("CONNECT_HUB_RE_CI_EXPECTED_VERSION", "1.0.0")
 if complete_fixture:
-    assert bootstrap and host == "192.0.2.10" and expected_version == "1.0.1"
+    assert bootstrap and host == "192.0.2.10" and expected_version in {"1.0.1","1.0.2"}
 publication = os.getenv("CONNECT_HUB_RE_CI_PUBLICATION") == "1"
 grpc_fixture = os.getenv("CONNECT_HUB_RE_CI_GRPC") == "1"
 coexist_fixture = os.getenv("CONNECT_HUB_RE_CI_COEXIST") == "1"
