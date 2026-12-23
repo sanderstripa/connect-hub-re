@@ -3,6 +3,10 @@ on:
   push:
     branches: [main]
     paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
       - 'packaging/debian/**'
       - 'packaging/tests/**'
       - '.github/workflows/debian-alpha.yml'
