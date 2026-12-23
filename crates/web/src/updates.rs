@@ -36,17 +36,36 @@ fn state_icon(state:&str,fresh:bool)->&'static str {
     }
 }
 #[component]
-fn UpdateRow(row:ComponentVersion,fresh:bool)->impl IntoView{
+fn UpdateRow(row:ComponentVersion,fresh:bool,#[prop(default=false)] overview:bool)->impl IntoView{
     let status=label(&row.state,fresh);
     let glyph=state_icon(&row.state,fresh);
     let managed=matches!(row.id.as_str(),"xray"|"caddy-managed"|"hysteria2"|"tuic"|"sudoku"|"mtproto"|"wg"|"awg"|"forward"|"acme");
     let source=if row.state=="bundled"{"Обновляется вместе с содержащей этот компонент сборкой."}else if managed{"Устанавливается только отдельно проверенная поддерживаемая сборка. Произвольные версии не устанавливаются автоматически."}
         else{"Обновляется средствами APT в составе проверенного плана ОС; отдельный механизм установки не дублируется."};
+    let purpose=match row.id.as_str(){
+        "caddy"=>"Системный пакет веб-сервера Debian. Не нужен для HTTPS панели, если используется отдельная сборка Caddy ниже.",
+        "caddy-managed"=>"Веб-сервер и HTTPS-вход панели, терминатор TLS. Обслуживает интерфейс и поддерживаемые HTTPS-подключения; не дублирует системный Caddy.",
+        "xray"=>"Ядро VLESS, VMess, Trojan и других поддерживаемых Xray-протоколов. Требуется, только если используются эти подключения.",
+        "hysteria2"=>"Shoes — выделенное ядро Hysteria2, протокола поверх QUIC. Не нужно для VLESS или Sudoku.",
+        "tuic"=>"Отдельный сервер TUIC (QUIC). Нужен только для подключений TUIC.",
+        "sudoku"=>"Ядро протокола Sudoku. Нужен только при создании подключений Sudoku.",
+        "mtproto"=>"Telemt — прокси Telegram по MTProto. Не нужен для остальных VPN-протоколов.",
+        "wg"=>"WireGuard — отдельный VPN-туннель. Нужен только для WireGuard.",
+        "awg"=>"AmneziaWG — разновидность WireGuard. Нужна только для AmneziaWG.",
+        "forward"=>"Встроенная в Connect Hub RE служба фиксированной переадресации. Обновляется вместе с панелью.",
+        "fail2ban"=>"Защита SSH от многократных неудачных попыток входа. Обновляется через Debian APT.",
+        "openssl"=>"Криптографические библиотеки и инструменты ОС для TLS. Обновляются через Debian APT.",
+        "acme"=>"Автоматическое получение и продление сертификатов через Caddy. Отдельный acme.sh не требуется.",
+        _=>"Системный компонент из каталога Debian.",
+    };
+    let optional=matches!(row.id.as_str(),"xray"|"hysteria2"|"tuic"|"sudoku"|"mtproto"|"wg"|"awg")&&matches!(row.state.as_str(),"not_installed"|"not_configured");
+    let status=if overview&&optional{"Не используется"}else{status};
+    let row_state=row.state.clone();
     view!{
         <details class="update-row" data-component=row.id>
-            <summary><span><strong>{row.label}</strong><small>{row.installed.clone().map(|v|format!("Установлено: {v}")).unwrap_or("Версия не определена".into())}</small></span><span class="update-state"><crate::icons::Icon name=glyph/>{status}</span></summary>
+            <summary><span><strong>{row.label}</strong><small>{row.installed.clone().map(|v|if overview{v}else{format!("Установлено: {v}")}).unwrap_or(if overview{"—".into()}else{"Версия не определена".into()})}</small></span><span class="update-state" data-state=row_state><crate::icons::Icon name=glyph/>{status}</span></summary>
             <div class="update-details">
-                <p>{source}</p>
+                {overview.then(||view!{<p>{purpose}</p>})}<p>{source}</p>{(overview&&optional).then(||view!{<p class="muted">"Этот компонент не используется сейчас и устанавливать его не требуется."</p>})}
                 {row.candidate.map(|v|view!{<p>{if managed{"Поддерживаемая версия: "}else{"Кандидат APT: "}}<strong>{v}</strong></p>})}
                 {(!fresh && !managed).then(||view!{<p class="muted">"Кандидаты из локального кэша, не результат успешного обновления индексов."</p>})}
             </div>
@@ -55,7 +74,7 @@ fn UpdateRow(row:ComponentVersion,fresh:bool)->impl IntoView{
 }
 
 #[component]
-pub(crate) fn UpdateCenter()->impl IntoView{
+pub(crate) fn UpdateCenter(#[prop(default=false)] overview:bool)->impl IntoView{
     let data=RwSignal::new(None::<UpdateCenterState>);
     let local=RwSignal::new(None::<ComponentInventory>);
     let local_plan=RwSignal::new(None::<AptUpgradePlan>);
@@ -146,7 +165,7 @@ pub(crate) fn UpdateCenter()->impl IntoView{
         <section class="card status update-overview">
             <div class="section-heading">
                 <button type="button" class="primary" data-update-check="true" disabled=move||busy.get()||inventory_busy.get()||running() on:click=check><crate::icons::Icon name="reload"/>"Проверить всё"</button>
-                <span class="muted">"Последняя проверка: "{move||data.get().map(|s|if s.control_available{s.checked_at}else{s.checked_at.or_else(||last_local.get())}).flatten().map(time_text).unwrap_or("Не выполнялась".into())}</span>
+                <span class="muted">"Последняя проверка: "{move||data.get().map(|s|if s.control_available{s.checked_at}else{s.checked_at.or_else(||last_local.get())}).flatten().map(|t|if overview{let d=web_sys::js_sys::Date::new_0();d.set_time(t as f64*1000.0);format!("{:02}.{:02}.{}, {:02}:{:02}:{:02}",d.get_date(),d.get_month()+1,d.get_full_year(),d.get_hours(),d.get_minutes(),d.get_seconds())}else{time_text(t)}).unwrap_or("Не выполнялась".into())}</span>
             </div>
             <p class="error" role="alert">{move||error.get()}</p>
             {move||data.get().map(|s|view!{
@@ -173,7 +192,7 @@ pub(crate) fn UpdateCenter()->impl IntoView{
             <h2>"Панель управления"</h2>
             <details class="update-row" data-component="connect-hub-re">
                 <summary><span><strong>"Connect Hub RE"</strong><small>{move||data.get().and_then(|s|s.release.installed).or_else(||local.get().map(|v|v.panel_version)).map(|v|format!("Установлено: {v}")).unwrap_or("Версия не определена".into())}</small></span>
-                    <span class="update-state">{move||{let state=data.get().map(|s|s.release.state).unwrap_or_default();let glyph=state_icon(&state,false);view!{<crate::icons::Icon name=glyph/>{label(&state,false)}}}}</span></summary>
+                    <span class="update-state" data-state=move||data.get().map(|s|s.release.state).unwrap_or_default()>{move||{let state=data.get().map(|s|s.release.state).unwrap_or_default();let glyph=state_icon(&state,false);view!{<crate::icons::Icon name=glyph/>{label(&state,false)}}}}</span></summary>
                 <div class="update-details">
                     <p class="muted">"Проверяется только последняя стабильная версия независимого репозитория Connect Hub RE с контрольной суммой пакета. После обновления панели войдите снова."</p>
                     {move||data.get().and_then(|s|s.release.available).map(|v|view!{<p>"Опубликованная версия: " <strong>{v}</strong></p>})}
@@ -185,15 +204,15 @@ pub(crate) fn UpdateCenter()->impl IntoView{
         </section>
 
         <section class="card status update-category">
-            <h2>"Сетевые компоненты"</h2>
+            <h2>"Сетевые компоненты"</h2>{overview.then(||view!{<p class="update-explainer">"Неиспользуемые ядра не требуют установки. Нажмите строку, чтобы узнать назначение компонента."</p>})}
             {move||local.get().map(|v|v.items.into_iter().filter(|row|row.group=="network").map(|row|{
-                let fresh=data.get().is_some_and(|s|s.apt_refreshed);view!{<UpdateRow row fresh/>}
+                let fresh=data.get().is_some_and(|s|s.apt_refreshed);view!{<UpdateRow row fresh overview/>}
             }).collect_view())}
             <details class="update-row" data-component="geofiles">
                 <summary><span><strong>"GeoFiles"</strong><small>"GeoIP и GeoSite"</small></span>
                     <span class="update-state">{move||data.get().map(|s|if s.geo_files.iter().all(|g|g.state=="verified")&&!s.geo_files.is_empty(){"Поддерживаемые файлы проверены"}else{"Проверка файлов"}).unwrap_or("Не проверено")}</span></summary>
                 <div class="update-details">
-                    <p class="muted">"Устанавливаются только отсутствующие файлы проверенной поддерживаемой сборки. Неизвестные и пользовательские файлы не заменяются."</p>
+                    {overview.then(||view!{<p>"GeoIP и GeoSite — базы IP-адресов и доменов для правил маршрутизации. Нужны только для правил, которые используют эти категории."</p>})}<p class="muted">"Устанавливаются только отсутствующие файлы проверенной поддерживаемой сборки. Неизвестные и пользовательские файлы не заменяются."</p>
                     {move||data.get().map(|s|{
                         let eligible=s.geo_files.iter().all(|g|matches!(g.state.as_str(),"verified"|"missing"))&&s.geo_files.iter().any(|g|g.state=="missing");
                         view!{
@@ -214,7 +233,7 @@ pub(crate) fn UpdateCenter()->impl IntoView{
         <section class="card status update-category">
             <h2>"Безопасность"</h2>
             {move||local.get().map(|v|v.items.into_iter().filter(|row|row.group=="security").map(|row|{
-                let fresh=data.get().is_some_and(|s|s.apt_refreshed);view!{<UpdateRow row fresh/>}
+                let fresh=data.get().is_some_and(|s|s.apt_refreshed);view!{<UpdateRow row fresh overview/>}
             }).collect_view())}
         </section>
 

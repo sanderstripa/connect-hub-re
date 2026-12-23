@@ -476,6 +476,7 @@ async fn main() -> anyhow::Result<()> {
             let app = http::router(state, if api_only { None } else { Some(ui_dir) });
             let listener = tokio::net::TcpListener::bind(bind).await?;
             tracing::info!(address=%listener.local_addr()?,"Connect Hub Rust Edition listening");
+            connect_hub_server::security::panel_event(6,"Служба Connect Hub RE запущена");
             axum::serve(listener, app)
                 .with_graceful_shutdown(shutdown())
                 .await?;

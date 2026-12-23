@@ -7,30 +7,39 @@ use std::time::Duration;
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Dialog{Updates,Stop,Logs,Config,Backup,History,Metrics}
 #[component]
-pub(crate) fn OverviewBar()->impl IntoView {
+pub(crate) fn OverviewBar(command:RwSignal<Option<&'static str>>)->impl IntoView {
     let status=RwSignal::new(None::<RuntimeStatus>);let busy=RwSignal::new(false);let error=RwSignal::new(String::new());let more=RwSignal::new(false);let dialog=RwSignal::new(None::<Dialog>);let count=RwSignal::new(0usize);
     let refresh=move||spawn_local(async move{let _=status.try_set(api::get("/runtime/xray").await.ok());if let Ok(v)=api::get::<UpdateCenterState>("/maintenance/update-center").await{let n=usize::from(v.release.state=="available")+v.geo_files.iter().filter(|r|r.state=="missing").count()+usize::from(v.apt.as_ref().is_some_and(|p|!p.upgrades.is_empty()));let _=count.try_set(n);}});
     refresh();if let Ok(h)=leptos::leptos_dom::helpers::set_interval_with_handle(refresh,Duration::from_secs(30)){on_cleanup(move||h.clear());}
     let act=move|action:RuntimeAction|{if busy.get_untracked(){return;}busy.set(true);error.set(String::new());spawn_local(async move{match api::post::<RuntimeStatus,_>("/runtime/xray",&action).await{Ok(v)=>{let _=status.try_set(Some(v));let _=dialog.try_set(None);},Err(e)=>{let _=error.try_set(e);}}let _=busy.try_set(false);});};
     let stopped=move||status.get().is_none_or(|v|v.phase!=RuntimePhase::Running);
+    let explicitly_stopped=move||status.get().is_some_and(|v|v.phase==RuntimePhase::Stopped);
     let not_configured=move||status.get().is_none_or(|v|v.phase==RuntimePhase::NotConfigured);
     let open=move|d:Dialog|{more.set(false);dialog.set(Some(d));};
+    Effect::new(move |_|{if let Some(action)=command.get(){command.set(None);if let Some(d)=match action{"updates"=>Some(Dialog::Updates),"logs"=>Some(Dialog::Logs),"config"=>Some(Dialog::Config),"backup"=>Some(Dialog::Backup),"history"=>Some(Dialog::History),"metrics"=>Some(Dialog::Metrics),_=>None}{open(d);}}});
+    use web_sys::wasm_bindgen::JsCast;
+    let outside=leptos::leptos_dom::helpers::window_event_listener(leptos::ev::pointerdown,move|e|{
+        if more.get_untracked(){
+            let inside=e.target().and_then(|t|t.dyn_into::<web_sys::Element>().ok()).is_some_and(|el|el.closest(".ov-more-anchor,.ov-more-menu").ok().flatten().is_some());
+            if !inside{more.set(false);}
+        }
+    });on_cleanup(move||outside.remove());
     let listener=leptos::leptos_dom::helpers::window_event_listener(leptos::ev::keydown,move|e|{if e.key()=="Escape"{if !busy.get_untracked(){dialog.set(None);}more.set(false);}});on_cleanup(move||listener.remove());
     view!{<div class="ov-bar"><div class="ov-bar-actions">
         <button type="button" on:click=move|_|open(Dialog::Updates)><Icon name="arrow-up"/>{move||if count.get()>0{format!("Обновления ({})",count.get())}else{"Обновления".into()}}</button>
-        <button type="button" disabled=move||busy.get()||not_configured() on:click=move|_|act(if stopped(){RuntimeAction::Start}else{RuntimeAction::Restart})>{move||if stopped(){view!{<Icon name="play-circle"/>"Запустить"}.into_any()}else{view!{<Icon name="reload"/>"Перезапуск"}.into_any()}}</button>
+        <button type="button" disabled=move||busy.get()||not_configured() on:click=move|_|act(if explicitly_stopped(){RuntimeAction::Start}else{RuntimeAction::Restart})>{move||if explicitly_stopped(){view!{<Icon name="play-circle"/>"Запустить"}.into_any()}else{view!{<Icon name="reload"/>"Перезапуск"}.into_any()}}</button>
         <button type="button" disabled=move||busy.get()||stopped() on:click=move|_|open(Dialog::Stop)><Icon name="poweroff"/>"Остановить"</button>
         <button type="button" on:click=move|_|open(Dialog::Logs)><Icon name="bars"/>"Журнал"</button>
-        <button type="button" aria-expanded=move||more.get().to_string() on:click=move|_|more.update(|v|*v=!*v)><Icon name="more"/>"Ещё"</button>
+        <button type="button" class="ov-more-anchor" aria-label="Ещё" aria-expanded=move||more.get().to_string() on:click=move|_|more.update(|v|*v=!*v)><Icon name="more"/>"Ещё"</button>
       </div>
       <Show when=move||more.get()><div class="card ov-more-menu" role="menu">
-        <small>"Обслуживание"</small><button role="menuitem" on:click=move|_|open(Dialog::Config)><Icon name="control"/>"Конфигурация"</button><button role="menuitem" on:click=move|_|open(Dialog::Backup)><Icon name="cloud-server"/>"Резервная копия"</button><hr/><small>"Диагностика"</small><button role="menuitem" on:click=move|_|open(Dialog::History)><Icon name="area-chart"/>"История системы"</button><button role="menuitem" on:click=move|_|open(Dialog::Metrics)><Icon name="arrow-up"/>"Метрики Xray"</button>
+        <small>"Обслуживание"</small><button role="menuitem" on:click=move|_|open(Dialog::Config)><Icon name="control"/>"Конфигурация"</button><button role="menuitem" on:click=move|_|open(Dialog::Backup)><Icon name="cloud-server"/>"Бэкап и восстановление"</button><div class="ov-menu-divider" role="separator"></div><small>"Диагностика"</small><button role="menuitem" on:click=move|_|open(Dialog::History)><Icon name="area-chart"/>"История системы"</button><button role="menuitem" on:click=move|_|open(Dialog::Metrics)><Icon name="arrow-up"/>"Метрики Xray"</button>
       </div></Show>
       <p class="error" role="alert">{move||error.get()}</p>
-      {move||dialog.get().map(|d|view!{<div class="overlay ov-modal-overlay" on:click=move|_|{if !busy.get_untracked(){dialog.set(None);}}><section class="card modal ov-modal" role="dialog" aria-modal="true" aria-label={match d{Dialog::Updates=>"Обновления",Dialog::Stop=>"Остановить Xray",Dialog::Logs=>"Журнал",Dialog::Config=>"Конфигурация",Dialog::Backup=>"Резервные копии",Dialog::History=>"История системы",Dialog::Metrics=>"Метрики Xray"}} on:click=move|e|e.stop_propagation()>
-        <div class="section-heading"><h2>{match d{Dialog::Updates=>"Обновления",Dialog::Stop=>"Остановить Xray?",Dialog::Logs=>"Журнал",Dialog::Config=>"Конфигурация",Dialog::Backup=>"Резервные копии",Dialog::History=>"История системы",Dialog::Metrics=>"Метрики Xray"}}</h2><button type="button" aria-label="Закрыть" disabled=move||busy.get() on:click=move|_|dialog.set(None)>"Закрыть"</button></div>
+      {move||dialog.get().map(|d|view!{<div class="overlay ov-modal-overlay" on:click=move|_|{if !busy.get_untracked(){dialog.set(None);}}><section class="card modal ov-modal" data-overview-dialog={match d{Dialog::Updates=>"updates",Dialog::Logs=>"logs",Dialog::Stop=>"stop",Dialog::Config=>"config",Dialog::Backup=>"backup",Dialog::History=>"history",Dialog::Metrics=>"metrics"}} role="dialog" aria-modal="true" aria-label={match d{Dialog::Updates=>"Обновления",Dialog::Stop=>"Остановить Xray",Dialog::Logs=>"Журнал",Dialog::Config=>"Конфигурация",Dialog::Backup=>"Резервные копии",Dialog::History=>"История системы",Dialog::Metrics=>"Метрики Xray"}} on:click=move|e|e.stop_propagation()>
+        <div class="section-heading"><h2>{match d{Dialog::Updates=>"Обновления",Dialog::Stop=>"Остановить Xray?",Dialog::Logs=>"Журнал",Dialog::Config=>"Конфигурация",Dialog::Backup=>"Резервные копии",Dialog::History=>"История системы",Dialog::Metrics=>"Метрики Xray"}}</h2><button type="button" aria-label="Закрыть" disabled=move||busy.get() class="ov-modal-close" on:click=move|_|dialog.set(None)><Icon name="close"/></button></div>
         {match d{
-            Dialog::Updates=>view!{<crate::updates::UpdateCenter/>}.into_any(),
+            Dialog::Updates=>view!{<crate::updates::UpdateCenter overview=true/>}.into_any(),
             Dialog::Stop=>view!{<p>"Остановка Xray разорвёт активные подключения. Продолжить?"</p><p class="error">{move||error.get()}</p><div class="actions"><button type="button" autofocus disabled=move||busy.get() on:click=move|_|dialog.set(None)>"Отмена"</button><button class="danger" disabled=move||busy.get() on:click=move|_|act(RuntimeAction::Stop)>"Остановить"</button></div>}.into_any(),
             Dialog::Logs=>view!{<Logs/>}.into_any(),
             Dialog::Config=>view!{<Config/>}.into_any(),
@@ -43,10 +52,24 @@ pub(crate) fn OverviewBar()->impl IntoView {
 }
 #[component]
 fn Logs()->impl IntoView{
-    let data=RwSignal::new(None::<DashboardLogs>);let rows=RwSignal::new(20usize);let level=RwSignal::new(6u8);let auto=RwSignal::new(false);let busy=RwSignal::new(false);let error=RwSignal::new(String::new());
+    let data=RwSignal::new(None::<DashboardLogs>);let rows=RwSignal::new(20usize);let level=RwSignal::new(6u8);let syslog=RwSignal::new(false);let auto=RwSignal::new(false);let busy=RwSignal::new(false);let error=RwSignal::new(String::new());
     let refresh=move||{if busy.try_get_untracked().unwrap_or(true){return;}busy.set(true);spawn_local(async move{match api::get::<Option<DashboardLogs>>("/dashboard/logs").await{Ok(v)=>{let _=data.try_set(v);let _=error.try_set(String::new());},Err(e)=>{let _=error.try_set(e);}}let _=busy.try_set(false);});};
     refresh();if let Ok(h)=leptos::leptos_dom::helpers::set_interval_with_handle(move||{if auto.get_untracked(){refresh()}},Duration::from_secs(5)){on_cleanup(move||h.clear());}
-    view!{<div class="ov-log-controls"><label>"Строки"<select prop:value=move||rows.get().to_string() on:change=move|e|rows.set(event_target_value(&e).parse().unwrap_or(20))>{[20,50,100,200,500].into_iter().map(|v|view!{<option value=v.to_string()>{v}</option>}).collect_view()}</select></label><label>"Уровень"<select prop:value=move||level.get().to_string() on:change=move|e|level.set(event_target_value(&e).parse().unwrap_or(6))><option value="7">"Debug"</option><option value="6">"Info"</option><option value="4">"Warning"</option><option value="3">"Error"</option></select></label><label class="check"><input type="checkbox" prop:checked=move||auto.get() on:change=move|e|auto.set(event_target_checked(&e))/>"Автообновление"</label><button on:click=move|_|refresh() disabled=move||busy.get()><Icon name="reload"/>"Обновить"</button>{move||data.get().map(|v|{let text=v.lines.into_iter().rev().filter(|l|l.priority<=level.get()).take(rows.get()).map(|l|format!("{} [{}] {}",crate::host_metrics::display_time(l.at),l.priority,l.message)).collect::<Vec<_>>().join("\n");let encoded=web_sys::js_sys::encode_uri_component(&text).as_string().unwrap_or_default();view!{<a class="ov-log-download" download="connect-hub.log" href=format!("data:text/plain;charset=utf-8,{encoded}")><Icon name="download"/>"Скачать"</a>}})}</div><p class="error">{move||error.get()}</p>{move||data.get().map(|v|view!{<div class="ov-log-lines">{v.lines.into_iter().rev().filter(|l|l.priority<=level.get()).take(rows.get()).map(|l|view!{<div><time>{crate::host_metrics::display_time(l.at)}</time><strong>{match l.priority{0..=3=>"ERROR",4=>"WARNING",5..=6=>"INFO",_=>"DEBUG"}}</strong><span>{l.message}</span></div>}).collect_view()}</div>}.into_any()).unwrap_or_else(||view!{<div class="ov-log-lines">"Журнал ещё недоступен."</div>}.into_any())}}
+    let lines=Memo::new(move |_|data.get().map(|v|v.lines.into_iter().rev().filter(|l|l.priority<=level.get()&&(syslog.get()||l.source!="systemd")).take(rows.get()).collect::<Vec<_>>()).unwrap_or_default());
+    let format=|priority:u8|match priority{0..=3=>"ERROR",4=>"WARNING",5=>"NOTICE",6=>"INFO",_=>"DEBUG"};
+    view!{
+        <div class="ov-log-toolbar">
+            <button type="button" class="ov-log-refresh" aria-label="Обновить журнал" title="Обновить журнал" disabled=move||busy.get() on:click=move|_|refresh()><Icon name="reload"/></button>
+            <div class="ov-log-selects"><select aria-label="Строки" prop:value=move||rows.get().to_string() on:change=move|e|{rows.set(event_target_value(&e).parse().unwrap_or(20));refresh();}>{[20,50,100,500,1000].into_iter().map(|v|view!{<option value=v.to_string()>{v}</option>}).collect_view()}</select><select aria-label="Уровень" prop:value=move||level.get().to_string() on:change=move|e|{level.set(event_target_value(&e).parse().unwrap_or(6));refresh();}><option value="7">"Отладка"</option><option value="6">"Информация"</option><option value="5">"Уведомление"</option><option value="4">"Предупреждение"</option><option value="3">"Ошибка"</option></select></div>
+            <label class="check" title="Включить события systemd службы панели"><input type="checkbox" prop:checked=move||syslog.get() on:change=move|e|{syslog.set(event_target_checked(&e));refresh();}/>"SysLog"</label>
+            <label class="check"><input type="checkbox" prop:checked=move||auto.get() on:change=move|e|{auto.set(event_target_checked(&e));if event_target_checked(&e){refresh();}}/>"Автообновление"</label>
+            {move||{let text=lines.get().into_iter().map(|l|format!("{} {} - {}: {}",crate::host_metrics::display_time(l.at),format(l.priority),if l.source.is_empty(){"RE"}else{&l.source},l.message)).collect::<Vec<_>>().join("\n");let encoded=web_sys::js_sys::encode_uri_component(&text).as_string().unwrap_or_default();view!{<a class="ov-log-download" aria-label="Скачать журнал" title="Скачать журнал" download="connect-hub.log" href=format!("data:text/plain;charset=utf-8,{encoded}")><Icon name="download"/></a>}}}
+        </div><p class="error">{move||error.get()}</p>
+        <div class="ov-log-lines" role="log">
+          {move||{let records=lines.get();if records.is_empty(){return view!{<p class="ov-log-empty">{if data.get().is_none(){"Журнал пока недоступен. Обновите после запуска службы."}else{"Нет записей выбранного уровня."}}</p>}.into_any();}
+            records.into_iter().map(|l|view!{<div class="ov-log-line"><time>{crate::host_metrics::display_time(l.at)}</time>" "<strong data-priority=l.priority>{format(l.priority)}</strong>" - "<b>{if l.source.is_empty(){"Connect Hub RE".into()}else{l.source}}</b>": "<span>{l.message}</span></div>}).collect_view().into_any()}}
+        </div>
+    }
 }
 #[component]
 fn Config()->impl IntoView{

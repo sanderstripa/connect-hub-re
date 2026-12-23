@@ -55,10 +55,20 @@ fn time_label(at:i64)->String {
 
 #[derive(Default,Clone,PartialEq)]
 struct Chart { path:String, area:String, points:Vec<(i64,f64,f64,f64)>, average:Option<f64>, peak:Option<f64> }
+fn bucket_samples(samples:&[HostMetrics],minutes:u32)->Vec<HostMetrics>{
+    let seconds=i64::from(minutes.max(2));let mut result:Vec<HostMetrics>=Vec::new();
+    for sample in samples{
+        if result.last().is_some_and(|last|last.sampled_at.div_euclid(seconds)==sample.sampled_at.div_euclid(seconds)){result.pop();}
+        result.push(sample.clone());
+    }
+    result
+}
+fn chart_gap(minutes:u32)->i64{if minutes<=5{12}else{90.max(i64::from(minutes)*2+5)}}
 fn plot(samples:&[HostMetrics],metric:Metric,minutes:u32,at:i64,width:f64,height:f64)->Chart {
     use std::fmt::Write;
     let cutoff=at.saturating_sub(i64::from(minutes)*60);
-    let actual:Vec<_>=samples.iter().filter(|s|s.sampled_at>=cutoff&&s.sampled_at<=at).filter_map(|s|metric.value(s).map(|v|(s.sampled_at,v))).collect();
+    let sampled=bucket_samples(samples,minutes);
+    let actual:Vec<_>=sampled.iter().filter(|s|s.sampled_at>=cutoff&&s.sampled_at<=at).filter_map(|s|metric.value(s).map(|v|(s.sampled_at,v))).collect();
     let mut res=Chart::default();
     let first=actual.first().map(|p|p.0).unwrap_or(at);
     let last=actual.last().map(|p|p.0).unwrap_or(at);
@@ -68,7 +78,8 @@ fn plot(samples:&[HostMetrics],metric:Metric,minutes:u32,at:i64,width:f64,height
     for (time,v) in actual {
         let x=if last>first {34.0+(time-first) as f64/(last-first) as f64*(right-34.0)}else{right};
         let y=bottom-v/100.0*(bottom-8.0);
-        let contiguous=prev.is_some_and(|(t,_):(i64,f64)|time>t&&time-t<=12);
+        let gap=chart_gap(minutes);
+        let contiguous=prev.is_some_and(|(t,_):(i64,f64)|time>t&&time-t<=gap);
         if !contiguous {if let (Some(begin),Some((_,end)))=(start.take(),prev.take()){let _=write!(res.area,"L{end:.2} {bottom} L{begin:.2} {bottom} Z ");}start=Some(x);}
         let cmd=if contiguous{'L'}else{'M'};
         let _=write!(res.path,"{cmd}{x:.2} {y:.2} ");let _=write!(res.area,"{cmd}{x:.2} {y:.2} ");
@@ -128,13 +139,13 @@ fn VitalTile(metric:Metric,metrics:RwSignal<Option<HostMetrics>>,history:RwSigna
             </div>
             <div class="ov-range-toolbar"><RangeSelect range/></div>
             <div class="ov-tile-chart"><div class="resource-chart" node_ref=node on:pointermove=move|e:leptos::ev::PointerEvent|active.set(Some(f64::from(e.offset_x()))) on:pointerdown=move|e:leptos::ev::PointerEvent|active.set(Some(f64::from(e.offset_x()))) on:pointerleave=move|_|active.set(None)>
-            {move||{let c=chart.get();let w=width.get();let h=if mobile(){if metric==Metric::Cpu{66.0}else{78.0}}else{98.0};let bottom=h-20.0;let right=w-8.0;let gradient=format!("resource-fill-{kind}");let selected=active.get().and_then(|x|c.points.iter().min_by(|a,b|(a.2-x).abs().total_cmp(&(b.2-x).abs())).copied());let last=c.points.last().copied();let mut ticks=Vec::new();if let Some(first)=c.points.first(){ticks.push(*first);if c.points.len()>2&&w>210.0{ticks.push(c.points[c.points.len()/2]);}if let Some(last)=last.filter(|v|v.0!=first.0){ticks.push(last);}}
-              view!{<svg width=w.to_string() height=h.to_string() viewBox=format!("0 0 {w} {h}") role="img" aria-label=label data-host-history=kind>
-                  <defs><linearGradient id=gradient.clone() x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="currentColor" stop-opacity=".25"/><stop offset="100%" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
+            {move||{let c=chart.get();let w=width.get();let h=if mobile(){if metric==Metric::Cpu{66.0}else{78.0}}else{98.0};let bottom=h-20.0;let right=w-8.0;let gradient=format!("resource-fill-{kind}");let fill=format!("url(#{gradient})");let selected=active.get().and_then(|x|c.points.iter().min_by(|a,b|(a.2-x).abs().total_cmp(&(b.2-x).abs())).copied());let last=c.points.last().copied();let mut ticks=Vec::new();if let Some(first)=c.points.first(){ticks.push(*first);if c.points.len()>2&&w>210.0{ticks.push(c.points[c.points.len()/2]);}if let Some(last)=last.filter(|v|v.0!=first.0){ticks.push(last);}}
+              view!{<svg width=w.to_string() height=h.to_string() viewBox=format!("0 0 {w} {h}") role="img" aria-label=last.map(|(_,v,_,_)|format!("{label}: {v:.1}%")).unwrap_or_else(||format!("{label}: —")) data-host-history=kind>
+                  <defs><linearGradient id=gradient.clone() x1="0%" x2="0%" y1="0%" y2="100%"><stop class="resource-fill-top" offset="0%" stop-opacity="0.25"/><stop class="resource-fill-bottom" offset="100%" stop-opacity="0"/></linearGradient></defs>
                   {[100,75,50,25,0].into_iter().map(|v|{let y=bottom-f64::from(v)/100.0*(bottom-8.0);view!{<text x="30" y=y.to_string() text-anchor="end" dominant-baseline="middle">{format!("{v}%")}</text><line x1="34" x2=right.to_string() y1=y.to_string() y2=y.to_string() class="history-grid"/>}}).collect_view()}
                   {ticks.into_iter().enumerate().map(|(i,p)|view!{<text x=p.2.to_string() y=(h-4.0).to_string() text-anchor=if i==0&&last.is_some_and(|v|v.0!=p.0){"start"}else if last.is_some_and(|v|v.0==p.0){"end"}else{"middle"}>{time_label(p.0)}</text>}).collect_view()}
-                  <path fill=format!("url(#{gradient})") d=c.area/><path class="history-values" d=c.path/>
-                  {last.map(|(_,_,x,y)|view!{<circle cx=x.to_string() cy=y.to_string() r="3" fill="currentColor"/>})}
+                  <path class="resource-history-area" style:fill=fill d=c.area/><path class="history-values" d=c.path/>
+                  {last.map(|(_,_,x,y)|view!{<circle cx=x.to_string() cy=y.to_string() r="3" class="resource-latest" fill="currentColor"/>})}
                   {selected.map(|(_,_,x,y)|view!{<circle cx=x.to_string() cy=y.to_string() r="4" fill="currentColor" stroke="var(--surface)"/>})}
               </svg>{selected.map(|(at,v,_,_)|view!{<output class="resource-chart-tooltip">{format!("{} · {v:.1}%",display_time(at))}</output>})}}
             }}
@@ -212,7 +223,7 @@ pub(crate) fn HostMetricsCard(page:RwSignal<&'static str>,settings_section:RwSig
                         let _=error.try_set(false);
                     } else {
                         match api::get::<HostMetrics>("/dashboard/host").await {
-                            Ok(s)=>{let _=metrics.try_set(Some(s));let _=error.try_set(false);},
+                            Ok(s)=>{let _=metrics.try_set(Some(s.clone()));let _=history.try_set(vec![s]);let _=error.try_set(false);},
                             Err(_)=>{let _=error.try_set(true);}
                         }
                     }
@@ -223,7 +234,7 @@ pub(crate) fn HostMetricsCard(page:RwSignal<&'static str>,settings_section:RwSig
         });
     };
     Effect::new(move |_|{let _=range.get();refresh();});
-    if let Ok(handle)=leptos::leptos_dom::helpers::set_interval_with_handle(refresh,Duration::from_secs(5)){
+    if let Ok(handle)=leptos::leptos_dom::helpers::set_interval_with_handle(refresh,Duration::from_secs(2)){
         on_cleanup(move||handle.clear());
     }
     let dragging=RwSignal::new(None::<(Widget,i32)>);
@@ -304,10 +315,10 @@ pub(crate) fn HostMetricsCard(page:RwSignal<&'static str>,settings_section:RwSig
         </section>
     }
 }
-fn speed_points(samples:&[HostMetrics],rx:bool)->Vec<(i64,f64)>{
+fn speed_points(samples:&[HostMetrics],rx:bool,minutes:u32)->Vec<(i64,f64)>{
     samples.windows(2).filter_map(|w|{
         let elapsed=w[1].sampled_at.checked_sub(w[0].sampled_at)?;
-        if !(1..=12).contains(&elapsed){return None}
+        if !(1..=chart_gap(minutes)).contains(&elapsed){return None}
         let get=|s:&HostMetrics|if rx{s.network_rx_bytes}else{s.network_tx_bytes};
         Some((w[1].sampled_at,get(&w[1])?.checked_sub(get(&w[0])?)? as f64/elapsed as f64))
     }).collect()
@@ -317,21 +328,21 @@ fn NetworkSummary(history:RwSignal<Vec<HostMetrics>>,range:RwSignal<u32>)->impl 
     let node=NodeRef::<leptos::html::Div>::new();let width=local_width(node);let active=RwSignal::new(None::<f64>);
     view!{<section class="card ov-network" aria-label="Общая скорость передачи трафика">
       {move||{
-        let samples=history.get();let last=samples.last().map(|s|s.sampled_at).unwrap_or_default();let cutoff=last-i64::from(range.get())*60;
-        let mut rx=speed_points(&samples,true);let mut tx=speed_points(&samples,false);rx.retain(|p|p.0>=cutoff);tx.retain(|p|p.0>=cutoff);
+        let samples=bucket_samples(&history.get(),range.get());let last=samples.last().map(|s|s.sampled_at).unwrap_or_default();let cutoff=last-i64::from(range.get())*60;
+        let mut rx=speed_points(&samples,true,range.get());let mut tx=speed_points(&samples,false,range.get());rx.retain(|p|p.0>=cutoff);tx.retain(|p|p.0>=cutoff);
         let speed=|value:Option<f64>|value.map(|v|format!("{}/s",bytes(v.round() as u64))).unwrap_or_else(||"—".into());
         let mean=|p:&[(i64,f64)]|(!p.is_empty()).then(||p.iter().map(|(_,v)|v).sum::<f64>()/p.len() as f64);
         let peak=|p:&[(i64,f64)]|p.iter().map(|(_,v)|*v).reduce(f64::max);
         let up=speed(tx.last().map(|p|p.1));let down=speed(rx.last().map(|p|p.1));
         let total_up=samples.last().and_then(|s|s.network_tx_bytes).map(bytes).unwrap_or_else(||"—".into());let total_down=samples.last().and_then(|s|s.network_rx_bytes).map(bytes).unwrap_or_else(||"—".into());
-        let avg_up=speed(mean(&tx));let avg_down=speed(mean(&rx));let peak_down=speed(peak(&rx));
+        let avg_up=speed(mean(&tx));let avg_down=speed(mean(&rx));let peak_down=speed(peak(&rx).into_iter().chain(peak(&tx)).reduce(f64::max));
         view!{<div class="ov-wide-head"><div><div class="ov-kicker">"Общая скорость передачи трафика"</div><div class="ov-sub">"Всего по интерфейсу · пик "{peak_down}</div></div><div class="ov-wide-legend"><div class="ov-legend-label"><crate::icons::Icon name="arrow-up"/>"Загрузка"<span class="ov-legend-num">{up}</span></div><div class="ov-legend-label"><crate::icons::Icon name="arrow-down"/>"Скачивание"<span class="ov-legend-num">{down}</span></div></div></div>
         <div class="ov-range-toolbar"><RangeSelect range/></div>
         <div class="ov-wide-chart"><div class="resource-chart ov-traffic-chart" node_ref=node>
         {move||{let w=width.get();let h=if mobile(){140.0}else{157.0};let left=60.0;let right=w-12.0;let bottom=h-23.0;let max=peak(&rx).unwrap_or(0.0).max(peak(&tx).unwrap_or(0.0)).max(1.0)*1.06;
             let first=rx.first().map(|p|p.0).into_iter().chain(tx.first().map(|p|p.0)).min().unwrap_or(last);
             let x=|t:i64|if last>first{left+(t-first) as f64/(last-first) as f64*(right-left)}else{right};let y=|v:f64|bottom-v/max*(bottom-8.0);
-            let to_path=|p:&[(i64,f64)]|{use std::fmt::Write;let mut path=String::new();let mut prev=None;for &(t,v) in p{let cmd=if prev.is_some_and(|p:i64|t-p<=12){'L'}else{'M'};let _=write!(path,"{cmd}{:.2} {:.2} ",x(t),y(v));prev=Some(t);}path};
+            let to_path=|p:&[(i64,f64)]|{use std::fmt::Write;let mut path=String::new();let mut prev=None;for &(t,v) in p{let cmd=if prev.is_some_and(|p:i64|t-p<=chart_gap(range.get_untracked())){'L'}else{'M'};let _=write!(path,"{cmd}{:.2} {:.2} ",x(t),y(v));prev=Some(t);}path};
             let picked=active.get().and_then(|offset|rx.iter().chain(tx.iter()).min_by(|a,b|(x(a.0)-offset).abs().total_cmp(&(x(b.0)-offset).abs())).map(|p|p.0));
             let label=|p:&[(i64,f64)]|speed(picked.and_then(|k|p.iter().find(|pt|pt.0==k)).map(|pt|pt.1));
             view!{<svg width=w.to_string() height=h.to_string() viewBox=format!("0 0 {w} {h}") role="img" aria-label="График скорости сети" on:pointermove=move|e:leptos::ev::PointerEvent|active.set(Some(f64::from(e.offset_x()))) on:pointerdown=move|e:leptos::ev::PointerEvent|active.set(Some(f64::from(e.offset_x()))) on:pointerleave=move|_|active.set(None)>
@@ -339,7 +350,7 @@ fn NetworkSummary(history:RwSignal<Vec<HostMetrics>>,range:RwSignal<u32>)->impl 
                 {(first<last).then(||[first,first+(last-first)/2,last].into_iter().enumerate().map(|(i,t)|view!{<text x=x(t).to_string() y=(h-5.0).to_string() text-anchor=if i==0{"start"}else if i==2{"end"}else{"middle"}>{time_label(t)}</text>}).collect_view())}
                 <path class="history-values traffic-down" d=to_path(&rx)/><path class="history-values traffic-up" d=to_path(&tx)/>
                 {rx.last().map(|p|view!{<circle cx=x(p.0).to_string() cy=y(p.1).to_string() r="3" fill="var(--lime)"/>})}
-                {if last>0{Some(view!{<text x=right.to_string() y="8" text-anchor="end" class="traffic-now">"СЕЙЧАС"</text>})}else{None}}
+                {if last>0{Some(view!{<line class="traffic-now-marker" x1=right.to_string() x2=right.to_string() y1="8" y2=bottom.to_string()/><rect x=(right-50.).to_string() y="7" width="50" height="15" rx="7" class="traffic-now-bg"/><text x=(right-25.).to_string() y="18" text-anchor="middle" class="traffic-now">"СЕЙЧАС"</text>})}else{None}}
                 {picked.map(|p|view!{<line x1=x(p).to_string() x2=x(p).to_string() y1="8" y2=bottom.to_string() class="history-grid"/>})}
             </svg>{picked.map(|p|view!{<output class="resource-chart-tooltip">{format!("{} · ↑ {} · ↓ {}",time_label(p),label(&tx),label(&rx))}</output>})}}
         }}

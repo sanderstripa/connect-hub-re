@@ -897,7 +897,7 @@ pub struct HttpsCertificateStatus {
 
 /// Bounded, read-only log entries from the panel's own service journal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DashboardLogLine {pub at:i64,pub priority:u8,pub message:String}
+pub struct DashboardLogLine {pub at:i64,pub priority:u8,pub message:String,#[serde(default)] pub source:String}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardLogs {pub checked_at:i64,pub lines:Vec<DashboardLogLine>}
 

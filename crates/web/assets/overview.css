@@ -141,3 +141,134 @@
 .overview .ov-history-tabs button .ov-icon{display:none}.overview .ov-log-download{gap:6px}.overview .ov-log-download .ov-icon{width:16px;height:16px}@media(max-width:768px){.overview .ov-history-tabs button .ov-icon{display:inline-block;width:17px;height:17px}.overview .ov-history-tabs button span{display:none}}
 
 @media(min-width:1440px){.overview .ov-wide-foot>div:last-child .ov-foot-value{font-size:16px;white-space:nowrap}}
+
+/* Original overview dimensions and surfaces (desktop reference at 80% browser zoom).
+   Scope to dashboard; don't change other routes or custom palettes. */
+html:has(.overview){scrollbar-gutter:stable}
+@media(min-width:769px){
+ .shell:has(.overview) .workspace{padding-top:16px}
+ .shell:has(.overview) .hub-header{height:58px;padding:8px 16px;border-radius:21px;border:1px solid var(--line);grid-template-columns:1fr 280px 1fr}
+ .shell:has(.overview) .hub-brand{font-size:25px;letter-spacing:-1.65px}
+ .shell:has(.overview) .hub-tabs{padding:3px;border:1px solid var(--line)}
+ .shell:has(.overview) .hub-utilities :is(button,.hub-github){border-radius:10px}
+ .overview .ov-bar-actions{border-radius:18px}
+ .overview .ov-tile-chart svg{height:auto;max-height:none}
+}
+@media(min-width:1101px){
+ .overview .ov-dashboard-grid{grid-auto-rows:minmax(384px,1fr)}
+ .overview .ov-system-strip{min-height:120px}
+}
+@media(min-width:1440px){
+ .overview .ov-system-strip{grid-template-columns:minmax(max-content,1.2fr) minmax(max-content,1.2fr) minmax(0,1.6fr)}
+ .overview .ov-wide-foot>div:last-child .ov-foot-value{font-size:18px}
+}
+.overview .ov-widget>.card,.overview .ov-system-strip{border-radius:19px}
+.overview .ov-tile-head,.overview .ov-tile-value,.overview .ov-tile-detail,.overview .ov-tile-foot,.overview .ov-load{line-height:1.35}
+.overview .ov-tile-value{line-height:1}
+.overview .ov-tile-value>span{line-height:1;letter-spacing:-.02em}
+.overview .ov-load-values dt{font-size:11px}
+.overview .ov-active-keys .ov-keys-table tbody tr>:first-child{border-radius:11px 0 0 11px}
+.overview .ov-active-keys .ov-keys-table tbody tr>:last-child{border-radius:0 11px 11px 0}
+.overview .resource-chart svg{color:var(--fg)}
+.overview .resource-chart .resource-fill-top,.overview .resource-chart .resource-fill-bottom{stop-color:currentColor}
+.overview .resource-chart .resource-history-area{stroke:none;opacity:1}
+.overview .resource-chart .history-values{stroke:currentColor;stroke-width:1.5}
+.overview .resource-chart .traffic-down{stroke:var(--muted)}
+.overview .resource-chart .traffic-up{stroke:var(--fg)}
+.overview .traffic-now-marker{stroke:var(--line);stroke-width:1}
+.overview .traffic-now-bg{fill:var(--control)}
+.overview .resource-chart .traffic-now{fill:var(--fg)}
+.app:not(.dark)[data-palette="concept-3"]:has(.overview){
+ background:radial-gradient(ellipse at 24% 0%,#e6e7eb,transparent 65%),linear-gradient(145deg,#dfe1e6,#d5d7dd) fixed;
+}
+.app:not(.dark)[data-palette="concept-3"] .overview :is(.ov-widget>.card,.ov-system-strip){
+ background:linear-gradient(148deg,#f8f8fa 0%,#f1f1f4 64%,#ededef 100%);border:1px solid #ffffff90;
+ box-shadow:0 9px 17px -7px #484d6040,0 1px 3px #3e46501a,inset 0 1px 0 #ffffffd9;
+}
+.app:not(.dark)[data-palette="concept-3"] .shell:has(.overview) .hub-header{
+ background:linear-gradient(145deg,#f1f1f4,#e3e4e9);border-color:#ffffff90;box-shadow:0 5px 12px -5px #42465030,inset 0 1px 0 #fff;
+}
+.app:not(.dark)[data-palette="concept-3"] .shell:has(.overview) .hub-tabs{background:linear-gradient(#d9dbe0,#e3e4e8);box-shadow:inset 0 1px 4px #36374019}
+.app:not(.dark)[data-palette="concept-3"] .shell:has(.overview) .hub-tabs button.active .ov-icon{color:#d5fa4d}
+.app:not(.dark)[data-palette="concept-3"] .overview .ssh-chart-bar{background:#252629}
+.app:not(.dark)[data-palette="concept-3"] .overview .ov-security-badge[data-state=active] i{background:#697c25}
+/* Original right-aligned command palette, non-dimming click-away surface. */
+.cp-backdrop{position:fixed;inset:0;z-index:2000;display:flex;justify-content:flex-end;align-items:flex-start;padding:83px max(12px,calc((100% - 1440px)/2 + 150px)) 0 12px;background:transparent}
+.cp-modal{width:480px;max-width:92vw;max-height:min(72vh,calc(100dvh - 95px));display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--line);border-radius:19px;background:color-mix(in srgb,var(--raised) 96%,transparent);box-shadow:0 25px 60px #0006;animation:cp-open .18s cubic-bezier(.16,1,.3,1)}
+.app.dark .cp-modal{background:#23252bf2}.app:not(.dark) .cp-modal{background:linear-gradient(148deg,#f8f8faf5,#ededeff5)}
+.cp-header{display:flex;align-items:center;padding:12px 16px;gap:8px;border-bottom:1px solid var(--line)}
+.cp-header .ov-icon,.cp-item .ov-icon{width:20px;height:20px;flex:none}
+.cp-header input{min-height:34px;padding:6px 10px;font-size:13px;font-weight:400;background:var(--bg);border:1px solid var(--line);border-radius:8px}
+.cp-body{flex:0 1 auto;max-height:min(52vh,480px);padding:8px;overflow:auto;scrollbar-width:thin}
+.cp-group{padding:4px 8px;font-size:11px;font-weight:500;color:var(--muted)}
+.cp-item{display:flex;align-items:center;width:100%;gap:8px;min-height:34px;padding:6px 10px;border:0;border-radius:8px;background:transparent;text-align:start;line-height:18px}
+.cp-item span{display:grid;min-width:0}.cp-item strong{font-size:13px;font-weight:500}.cp-item small{font-size:12px;color:var(--muted)}
+.cp-item.active,.cp-item:hover{background:color-mix(in srgb,var(--fg) 10%,var(--surface))}
+.cp-empty{text-align:center;padding:30px;color:var(--muted)}
+.cp-footer{display:flex;justify-content:space-between;align-items:center;gap:4px;padding:8px 12px;border-top:1px solid var(--line);font-size:11px;color:var(--muted)}
+.cp-footer kbd{font:inherit;font-weight:600;display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;line-height:1;border:1px solid var(--line);border-radius:4px;background:var(--control);padding:0 4px;margin-right:3px}
+[data-search-client="true"]{outline:2px solid var(--blue);outline-offset:-2px}
+@keyframes cp-open{from{opacity:0;transform:scale(.96) translateY(-10px)}to{opacity:1;transform:scale(1) translateY(0)}}
+@media(max-width:768px){.cp-backdrop{padding:143px 12px 0}.cp-modal{max-width:100%;width:100%}.cp-header{padding:12px}.cp-footer{flex-wrap:wrap}}
+@media(prefers-reduced-motion:reduce){.cp-modal{animation:none}}
+.overview .ov-more-menu{width:228px;right:-114px;padding:4px;background:var(--raised);border-radius:15px;gap:0;box-shadow:0 12px 30px #0005}
+.overview .ov-more-menu small{padding:9px 12px 5px;font-size:13px;font-weight:400}
+.overview .ov-more-menu button{min-height:34px;padding:5px 12px;border-radius:8px;font-size:13px;font-weight:500;gap:9px}
+.overview .ov-more-menu button:hover{background:var(--control)}
+.overview .ov-more-menu button .ov-icon{width:13px;height:13px}
+.overview .ov-menu-divider{height:1px;background:var(--line);margin:5px 0}
+.overview .ov-more-anchor[aria-expanded=true]{background:var(--raised)}
+.overview .ov-modal{background:var(--raised);border-radius:15px;padding:24px;gap:10px}
+.overview .ov-modal>.section-heading{min-height:30px}
+.overview .ov-modal>.section-heading h2{margin:0;font-size:16px;font-weight:600}
+.overview .ov-modal-close{border:0;background:#e12b2d;color:white;border-radius:50%;width:34px;height:34px;display:grid;place-items:center;padding:0;flex:none}
+.overview .ov-modal-close .ov-icon{width:16px;height:16px}
+.overview .ov-modal[data-overview-dialog="updates"]{width:min(600px,100%);max-height:calc(100dvh - 48px)}
+.overview .ov-modal[data-overview-dialog="logs"]{width:min(800px,100%);max-height:calc(100dvh - 48px);min-height:min(65vh,800px)}
+.overview .ov-log-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.overview .ov-log-toolbar label{font-size:13px;gap:5px}
+.overview .ov-log-toolbar .ov-log-selects{display:flex;gap:0}
+.overview .ov-log-selects select{min-width:72px;width:auto;padding:6px 24px 6px 8px;font-size:12px;border-radius:0;background-color:var(--surface)}
+.overview .ov-log-selects select:first-child{border-radius:6px 0 0 6px}
+.overview .ov-log-selects select:last-child{border-radius:0 6px 6px 0;border-left:0}
+.overview .ov-log-refresh{padding:6px;background:transparent;border:0}
+.overview .ov-log-download{margin-inline-start:auto;width:34px;height:34px;justify-content:center;padding:0;border-radius:50%}
+.overview .ov-log-lines{background:var(--control);padding:10px 12px;border-radius:6px;max-height:60vh;min-height:min(50vh,650px);font-size:12px;line-height:1.5;white-space:pre-wrap;overflow:auto;overflow-wrap:anywhere}
+.overview .ov-log-lines>.ov-log-line{display:block;padding:0 0 2px;border:0}
+.overview .ov-log-lines time{color:#3c89e8}.overview .ov-log-lines strong[data-priority="4"]{color:#f37b24}.overview .ov-log-lines strong[data-priority="5"],.overview .ov-log-lines strong[data-priority="6"]{color:#008771}.overview .ov-log-lines strong[data-priority="7"]{color:#3c89e8}.overview .ov-log-lines strong[data-priority="0"],.overview .ov-log-lines strong[data-priority="1"],.overview .ov-log-lines strong[data-priority="2"],.overview .ov-log-lines strong[data-priority="3"]{color:#e04141}
+.app.dark .overview .ov-log-lines time,.app.dark .overview .ov-log-lines strong[data-priority="7"]{color:#6aa6ee}.app.dark .overview .ov-log-lines strong[data-priority="5"],.app.dark .overview .ov-log-lines strong[data-priority="6"]{color:#4ed3a6}.app.dark .overview .ov-log-lines strong[data-priority="4"]{color:#ffb872}
+.overview .ov-log-empty{text-align:center;padding:20px;opacity:.65}
+@media(max-width:768px){.overview .ov-more-menu{right:0}.overview .ov-modal{padding:14px;width:100vw!important;border-radius:0;max-height:100dvh!important}.overview .ov-log-lines{min-height:60vh;max-height:70vh}}
+/* Original Update Center geometry: only inside the dashboard's modal. */
+.overview .ov-modal[data-overview-dialog="updates"]{gap:10px}
+.overview .ov-modal[data-overview-dialog="updates"] .update-overview{padding:0;border:0;background:transparent;box-shadow:none}
+.overview .ov-modal[data-overview-dialog="updates"] .update-overview .primary{background:var(--control);color:var(--fg);border:0;border-radius:999px;padding:8px 14px;font-weight:600}
+.overview .ov-modal[data-overview-dialog="updates"] .update-overview .section-heading .muted{font-size:13px;font-weight:400}
+.overview .ov-modal[data-overview-dialog="updates"] .update-job[data-update-job=succeeded]{border:1px solid color-mix(in srgb,var(--lime) 30%,transparent);border-radius:11px;background:color-mix(in srgb,var(--lime) 9%,transparent);padding:9px 12px}
+.overview .ov-modal[data-overview-dialog="updates"] .update-job[data-update-job=succeeded] p{display:none}
+.overview .ov-modal[data-overview-dialog="updates"] .update-category{padding:0;border-radius:14px;overflow:hidden}
+.overview .ov-modal[data-overview-dialog="updates"] .update-category h2{margin:0;padding:9px 16px 3px;color:var(--muted);font-size:12px;font-weight:600;text-transform:uppercase}
+.overview .ov-modal[data-overview-dialog="updates"] .update-row{border:0;border-bottom:1px solid var(--line)}
+.overview .ov-modal[data-overview-dialog="updates"] .update-row:last-child{border-bottom:0}
+.overview .ov-modal[data-overview-dialog="updates"] .update-row summary{padding:7px 16px;gap:12px;min-height:55px}
+.overview .ov-modal[data-overview-dialog="updates"] .update-row summary strong{font-size:14px;line-height:1.35}
+.overview .ov-modal[data-overview-dialog="updates"] .update-row summary small{font-size:12px;line-height:1.35;margin-top:2px}
+.overview .ov-modal[data-overview-dialog="updates"] .update-row .update-state{font-size:13px;font-weight:400}
+.overview .ov-modal[data-overview-dialog="updates"] .update-state:is([data-state="current"],[data-state="verified"],[data-state="cache_equal"],[data-state="installed_newer"]){color:var(--lime)}
+.app:not(.dark) .overview .ov-modal[data-overview-dialog="updates"] .update-state:is([data-state="current"],[data-state="verified"],[data-state="cache_equal"],[data-state="installed_newer"]){color:#627810}
+.overview .ov-modal[data-overview-dialog="updates"] .update-details{padding:4px 16px 12px}
+.overview .ov-modal[data-overview-dialog="updates"] .update-explainer{margin:3px 16px 8px;font-size:12px;color:var(--muted)}
+.overview .ov-modal[data-overview-dialog="updates"] .update-category:last-child>:not(h2){margin-inline:16px}
+.overview .ov-modal[data-overview-dialog="updates"] .update-category:last-child{padding-bottom:16px}
+/* Reference's final font cascade is Inter/Segoe UI/Arial, overriding the
+   earlier Onest declaration. Match it on the compared entry and dashboard. */
+.overview,.overview *,.shell:has(.overview) .hub-header,.shell:has(.overview) .hub-header *,.cp-modal,.cp-modal *,.login,.login *{font-family:Inter,"Segoe UI",Arial,sans-serif!important}
+.login.card{width:min(366px,92vw);padding:35px 31px 29px;border-radius:27px;gap:17px}
+.login-brand{padding:0 0 18px;gap:11px}
+.login-brand .wordmark{font-size:34px;font-weight:550;letter-spacing:-2.2px}
+.login-brand i{height:2px;width:29px}
+.login label{font-size:13px;font-weight:500;gap:7px}
+.login-field{min-height:43px;padding:5px 11px;border-radius:12px}
+.login .primary{min-height:43px;padding:10px;border-radius:999px}
+.app:not(.dark)[data-palette="concept-3"]:has(.login){background:radial-gradient(ellipse at 32% 15%,#e6e7ec,#dadde3 68%,#cfd2d9)}
+.app:not(.dark)[data-palette="concept-3"] .login{background:linear-gradient(145deg,#fafafc,#f0f0f3 72%,#e9eaf0);box-shadow:0 25px 45px -20px #35384555,0 4px 8px #36394413,inset 0 1px 0 white}

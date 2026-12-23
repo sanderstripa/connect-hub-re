@@ -13,9 +13,36 @@ pub fn status() -> ServerSecurityStatus {
     { unavailable("unavailable") }
 }
 
+// A bounded in-process journal for real panel lifecycle/actions, available even
+// before the privileged collector's first refresh. No user names, tokens,
+// request bodies, connection addresses or other secret fields enter this buffer.
+static PANEL_EVENTS:std::sync::OnceLock<std::sync::Mutex<std::collections::VecDeque<connect_hub_domain::DashboardLogLine>>>=std::sync::OnceLock::new();
+pub fn panel_event(priority:u8,message:&'static str){record_event(priority,"Connect Hub RE",message.to_owned());}
+pub(crate) fn engine_diagnostic(priority:u8,message:&str){
+    // Diagnostic output, not access logs. Reject credential-bearing lines,
+    // oversized content and control bytes before the private admin journal.
+    let lower=message.to_ascii_lowercase();
+    if message.len()>1000||["password","privatekey","private_key","secret","token","credential","uuid","authorization","accepted ","http://","https://"].iter().any(|key|lower.contains(key)){return;}
+    let message=message.chars().filter(|c|!c.is_control()).collect::<String>();
+    if !message.trim().is_empty(){record_event(priority,"Xray",message);}
+}
+fn record_event(priority:u8,source:&'static str,message:String){
+    let Ok(mut lines)=PANEL_EVENTS.get_or_init(||std::sync::Mutex::new(std::collections::VecDeque::new())).lock()else{return};
+    lines.push_back(connect_hub_domain::DashboardLogLine{at:crate::now(),priority:priority.min(7),message,source:source.into()});
+    while lines.len()>1000{lines.pop_front();}
+}
 pub fn dashboard_logs()->Option<connect_hub_domain::DashboardLogs>{
-    #[cfg(target_os="linux")] { linux::read_dashboard_logs() }
-    #[cfg(not(target_os="linux"))] {None}
+    #[cfg(target_os="linux")] let snapshot=linux::read_dashboard_logs();
+    #[cfg(not(target_os="linux"))] let snapshot:Option<connect_hub_domain::DashboardLogs>=None;
+    let live=PANEL_EVENTS.get().and_then(|v|v.lock().ok()).map(|v|v.iter().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    if snapshot.is_none()&&live.is_empty(){return None;}
+    let mut result=snapshot.unwrap_or(connect_hub_domain::DashboardLogs{checked_at:crate::now(),lines:Vec::new()});
+    for line in live {
+        if !result.lines.iter().any(|other|other.source==line.source&&other.message==line.message&&(other.at-line.at).abs()<=1){result.lines.push(line);}
+    }
+    result.lines.sort_by_key(|l|l.at);
+    if result.lines.len()>1000{result.lines.drain(..result.lines.len()-1000);}
+    result.checked_at=crate::now();Some(result)
 }
 
 #[cfg(target_os = "linux")]
@@ -225,15 +252,21 @@ mod linux {
     fn parse_dashboard_logs(text:&str,at:i64)->Option<connect_hub_domain::DashboardLogs>{
         let mut lines=Vec::new();
         for line in text.lines(){
-            let row:serde_json::Value=serde_json::from_str(line).ok()?;
-            if row.get("_SYSTEMD_UNIT").and_then(|v|v.as_str())!=Some("connect-hub-re.service"){continue;}
+            let Ok(row)=serde_json::from_str::<serde_json::Value>(line)else{continue;};
+            let service=row.get("_SYSTEMD_UNIT").and_then(|v|v.as_str())==Some("connect-hub-re.service");
+            // Accept systemd-manager lifecycle events only from PID 1 and this exact unit.
+            let manager=row.get("_PID").and_then(|v|v.as_str())==Some("1")&&row.get("UNIT").and_then(|v|v.as_str())==Some("connect-hub-re.service");
+            if !service&&!manager{continue;}
             let Some(message)=row.get("MESSAGE").and_then(|v|v.as_str())else{continue};
             let Some(timestamp)=row.get("__REALTIME_TIMESTAMP").and_then(|v|v.as_str()).and_then(|s|s.parse::<i64>().ok())else{continue};
             let priority=row.get("PRIORITY").and_then(|v|v.as_str()).and_then(|s|s.parse::<u8>().ok()).unwrap_or(6).min(7);
+            // tracing writes stdout at journal INFO priority; respect the explicit
+            // level on its own standardized timestamp/level prefix.
+            let priority=if service{message.split_ascii_whitespace().nth(1).map(|v|match v{"ERROR"=>3,"WARN"=>4,"INFO"=>6,"DEBUG"|"TRACE"=>7,_=>priority}).unwrap_or(priority)}else{priority};
             let message=message.chars().filter(|c|!c.is_control()||*c=='\n'||*c=='\t').take(1000).collect();
-            lines.push(connect_hub_domain::DashboardLogLine{at:timestamp/1_000_000,priority,message});
+            lines.push(connect_hub_domain::DashboardLogLine{at:timestamp/1_000_000,priority,message,source:if manager{"systemd".into()}else{"Connect Hub RE".into()}});
         }
-        if lines.len()>500{return None;}
+        if lines.len()>1000{return None;}
         Some(connect_hub_domain::DashboardLogs{checked_at:at,lines})
     }
     pub(super) fn read_dashboard_logs()->Option<connect_hub_domain::DashboardLogs>{
@@ -248,7 +281,7 @@ mod linux {
         Some(snapshot)
     }
     async fn collect_dashboard_logs(at:i64)->anyhow::Result<()>{
-        let Some(text)=command("/usr/bin/journalctl",&["-u","connect-hub-re.service","-n","500","--output=json","--output-fields=MESSAGE,PRIORITY,_SYSTEMD_UNIT,__REALTIME_TIMESTAMP","--no-pager","--quiet"],4*1024*1024,5).await else{return Ok(())};
+        let Some(text)=command("/usr/bin/journalctl",&["-u","connect-hub-re.service","-n","1000","--output=json","--output-fields=MESSAGE,PRIORITY,_SYSTEMD_UNIT,_PID,UNIT,__REALTIME_TIMESTAMP","--no-pager","--quiet"],8*1024*1024,8).await else{return Ok(())};
         let Some(snapshot)=parse_dashboard_logs(&text,at)else{return Ok(())};
         let bytes=serde_json::to_vec(&snapshot)?;anyhow::ensure!(bytes.len()<=2*1024*1024,"dashboard logs too large");
         let mut tmp=tempfile::NamedTempFile::new_in(DIR)?;tmp.write_all(&bytes)?;tmp.as_file().set_permissions(fs::Permissions::from_mode(0o640))?;tmp.as_file().sync_all()?;tmp.persist(DASHBOARD_LOGS)?;Ok(())
@@ -512,6 +545,10 @@ mod linux {
             let row=|unit:&str,msg:&str|serde_json::json!({"_SYSTEMD_UNIT":unit,"MESSAGE":msg,"PRIORITY":"4","__REALTIME_TIMESTAMP":"10000000"}).to_string();
             let logs=parse_dashboard_logs(&[row("connect-hub-re.service","Panel start"),row("ssh.service","not panel")].join("\n"),12).unwrap();
             assert_eq!(logs.lines.len(),1);assert_eq!(logs.lines[0].message,"Panel start");assert_eq!(logs.lines[0].priority,4);
+            let manager=|pid:&str,unit:&str|serde_json::json!({"_PID":pid,"UNIT":unit,"MESSAGE":"Started panel","PRIORITY":"6","__REALTIME_TIMESTAMP":"10000000"}).to_string();
+            let logs=parse_dashboard_logs(&[manager("1","connect-hub-re.service"),manager("9","connect-hub-re.service"),manager("1","ssh.service"),"bad line".into(),row("connect-hub-re.service","2026-01-01T00:00:00Z WARN actual error")].join("\n"),12).unwrap();
+            assert_eq!(logs.lines.len(),2);assert_eq!(logs.lines[0].source,"systemd");assert_eq!(logs.lines[1].source,"Connect Hub RE");assert_eq!(logs.lines[1].priority,4);
+
             assert_eq!(ban_address("[sshd] Ban 192.0.2.1"),Some("192.0.2.1".parse().unwrap()));
             assert!(ban_address("[other] Ban 192.0.2.1").is_none());assert!(ban_address("[sshd] Unban 192.0.2.1").is_none());
         }

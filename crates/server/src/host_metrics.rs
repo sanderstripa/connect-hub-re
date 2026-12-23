@@ -3,9 +3,9 @@ use connect_hub_domain::HostMetrics;
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 
-const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 const WINDOW_SECONDS: i64 = 12 * 3600;
-const MAX_SAMPLES: usize = 8641;
+const MAX_SAMPLES: usize = 21601;
 const ARCHIVE_SECONDS:i64=7*86400;
 const ARCHIVE_LIMIT:i64=10081;
 
@@ -47,13 +47,25 @@ impl History {
         let cutoff=last.saturating_sub(i64::from(minutes.clamp(1,10080))*60);
         let first=live.first().map(|s|s.sampled_at).unwrap_or(last);
         // Avoid repeated database reads while the high-resolution in-process window covers the request.
-        if first<=cutoff+5{return live;}
+        if first<=cutoff+5{return bucketed(live,minutes);}
         let mut old=if let Some(db)=self.archive.as_ref(){archive_history(db,cutoff,first).await.unwrap_or_default()}else{Vec::new()};
-        old.extend(live);old
+        old.extend(live);bucketed(old,minutes)
 
     }
 }
 
+// The reference displays at most one observation per selected interval
+// bucket (2 s / 5 s / 30 s / ...). Keep real observed values and the exact
+// latest sample, never fabricate zero or interpolate across missing buckets.
+fn bucketed(samples:Vec<HostMetrics>,minutes:u32)->Vec<HostMetrics>{
+    let seconds=i64::from(minutes.clamp(1,10080)).max(2);
+    let mut result:Vec<HostMetrics>=Vec::new();
+    for sample in samples{
+        if result.last().is_some_and(|last|last.sampled_at.div_euclid(seconds)==sample.sampled_at.div_euclid(seconds)){result.pop();}
+        result.push(sample);
+    }
+    result
+}
 async fn archive_sample(db:&crate::data::Store,sample:&HostMetrics)->anyhow::Result<()>{
     // Store one observed sample per minute, not synthetic minute averages. Seven-day archive remains bounded.
     let mut copy=sample.clone();copy.host_ipv4=None;copy.host_ipv6=None;
@@ -108,18 +120,26 @@ mod history_tests {
     #[test]
     fn bounded_history_has_no_fabricated_timestamps_and_handles_clock_changes() {
         let mut history = VecDeque::new();
-        for at in 1..=10000 {
+        for at in 1..=25000 {
             push_sample(&mut history, sample(at));
         }
         assert_eq!(history.len(), MAX_SAMPLES);
-        assert_eq!(history.back().unwrap().sampled_at, 10000);
-        push_sample(&mut history, sample(10000));
+        assert_eq!(history.back().unwrap().sampled_at, 25000);
+        push_sample(&mut history, sample(25000));
         assert_eq!(history.len(), MAX_SAMPLES);
-        push_sample(&mut history, sample(60001));
+        push_sample(&mut history, sample(80001));
         assert_eq!(history.len(), 1);
-        push_sample(&mut history, sample(59000));
+        push_sample(&mut history, sample(79000));
         assert_eq!(history.len(), 1);
-        assert_eq!(history[0].sampled_at, 59000);
+        assert_eq!(history[0].sampled_at, 79000);
+    }
+    #[test]
+    fn overview_buckets_keep_real_latest_values_without_fake_zeros(){
+        let samples=(0..=120).step_by(2).map(sample).collect::<Vec<_>>();
+        let buckets=bucketed(samples,2);assert_eq!(buckets.len(),61);assert_eq!(buckets.last().unwrap().sampled_at,120);
+        let samples=(0..=3600).step_by(2).map(sample).collect::<Vec<_>>();
+        let buckets=bucketed(samples,60);assert_eq!(buckets.len(),61);assert_eq!(buckets.last().unwrap().sampled_at,3600);
+        assert!(buckets.iter().all(|v|v.sampled_at%2==0));
     }
     #[tokio::test]
     async fn archive_keeps_real_samples_after_new_history_instance(){

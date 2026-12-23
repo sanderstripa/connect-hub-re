@@ -430,6 +430,7 @@ async fn login(
     tokio::spawn(async move {
         let _slot = credential_attempt(&s).await?;
         let token = auth::authenticate(&s.db, &body.username, body.password, &s.dummy_hash).await?;
+        crate::security::panel_event(6,"Администратор вошёл в панель");
         let mut response = Json(Identity { username: body.username }).into_response();
         response.headers_mut().insert(header::SET_COOKIE, cookie_header(&token, s.secure_cookie, false)?);
         Ok::<_, ApiError>(response)
@@ -463,6 +464,7 @@ async fn session(
 async fn logout(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Response, ApiError> {
     authorize_write(&s, &headers).await?;
     auth::revoke(&s.db, session_token(&headers)?).await?;
+    crate::security::panel_event(6,"Администратор вышел из панели");
     let mut response = StatusCode::NO_CONTENT.into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
@@ -573,6 +575,7 @@ async fn update_center_action(State(s):State<Arc<AppState>>,headers:HeaderMap,Js
     authorize_write(&s,&headers).await?;
     let _slot=s.maintenance_slot.try_acquire().map_err(|_|ApiError(StatusCode::TOO_MANY_REQUESTS,"maintenance check is busy".into()))?;
     crate::update_center::request(change).await.map_err(|e|ApiError(StatusCode::CONFLICT,e.to_string()))?;
+    crate::security::panel_event(6,"Запрос центра обновлений принят");
     Ok((StatusCode::ACCEPTED,Json(())))
 }
 
@@ -1109,7 +1112,7 @@ async fn runtime_action(State(s): State<Arc<AppState>>, headers: HeaderMap, Json
         let mut engines = s.runtime.lock().await;
         let arm = matches!(action, RuntimeAction::Start | RuntimeAction::Restart);
         let result = engines.xray.action(&s.db, action).await;
-        if result.is_ok(){tracing::info!(?action,"Xray overview runtime operation completed");}else{tracing::warn!(?action,"Xray overview runtime operation failed");}
+        if result.is_ok(){tracing::info!(?action,"Xray overview runtime operation completed");crate::security::panel_event(6,"Операция управления Xray выполнена");}else{tracing::warn!(?action,"Xray overview runtime operation failed");crate::security::panel_event(4,"Ошибка операции управления Xray");}
         let status=result?;
         let watch = arm.then(|| engines.xray.expiry_watch()).flatten();
         drop(engines);

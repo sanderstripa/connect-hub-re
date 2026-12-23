@@ -165,6 +165,12 @@ if phase=="prepare":
             assert subprocess.run(["getent",entry,worker_name],stdout=subprocess.DEVNULL).returncode!=0
     # Active data engine and changed existing worker policy must refuse before prompt.
     assert api("/runtime/xray","start")["phase"]=="running"
+    for _ in range(10):
+        journal=api("/dashboard/logs")
+        if any(l.get("source")=="Xray" for l in journal["lines"]):break
+        time.sleep(0.5)
+    assert any(l.get("source")=="Xray" and ("Xray " in l["message"] or "[Warning]" in l["message"]) for l in journal["lines"]), journal
+
     configure(b"",prompt=False);unchanged()
     assert api("/runtime/xray")["phase"]=="running"
     assert api("/runtime/xray","stop")["phase"]=="stopped"

@@ -98,7 +98,9 @@ def observe():
 before = observe()
 assert before["guard"]["state"] == "active", before
 logs=json.load(opener.open(origin+"/api/v1/dashboard/logs",timeout=5))
-assert logs is not None and logs["checked_at"]>0 and isinstance(logs["lines"],list), logs
+assert logs is not None and logs["checked_at"]>0 and logs["lines"], logs
+assert any("запущена" in l["message"] or "вошёл" in l["message"] or "listening" in l["message"] for l in logs["lines"]), logs
+assert all(l.get("source") in ("Connect Hub RE", "systemd", "") for l in logs["lines"]), logs
 log_snapshot=Path("/run/connect-hub-re-security/dashboard-logs.json")
 assert log_snapshot.stat().st_uid==0 and stat.S_IMODE(log_snapshot.stat().st_mode)==0o640
 assert before["guard"]["max_retry"] == 5, before
