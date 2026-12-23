@@ -1,6 +1,6 @@
 # Migration to Connect Hub Rust Edition
 
-Functional baseline: Connect Hub 1.3.1. Independent RE release: 1.0.3 (overview restoration). This document distinguishes implemented code from unimplemented behavior. A configuration record does not count as a working network connection.
+Functional baseline: Connect Hub 1.3.1. Independent RE release: 1.0.4 (overview correction). This document distinguishes implemented code from unimplemented behavior. A configuration record does not count as a working network connection.
 
 | Area | Stage | Required verification before production |
 |---|---|---|
