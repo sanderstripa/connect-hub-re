@@ -1,4 +1,5 @@
 mod api;
+mod config_controls;
 mod settings;
 mod palette;
 mod network;
@@ -9,13 +10,14 @@ mod node_control;
 mod published_vless;
 mod published_export;
 mod host_metrics;
+mod overview_keys;
 mod maintenance;
 mod updates;
 mod security;
 mod xray_usage;
 use settings::{Settings, SettingsSection, Theme};
 use connect_hub_domain::{
-    ForwardStats, Hy2Credentials, Hy2Profile, Hy2ProfileRequest, Hy2UserStats, AwgCredentials, AwgPeerStats, AwgProfile, AwgProfileRequest, Client, ClientDraft, Connection, ConnectionDraft, Dashboard, Identity, LoginRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, Protocol, RuntimeAction, RuntimeStatus, RuntimePhase, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKey, SudokuDeviceKeyRequest, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
+    ForwardStats, Hy2Credentials, Hy2Profile, Hy2ProfileRequest, Hy2UserStats, AwgCredentials, AwgPeerStats, AwgProfile, AwgProfileRequest, Client, ClientDraft, Connection, ConnectionDraft, Identity, LoginRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, Protocol, RuntimeAction, RuntimeStatus, RuntimePhase, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKey, SudokuDeviceKeyRequest, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
 };
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
@@ -35,6 +37,13 @@ fn App() -> impl IntoView {
     let rotation_notice = RwSignal::new(false);
     let theme = RwSignal::new(Theme::load());
     let palette = RwSignal::new(palette::Palette::load());
+    Effect::new(move |_|{
+        let dark=theme.get().is_dark();
+        let document=leptos::leptos_dom::helpers::document();
+        if let Ok(Some(meta))=document.query_selector("meta[name=theme-color]"){
+            let _=meta.set_attribute("content",if dark{"#0b0c0e"}else{"#dcdee4"});
+        }
+    });
     spawn_local(async move {
         session.set(api::get("/auth/session").await.ok());
         pending.set(false);
@@ -51,18 +60,30 @@ fn App() -> impl IntoView {
 fn Login(session: RwSignal<Option<Identity>>, rotation_notice: RwSignal<bool>) -> impl IntoView {
     let username = RwSignal::new(String::new());
     let password = RwSignal::new(String::new());
+    let password_visible=RwSignal::new(false);
     let error = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     view! {<div class="center"><form class="login card" on:submit=move|event|{
         event.prevent_default();if busy.get_untracked(){return;}busy.set(true);error.set(String::new());
         let request=LoginRequest{username:username.get_untracked(),password:password.get_untracked()};password.set(String::new());
         spawn_local(async move{match api::post("/auth/login",&request).await {Ok(user)=>{rotation_notice.set(false);session.set(Some(user));},Err(e)=>error.set(e)}busy.set(false);});
-    }><div class="wordmark">"Connect. Hub"</div><p class="muted">"Rust Edition"</p>
+    }><div class="login-brand"><span class="wordmark">"Connect.Hub"</span><i aria-hidden="true"></i></div>
         <Show when=move||rotation_notice.get()><p role="status">"Пароль изменён. Войдите с новым паролем."</p></Show>
-        <label>"Логин"<input autocomplete="username" required prop:value=move||username.get() on:input=move|e|username.set(event_target_value(&e))/></label>
-        <label>"Пароль"<input type="password" autocomplete="current-password" required prop:value=move||password.get() on:input=move|e|password.set(event_target_value(&e))/></label>
+        <label>"Логин"<span class="login-field"><Icon path="M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10 M3 22v-2a9 9 0 0 1 18 0v2"/><input autocomplete="username" placeholder="Логин" required prop:value=move||username.get() on:input=move|e|username.set(event_target_value(&e))/></span></label>
+        <label>"Пароль"<span class="login-field"><Icon path="M4 10h16v12H4z M7 10V6a5 5 0 0 1 10 0v4 M12 14v4"/><input type=move||if password_visible.get(){"text"}else{"password"} placeholder="Пароль" autocomplete="current-password" required prop:value=move||password.get() on:input=move|e|password.set(event_target_value(&e))/><button class="password-toggle" type="button" aria-label=move||if password_visible.get(){"Скрыть пароль"}else{"Показать пароль"} on:click=move|_|password_visible.update(|v|*v=!*v)><Icon path="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6"/></button></span></label>
         <p class="error" role="alert">{move||error.get()}</p><button class="primary" disabled=move||busy.get()>{move||if busy.get(){"Вход…"}else{"Войти"}}</button>
     </form></div>}
+}
+fn route_from_hash()->(&'static str,Option<SettingsSection>){
+    let hash=web_sys::window().and_then(|w|w.location().hash().ok()).unwrap_or_default();
+    let mut parts=hash.trim_start_matches('#').trim_start_matches('/').split('/');
+    match parts.next().unwrap_or_default(){
+        "connections"=>("connections",None),
+        "keys"=>("keys",None),
+        "updates"=>("updates",None),
+        "settings"=>("settings",parts.next().and_then(settings::parse_section)),
+        _=>("dashboard",None),
+    }
 }
 #[component]
 fn Panel(
@@ -72,50 +93,109 @@ fn Panel(
     palette: RwSignal<palette::Palette>,
     rotation_notice: RwSignal<bool>,
 ) -> impl IntoView {
-    let page = RwSignal::new("dashboard");
-    let settings_section=RwSignal::new(None::<SettingsSection>);
+    let (initial,initial_section)=route_from_hash();
+    let page = RwSignal::new(initial);
+    let settings_section=RwSignal::new(initial_section);
+    Effect::new(move |_|{
+        let selected=page.get();
+        let section=settings_section.get();
+        let target=match selected{
+            "settings"=>section.map(|s|format!("#/settings/{}",settings::section_id(s))).unwrap_or_else(||"#/settings".into()),
+            "connections"=>"#/connections".into(),
+            "keys"=>"#/keys".into(),
+            "updates"=>"#/updates".into(),
+            _=>"#/".into(),
+        };
+        if let Some(window)=web_sys::window(){
+            let location=window.location();
+            if location.hash().ok().as_deref()!=Some(&target){let _=location.set_hash(&target);}
+        }
+    });
+    let route_listener=leptos::leptos_dom::helpers::window_event_listener(leptos::ev::hashchange,move|_|{
+        let (target,section)=route_from_hash();if page.get_untracked()!=target{page.set(target);}if settings_section.get_untracked()!=section{settings_section.set(section);}
+    });
+    on_cleanup(move||route_listener.remove());
     let username = StoredValue::new(identity.username.clone());
     let error = RwSignal::new(String::new());
-    view! {<div class="shell"><aside class="rail"><div class="brand">"C."</div>
-        <button class:active=move||page.get()=="dashboard" on:click=move|_|page.set("dashboard")>"Главная"</button>
-        <button class:active=move||page.get()=="connections" on:click=move|_|page.set("connections")>"Подключения"</button>
-        <button class:active=move||page.get()=="settings" && settings_section.get()==Some(SettingsSection::Network) on:click=move|_|{settings_section.set(Some(SettingsSection::Network));page.set("settings")}>"Сеть"</button>
-        <button class:active=move||page.get()=="settings" && settings_section.get()==Some(SettingsSection::Security) on:click=move|_|{settings_section.set(Some(SettingsSection::Security));page.set("settings")}>"Безопасность"</button>
-        <button class:active=move||page.get()=="settings" && !matches!(settings_section.get(),Some(SettingsSection::Network|SettingsSection::Security)) on:click=move|_|{settings_section.set(None);page.set("settings")}>"Настройки"</button>
-        <div class="rail-end"></div>
-        <button on:click=move|_|spawn_local(async move{match api::logout().await{Ok(())=>session.set(None),Err(e)=>error.set(e)}})>"Выйти"</button>
-    </aside><section class="workspace"><header><div class="wordmark">"Connect. Hub"</div><div class="header-actions"><button type="button" class:active=move||page.get()=="updates" on:click=move|_|page.set("updates")>"Обновления"</button><span class="muted">{identity.username}</span></div></header>
+    let search=RwSignal::new(false);
+    let query=RwSignal::new(String::new());
+    let navigate=move|p:&'static str| {
+        page.set(p);
+        if let Some(window)=web_sys::window(){window.scroll_to_with_x_and_y(0.0,0.0);}
+    };
+    view! {<div class="shell">
+        <header class="hub-header">
+            <button type="button" class="hub-brand" on:click=move|_|navigate("dashboard")>"Connect.Hub"</button>
+            <nav class="hub-tabs" aria-label="Основная навигация">
+                <button type="button" class:active=move||page.get()=="dashboard" aria-current=move||if page.get()=="dashboard"{"page"}else{"false"} on:click=move|_|navigate("dashboard")><Icon path="M4 19a9 9 0 1 1 16 0z M12 12l4-4 M5 12h1 M12 5v1 M18 12h1"/> "Обзор"</button>
+                <button type="button" class:active=move||matches!(page.get(),"connections"|"keys") aria-current=move||if matches!(page.get(),"connections"|"keys"){"page"}else{"false"} on:click=move|_|navigate("connections")><Icon path="M10 14l4-4 M8 16l-2 2a4 4 0 0 1-5-5l5-5a4 4 0 0 1 5 0 M16 8l2-2a4 4 0 0 1 5 5l-5 5a4 4 0 0 1-5 0"/> "Подключения"</button>
+            </nav>
+            <div class="hub-utilities">
+                <button type="button" title="Поиск" aria-label="Поиск" on:click=move|_|{query.set(String::new());search.set(true)}><Icon path="M10 3a7 7 0 1 0 0 14 7 7 0 1 0 0-14 M15 15l6 6"/></button>
+                <button type="button" title="Настройки" class:active=move||page.get()=="settings" on:click=move|_|{settings_section.set(None);navigate("settings")}><Icon path="M10 2h4l1 3 3 1 3-1 2 4-2 3v2l2 3-2 4-3-1-3 1-1 1h-4l-1-3-3-1-3 1-2-4 2-3v-2L1 7l2-4 3 1 3-1z M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8"/><span class="sr-only">"Настройки"</span></button>
+                <button type="button" title="Переключить тему" aria-label="Переключить тему" on:click=move|_|{let next=if theme.get_untracked().is_dark(){Theme::Light}else{Theme::Dark};theme.set(next);next.store();}>
+                    {move||if theme.get().is_dark(){view!{<Icon path="M12 6a6 6 0 1 0 0 12 6 6 0 1 0 0-12 M12 1v3 M12 20v3 M1 12h3 M20 12h3 M4 4l2 2 M18 18l2 2 M20 4l-2 2 M6 18l-2 2"/>}.into_any()}else{view!{<Icon path="M20 15a9 9 0 0 1-11-11 9 9 0 1 0 11 11z"/>}.into_any()}}
+                </button>
+                <button type="button" title="Выйти" on:click=move|_|spawn_local(async move{match api::logout().await{Ok(())=>{if let Some(window)=web_sys::window(){let _=window.location().set_hash("");}session.set(None)},Err(e)=>error.set(e)}})><Icon path="M20 8a9 9 0 1 0 0 8 M12 12h10 M19 9l3 3-3 3"/><span class="sr-only">"Выйти"</span></button>
+            </div>
+        </header>
+        <section class="workspace">
         <p class="error" role="alert">{move||error.get()}</p>
         {move||match page.get(){
             "updates"=>view!{<updates::UpdateCenter/>}.into_any(),
             "settings"=>view!{<Settings username=username.get_value() theme palette section=settings_section session rotation_notice/>}.into_any(),
-            "connections"=>view!{<Connections/>}.into_any(),
-            _=>view!{<Overview/>}.into_any(),
+            "connections"=>view!{<Connections initial_all_keys=false/>}.into_any(),
+            "keys"=>view!{<Connections initial_all_keys=true/>}.into_any(),
+            _=>view!{<Overview page settings_section/>}.into_any(),
         }}
-    </section></div>}
+        </section>
+        <Show when=move||search.get()>
+            <div class="overlay"><section class="card modal hub-search" role="dialog" aria-modal="true" aria-label="Поиск по панели">
+                <div class="section-heading"><h2>"Поиск по панели"</h2><button type="button" on:click=move|_|search.set(false)>"Закрыть"</button></div>
+                <input type="search" aria-label="Найти раздел" placeholder="Поиск…" prop:value=move||query.get() on:input=move|e|query.set(event_target_value(&e))/>
+                {move||{
+                    let value=query.get();let visible=|s:&str|s.to_lowercase().contains(&value.to_lowercase());
+                    view!{<div class="hub-search-results">
+                        {visible("Обзор").then(||view!{<button on:click=move|_|{navigate("dashboard");search.set(false)}>"Обзор"</button>})}
+                        {visible("Подключения ключи клиенты").then(||view!{<button on:click=move|_|{navigate("connections");search.set(false)}>"Подключения"</button>})}
+                        {visible("Обновления").then(||view!{<button on:click=move|_|{navigate("updates");search.set(false)}>"Обновления"</button>})}
+                        {settings::search_sections(&value).into_iter().map(|(section,title,description)|view!{
+                            <button on:click=move|_|{settings_section.set(Some(section));navigate("settings");search.set(false)}><strong>{title}</strong><small>{description}</small></button>
+                        }).collect_view()}
+                    </div>}
+                }}
+            </section></div>
+        </Show>
+    </div>}
 }
 #[component]
-fn Overview() -> impl IntoView {
-    let data = RwSignal::new(None::<Dashboard>);
-    let error = RwSignal::new(String::new());
-    spawn_local(async move {
-        match api::get("/dashboard").await {
-            Ok(v) => data.set(Some(v)),
-            Err(e) => error.set(e),
-        }
-    });
-    view! {<h1>"Главная"</h1><p class="error" role="alert">{move||error.get()}</p>
-        {move||data.get().map(|d|view!{<div class="metrics"><div class="card"><span>"Подключения"</span><strong>{d.connections}</strong></div><div class="card"><span>"Клиенты"</span><strong>{d.clients}</strong></div><div class="card"><span>"Запрошено включение"</span><strong>{d.enabled_connections}</strong></div></div>})}
-        <host_metrics::HostMetricsCard/>
-        <EngineControl name="Xray Core" endpoint="/runtime/xray" sudoku=false/>
-        <xray_usage::XrayUsageCard/>
-        <EngineControl name="Sudoku Core" endpoint="/runtime/sudoku" sudoku=true/>
-        <EngineControl name="MTProto · Telemt" endpoint="/runtime/mtproto" sudoku=false/>
-        <EngineControl name="Hysteria2 · Shoes" endpoint="/runtime/hy2" sudoku=false/>
-        <EngineControl name="TUIC Core" endpoint="/runtime/tuic" sudoku=false/>
-        <EngineControl name="WireGuard Core" endpoint="/runtime/wg" sudoku=false/>
-        <EngineControl name="DokodemoDoor" endpoint="/runtime/forward" sudoku=false/>
-        <EngineControl name="AmneziaWG Core" endpoint="/runtime/awg" sudoku=false/>
+fn Icon(path:&'static str)->impl IntoView{
+    view!{<svg class="ov-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=path/></svg>}
+}
+#[component]
+fn Overview(page:RwSignal<&'static str>,settings_section:RwSignal<Option<SettingsSection>>)->impl IntoView {
+    let details=RwSignal::new(false);
+    view!{
+        <div class="overview">
+            <h1 class="sr-only">"Обзор"</h1>
+            <host_metrics::HostMetricsCard page settings_section/>
+            <div class="ov-actions">
+                <button type="button" on:click=move|_|page.set("updates")><Icon path="M12 3v13 M7 11l5 5 5-5 M4 20h16"/> "Обновления"</button>
+                <button type="button" on:click=move|_|{settings_section.set(Some(SettingsSection::Cores));page.set("settings")}><Icon path="M6 6h12v12H6z M9 9h6v6H9z"/> "Сетевые ядра"</button>
+                <button type="button" on:click=move|_|details.update(|v|*v=!*v)>{move||if details.get(){"Скрыть управление"}else{"Управление ядрами"}}</button>
+            </div>
+            <Show when=move||details.get()>
+                <EngineControl name="Xray Core" endpoint="/runtime/xray" sudoku=false/>
+                <xray_usage::XrayUsageCard/>
+                <EngineControl name="Sudoku Core" endpoint="/runtime/sudoku" sudoku=true/>
+                <EngineControl name="MTProto · Telemt" endpoint="/runtime/mtproto" sudoku=false/>
+                <EngineControl name="Hysteria2 · Shoes" endpoint="/runtime/hy2" sudoku=false/>
+                <EngineControl name="TUIC Core" endpoint="/runtime/tuic" sudoku=false/>
+                <EngineControl name="WireGuard Core" endpoint="/runtime/wg" sudoku=false/>
+                <EngineControl name="DokodemoDoor" endpoint="/runtime/forward" sudoku=false/>
+                <EngineControl name="AmneziaWG Core" endpoint="/runtime/awg" sudoku=false/>
+            </Show>
+        </div>
     }
 }
 #[component]
@@ -233,12 +313,14 @@ fn refresh_clients(
     });
 }
 #[component]
-fn Connections() -> impl IntoView {
+fn Connections(initial_all_keys:bool) -> impl IntoView {
     let list = RwSignal::new(Vec::<Connection>::new());
     let selected = RwSignal::new(None::<String>);
     let clients = RwSignal::new(Vec::<Client>::new());
     let reload = RwSignal::new(0u64);
     let error = RwSignal::new(String::new());
+    let filter=RwSignal::new(String::new());
+    let show_all=RwSignal::new(initial_all_keys);
     let editor = RwSignal::new(None::<ConnectionEdit>);
     let client_editor = RwSignal::new(None::<ClientEdit>);
     let profile_editor=RwSignal::new(None::<Client>);
@@ -260,14 +342,20 @@ fn Connections() -> impl IntoView {
             }
         });
     });
-    view! {<div class="section-heading"><h1>"Подключения"</h1><button class="primary" on:click=move|_|editor.set(Some(ConnectionEdit::New))>"Создать подключение"</button></div>
-      <p class="error" role="alert">{move||error.get()}</p><div class="connections"><div class="card connection-list">
+    view! {<h1 class="sr-only">"Подключения"</h1>
+      <div class="connections-tabs"><button type="button" class:active=move||!show_all.get() on:click=move|_|show_all.set(false)>"Подключения"</button><button type="button" class:active=move||show_all.get() on:click=move|_|show_all.set(true)>"Все ключи"</button></div>
+      <Show when=move||show_all.get()><AllKeys selected show_all clients error/></Show>
+      <Show when=move||!show_all.get()>
+      <p class="error" role="alert">{move||error.get()}</p><div class="connections"><div class="connection-browser">
+        <div class="connection-tools"><button class="primary" on:click=move|_|editor.set(Some(ConnectionEdit::New))><Icon path="M12 5v14 M5 12h14"/>"Создать подключение"</button><input type="search" aria-label="Поиск подключений" placeholder="Поиск" prop:value=move||filter.get() on:input=move|e|filter.set(event_target_value(&e))/></div>
+        <div class="connection-list">
         {move||if list.get().is_empty(){Some(view!{<p class="muted">"Нет конфигураций подключений."</p>})}else{None}}
-        {move||list.get().into_iter().map(|c|{let id=c.id.clone();let highlight=id.clone();let edit=c.clone();view!{<div class="connection-row" class:selected=move||selected.get().as_deref()==Some(highlight.as_str())><button class="connection-select" on:click=move|_|{clients.set(vec![]);selected.set(Some(id.clone()));refresh_clients(selected,clients,error);}><strong>{c.config.name}</strong><span>{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</span></button><button aria-label="Изменить подключение" on:click=move|_|editor.set(Some(ConnectionEdit::Existing(edit.clone())))>"Изменить"</button></div>}}).collect_view()}
-      </div><div class="card detail">
+        {move||list.get().into_iter().filter(|c|format!("{} {}",c.config.name,c.config.protocol.name()).to_lowercase().contains(&filter.get().to_lowercase())).map(|c|{let id=c.id.clone();let highlight=id.clone();let edit=c.clone();view!{<div class="connection-row" class:selected=move||selected.get().as_deref()==Some(highlight.as_str())><button class="connection-select" on:click=move|_|{clients.set(vec![]);selected.set(Some(id.clone()));refresh_clients(selected,clients,error);}><strong class="connection-title">{c.config.name}<i title=if c.config.enabled{"Включение запрошено"}else{"Выключено"} class:configured=c.config.enabled></i></strong><span>{format!("{} · {}:{}",c.config.protocol.name().to_uppercase(),c.config.listen,c.config.port)}</span></button><button aria-label="Изменить подключение" on:click=move|_|editor.set(Some(ConnectionEdit::Existing(edit.clone())))>"Изменить"</button></div>}}).collect_view()}
+      </div></div><div class="card detail">
       {move||{let id=selected.get();let row=list.get().into_iter().find(|c|Some(&c.id)==id.as_ref());row.map(|c|{let add=c.id.clone();let remove=c.id.clone();view!{<div class="section-heading"><div><h2>{c.config.name}</h2><p class="muted">{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</p></div><button class="danger" on:click=move|_|{if confirm("Удалить подключение и все его записи клиентов?"){let path=format!("/connections/{remove}");spawn_local(async move{match api::delete(&path).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div><p class="muted">"Запрошенное состояние: "{if c.config.enabled{"включено"}else{"выключено"}}" · Фактический статус ядра — на главной"</p><div class="section-heading"><h2>"Клиенты"</h2>{if c.config.protocol==Protocol::DokodemoDoor{None}else{Some(view!{<button class="primary" on:click=move|_|client_editor.set(Some(ClientEdit::New(add.clone())))>"Создать клиента"</button>})}}</div>}})}}
       {move||clients.get().into_iter().map(|c|{let edit=c.clone();let profile=c.clone();let export=c.clone();let proto=list.get_untracked().iter().find(|r|r.id==c.connection_id).map(|r|r.config.protocol);let parameters_only=proto==Some(Protocol::Wireguard)&&!c.config.credentials["private_key"].is_string();let export_proto=proto.filter(|p|*p!=Protocol::DokodemoDoor&&!parameters_only);let has_profile=list.get_untracked().iter().any(|r|r.id==c.connection_id&&matches!(r.config.protocol,Protocol::Sudoku|Protocol::Mtproto|Protocol::Tuic|Protocol::Amneziawg|Protocol::Hysteria2|Protocol::Wireguard));let path=format!("/connections/{}/clients/{}",c.connection_id,c.id);view!{<div class="client-row"><div><strong>{c.config.name}</strong><p class="muted">{if c.config.enabled{"Включён"}else{"Выключен"}}</p></div><button on:click=move|_|client_editor.set(Some(ClientEdit::Existing(edit.clone())))>"Изменить"</button>{if has_profile{Some(view!{<button on:click=move|_|profile_editor.set(Some(profile.clone()))>{if parameters_only{"Параметры"}else{"Профиль"}}</button>})}else{None}}{export_proto.map(|proto|view!{<button on:click=move|_|export_editor.set(Some((export.clone(),proto)))>"Экспорт"</button>})}<button class="danger" on:click=move|_|{if confirm("Удалить запись клиента?"){let p=path.clone();spawn_local(async move{match api::delete(&p).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}>"Удалить"</button></div>}}).collect_view()}
       </div></div>
+      </Show>
       {move||editor.get().map(|value|view!{<ConnectionEditor value editor reload/>})}
       {move||client_editor.get().map(|value|{
           let id=match &value{ClientEdit::New(id)=>id,ClientEdit::Existing(c)=>&c.connection_id};
@@ -277,11 +365,46 @@ fn Connections() -> impl IntoView {
           let is_awg=list.get_untracked().iter().any(|r|&r.id==id&&r.config.protocol==Protocol::Amneziawg);
           let is_hy2=list.get_untracked().iter().any(|r|&r.id==id&&r.config.protocol==Protocol::Hysteria2);
           let is_wg=list.get_untracked().iter().any(|r|&r.id==id&&r.config.protocol==Protocol::Wireguard);
-          view!{<ClientEditor value editor=client_editor reload is_sudoku is_mtproto is_tuic is_awg is_hy2 is_wg/>}
+          let client_protocol=list.get_untracked().iter().find(|r|&r.id==id).map(|r|r.config.protocol);
+          view!{<ClientEditor value editor=client_editor reload is_sudoku is_mtproto is_tuic is_awg is_hy2 is_wg client_protocol/>}
       })}
       {move||export_editor.get().map(|(client,proto)|view!{<ExportEditor client proto editor=export_editor/>})}
       {move||profile_editor.get().map(|client|{let proto=list.get_untracked().iter().find(|r|r.id==client.connection_id).map(|r|r.config.protocol);match proto{Some(Protocol::Wireguard)=>view!{<WgProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Hysteria2)=>view!{<Hy2ProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Amneziawg)=>view!{<AwgProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Tuic)=>view!{<TuicProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Mtproto)=>view!{<MtprotoProfileEditor client editor=profile_editor/>}.into_any(),_=>view!{<ProfileEditor client editor=profile_editor/>}.into_any()}})}
     }
+}
+#[component]
+fn AllKeys(selected:RwSignal<Option<String>>,show_all:RwSignal<bool>,clients:RwSignal<Vec<Client>>,error:RwSignal<String>)->impl IntoView {
+    let rows=RwSignal::new(Vec::<(String,String,Client)>::new());
+    let filter=RwSignal::new(String::new());
+    let loading=RwSignal::new(true);
+    let incomplete=RwSignal::new(false);
+    spawn_local(async move{
+        let mut values=Vec::new();
+        let connections=api::get::<Vec<Connection>>("/connections").await;
+        match connections {
+            Ok(items)=>for c in items {
+                match api::get::<Vec<Client>>(&format!("/connections/{}/clients",c.id)).await{
+                    Ok(users)=>values.extend(users.into_iter().map(|u|(c.id.clone(),c.config.name.clone(),u))),
+                    Err(_)=>{let _=incomplete.try_set(true);}
+                }
+            },
+            Err(_)=>{let _=incomplete.try_set(true);}
+        }
+        let _=rows.try_set(values);let _=loading.try_set(false);
+    });
+    view!{<section class="card all-keys">
+        <div class="section-heading"><h2>"Все ключи"</h2><input aria-label="Поиск ключей" type="search" placeholder="Поиск" prop:value=move||filter.get() on:input=move|e|filter.set(event_target_value(&e))/></div>
+        <Show when=move||loading.get()><p class="muted">"Загрузка…"</p></Show>
+        <Show when=move||incomplete.get()><p class="error">"Не удалось получить все ключи."</p></Show>
+        {move||{
+            let query=filter.get().to_lowercase();
+            let matches=rows.get().into_iter().filter(|(_,name,client)|format!("{name} {}",client.config.name).to_lowercase().contains(&query)).collect::<Vec<_>>();
+            if matches.is_empty()&&!loading.get(){view!{<p class="muted">"Нет ключей"</p>}.into_any()}
+            else{view!{<div class="all-keys-list">{matches.into_iter().map(|(id,name,c)|view!{
+                <button class="client-row" on:click=move|_|{selected.set(Some(id.clone()));clients.set(Vec::new());refresh_clients(selected,clients,error);show_all.set(false);}><div><strong>{c.config.name}</strong><p class="muted">{name}</p></div><span class="muted">{if c.config.enabled{"Включён"}else{"Выключен"}}</span><span aria-hidden="true">"›"</span></button>
+            }).collect_view()}</div>}.into_any()}
+        }}
+    </section>}
 }
 #[component]
 fn ConnectionEditor(
@@ -318,7 +441,8 @@ fn ConnectionEditor(
       <label>"Протокол"<select prop:value=move||protocol.get() on:change=move|e|protocol.set(event_target_value(&e))>{Protocol::ALL.into_iter().map(|p|view!{<option value=p.name()>{p.name()}</option>}).collect_view()}</select></label>
       <div class="fields"><label>"Адрес"<input required prop:value=move||listen.get() on:input=move|e|listen.set(event_target_value(&e))/></label><label>"Порт"<input type="number" min="1" max="65535" required prop:value=move||port.get() on:input=move|e|port.set(event_target_value(&e))/></label></div>
       <label class="check"><input type="checkbox" prop:checked=move||enabled.get() on:change=move|e|enabled.set(event_target_checked(&e))/>"Запросить включение"</label>
-      <label>"Дополнительная конфигурация (JSON)"<textarea rows="5" prop:value=move||settings.get() on:input=move|e|settings.set(event_target_value(&e))></textarea></label>
+      <config_controls::ConnectionControls raw=settings protocol/>
+      <details class="advanced-config"><summary>"Дополнительная конфигурация (JSON)"</summary><textarea data-advanced-json="settings" rows="5" prop:value=move||settings.get() on:input=move|e|settings.set(event_target_value(&e))></textarea></details>
       {move||if protocol.get()=="amneziawg"{Some(view!{
         <p class="muted">"AmneziaWG: только изолированная сеть Linux. Генератор создаёт новый ключ сервера и параметры AWG 3.1. Установите адрес 0.0.0.0. Клиенты используют отдельные адреса из заданной подсети; внешний интернет-маршрут пока не поддерживается."</p>
         <button type="button" disabled=move||busy.get() on:click=move|_|{
@@ -402,6 +526,7 @@ fn ClientEditor(
     is_awg:bool,
     is_hy2:bool,
     is_wg:bool,
+    client_protocol: Option<Protocol>,
 ) -> impl IntoView {
     let (connection, id, initial) = match value {
         ClientEdit::New(c) => (
@@ -549,7 +674,7 @@ fn ClientEditor(
             });
         }>"Создать UUID и пароль TUIC"</button>
       })}else{None}}
-      <label>"Учетные данные (JSON)"<textarea rows="5" prop:value=move||credentials.get() on:input=move|e|credentials.set(event_target_value(&e))></textarea></label><p class="error" role="alert">{move||error.get()}</p>
+      <config_controls::CredentialControls raw=credentials protocol=client_protocol/><details class="advanced-config"><summary>"Дополнительные учётные данные (JSON)"</summary><label>"Учетные данные (JSON)"<textarea data-advanced-json="credentials" rows="5" prop:value=move||credentials.get() on:input=move|e|credentials.set(event_target_value(&e))></textarea></label></details><p class="error" role="alert">{move||error.get()}</p>
       <div class="actions"><button type="button" disabled=move||busy.get() on:click=move|_|editor.set(None)>"Отмена"</button><button class="primary" disabled=move||busy.get()>"Сохранить"</button></div>
     </form></div>}
 }

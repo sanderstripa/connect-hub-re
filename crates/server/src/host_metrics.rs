@@ -3,9 +3,9 @@ use connect_hub_domain::HostMetrics;
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 
-const SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
-const WINDOW_SECONDS: i64 = 3600;
-const MAX_SAMPLES: usize = 241;
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
+const WINDOW_SECONDS: i64 = 12 * 3600;
+const MAX_SAMPLES: usize = 8641;
 
 #[derive(Default)]
 pub(crate) struct History {
@@ -29,8 +29,10 @@ impl History {
         history
     }
 
-    pub(crate) async fn snapshot(&self) -> Vec<HostMetrics> {
-        self.samples.lock().await.iter().cloned().collect()
+    pub(crate) async fn snapshot(&self, minutes: u32) -> Vec<HostMetrics> {
+        let samples = self.samples.lock().await;
+        let cutoff = samples.back().map(|s| s.sampled_at.saturating_sub(i64::from(minutes.clamp(1, 720)) * 60)).unwrap_or_default();
+        samples.iter().filter(|s| s.sampled_at >= cutoff).cloned().collect()
     }
 }
 
@@ -57,25 +59,34 @@ fn push_sample(history: &mut VecDeque<HostMetrics>, sample: HostMetrics) {
 mod history_tests {
     use super::*;
     fn sample(at: i64) -> HostMetrics {
-        HostMetrics {sampled_at: at, cpu_busy_percent: Some(0), memory: None,
-            root_filesystem: None, uptime_seconds: None}
+        HostMetrics {sampled_at: at, cpu_busy_percent: Some(0), cpu_busy_tenths:Some(0), memory: None,
+            root_filesystem: None, uptime_seconds: None, swap: None, load_average: None, logical_cpus: None, physical_cores: None, cpu_mhz: None, network_rx_bytes: None, network_tx_bytes: None, panel_rss_bytes:None, panel_threads:None}
     }
     #[test]
     fn bounded_history_has_no_fabricated_timestamps_and_handles_clock_changes() {
         let mut history = VecDeque::new();
-        for at in 1..=1000 {
+        for at in 1..=10000 {
             push_sample(&mut history, sample(at));
         }
         assert_eq!(history.len(), MAX_SAMPLES);
-        assert_eq!(history.back().unwrap().sampled_at, 1000);
-        push_sample(&mut history, sample(1000));
+        assert_eq!(history.back().unwrap().sampled_at, 10000);
+        push_sample(&mut history, sample(10000));
         assert_eq!(history.len(), MAX_SAMPLES);
-        push_sample(&mut history, sample(4601));
+        push_sample(&mut history, sample(60001));
         assert_eq!(history.len(), 1);
-        push_sample(&mut history, sample(4200));
+        push_sample(&mut history, sample(59000));
         assert_eq!(history.len(), 1);
-        assert_eq!(history[0].sampled_at, 4200);
+        assert_eq!(history[0].sampled_at, 59000);
     }
+    #[tokio::test]
+    async fn ranges_return_only_real_points_from_requested_window(){
+        let history=History::default();
+        for at in [1000,1100,1200]{push_sample(&mut *history.samples.lock().await,sample(at));}
+        let recent=history.snapshot(2).await;
+        assert_eq!(recent.iter().map(|s|s.sampled_at).collect::<Vec<_>>(),vec![1100,1200]);
+        assert_eq!(history.snapshot(60).await.len(),3);
+    }
+
 }
 
 
@@ -120,41 +131,98 @@ mod linux {
         Some(Cpu { total, idle })
     }
 
-    fn cpu_percent(before: Cpu, after: Cpu) -> Option<u8> {
+    fn cpu_tenths(before: Cpu, after: Cpu) -> Option<u16> {
         let elapsed = after.total.checked_sub(before.total)?;
         let idle = after.idle.checked_sub(before.idle)?;
-        if elapsed == 0 || idle > elapsed {
-            return None;
-        }
+        if elapsed == 0 || idle > elapsed { return None; }
         let busy = u128::from(elapsed - idle);
         let elapsed = u128::from(elapsed);
-        u8::try_from((100 * busy + elapsed / 2) / elapsed).ok()
+        u16::try_from((1000 * busy + elapsed / 2) / elapsed).ok()
+    }
+    fn cpu_percent(before:Cpu,after:Cpu)->Option<u8>{
+        u8::try_from((cpu_tenths(before,after)?+5)/10).ok()
+    }
+
+    fn usage(text: &str, total: &str, available: &str, allow_zero: bool) -> Option<MemoryUsage> {
+        let kb = |name: &str| -> Option<u64> {
+            let line = text.lines().find(|line| line.starts_with(name))?;
+            let mut columns = line.split_ascii_whitespace();
+            if columns.next()? != name { return None; }
+            let count = columns.next()?.parse::<u64>().ok()?;
+            if columns.next()? != "kB" || columns.next().is_some() { return None; }
+            count.checked_mul(1024)
+        };
+        let total_bytes = kb(total)?;
+        let available_bytes = kb(available)?;
+        if (!allow_zero && total_bytes == 0) || available_bytes > total_bytes { return None; }
+        Some(MemoryUsage { total_bytes, available_bytes })
     }
 
     fn memory(text: &str) -> Option<MemoryUsage> {
-        let kb = |name| -> Option<u64> {
-            let line = text.lines().find(|line| line.starts_with(name))?;
-            let mut columns = line.split_ascii_whitespace();
-            if columns.next()? != name {
-                return None;
-            }
-            let count = columns.next()?.parse::<u64>().ok()?;
-            if columns.next()? != "kB" || columns.next().is_some() {
-                return None;
-            }
-            count.checked_mul(1024)
-        };
-        let total_bytes = kb("MemTotal:")?;
-        let available_bytes = kb("MemAvailable:")?;
-        if total_bytes == 0 || available_bytes > total_bytes {
-            return None;
-        }
-        Some(MemoryUsage {
-            total_bytes,
-            available_bytes,
-        })
+        usage(text, "MemTotal:", "MemAvailable:", false)
     }
 
+    fn load(text: &str) -> Option<[u32; 3]> {
+        let mut fields = text.split_ascii_whitespace();
+        let mut values = [0; 3];
+        for value in &mut values {
+            let n = fields.next()?.parse::<f64>().ok()?;
+            if !n.is_finite() || !(0.0..=u32::MAX as f64 / 100.0).contains(&n) { return None; }
+            *value = (n * 100.0).round() as u32;
+        }
+        Some(values)
+    }
+
+    fn network(text: &str) -> Option<(u64, u64)> {
+        let mut result = (0u64, 0u64);
+        let mut seen = false;
+        for line in text.lines().skip(2) {
+            let (iface, values) = line.split_once(':')?;
+            if iface.trim() == "lo" { continue; }
+            let fields: Vec<_> = values.split_ascii_whitespace().collect();
+            let rx: u64 = fields.first()?.parse().ok()?;
+            let tx: u64 = fields.get(8)?.parse().ok()?;
+            result.0 = result.0.checked_add(rx)?;
+            result.1 = result.1.checked_add(tx)?;
+            seen = true;
+        }
+        seen.then_some(result)
+    }
+
+    fn cpu_details(text: &str) -> (Option<u32>, Option<u32>, Option<u32>) {
+        let mut logical=0u32;
+        let mut freq=None;
+        let mut cores=std::collections::BTreeSet::new();
+        for entry in text.split("\n\n"){
+            let (mut package,mut core)=(None,None);
+            for line in entry.lines(){
+                if let Some((name,value))=line.split_once(':'){
+                    match name.trim(){
+                        "processor"=>logical=logical.saturating_add(1),
+                        "physical id"=>package=value.trim().parse::<u32>().ok(),
+                        "core id"=>core=value.trim().parse::<u32>().ok(),
+                        "cpu MHz" if freq.is_none()=>{
+                            freq=value.trim().parse::<f64>().ok().filter(|v|v.is_finite()&&*v>0.0&&*v<=u32::MAX as f64).map(|v|v.round() as u32);
+                        }
+                        _=>{}
+                    }
+                }
+            }
+            if let Some(pair)=package.zip(core){cores.insert(pair);}
+        }
+        let physical=(!cores.is_empty()).then_some(cores.len() as u32);
+        ((logical>0).then_some(logical),physical,freq)
+    }
+
+    fn panel_process(text:&str)->(Option<u64>,Option<u32>){
+        let rss=text.lines().find(|line|line.starts_with("VmRSS:")).and_then(|line|{
+            let mut fields=line.split_ascii_whitespace();fields.next()?;
+            let n=fields.next()?.parse::<u64>().ok()?;
+            (fields.next()?=="kB").then(||n.checked_mul(1024)).flatten()
+        });
+        let threads=text.lines().find(|line|line.starts_with("Threads:")).and_then(|line|line.split_ascii_whitespace().nth(1)?.parse::<u32>().ok());
+        (rss,threads)
+    }
     fn uptime(text: &str) -> Option<u64> {
         let (seconds, fractional) = text.split_ascii_whitespace().next()?.split_once('.')?;
         if fractional.is_empty() || !fractional.bytes().all(|b| b.is_ascii_digit()) {
@@ -188,26 +256,31 @@ mod linux {
         if before.is_some() {
             tokio::time::sleep(SAMPLE).await;
         }
-        let (after, memory, uptime_seconds, root_filesystem) =
-            tokio::task::spawn_blocking(move || {
-                (
-                    before.and_then(|_| read_cpu()),
-                    read(Path::new("/proc/meminfo"), MAX_MEMORY_FILE)
-                        .and_then(|text| memory(&text)),
-                    read(Path::new("/proc/uptime"), 512).and_then(|text| uptime(&text)),
-                    root_filesystem(),
-                )
-            })
-            .await
-            .unwrap_or_default();
+        let (after, meminfo, uptime_seconds, root_filesystem, load_average, cpu_info, network, panel) =
+            tokio::task::spawn_blocking(move || (
+                before.and_then(|_| read_cpu()),
+                read(Path::new("/proc/meminfo"), MAX_MEMORY_FILE),
+                read(Path::new("/proc/uptime"), 512).and_then(|text| uptime(&text)),
+                root_filesystem(),
+                read(Path::new("/proc/loadavg"), 512).and_then(|text| load(&text)),
+                read(Path::new("/proc/cpuinfo"), 512 * 1024).map(|text| cpu_details(&text)).unwrap_or_default(),
+                read(Path::new("/proc/net/dev"), 128 * 1024).and_then(|text| network(&text)),
+                read(Path::new("/proc/self/status"), 64 * 1024).map(|text|panel_process(&text)).unwrap_or_default(),
+            )).await.unwrap_or_default();
         HostMetrics {
             sampled_at: crate::now(),
-            cpu_busy_percent: before
-                .zip(after)
-                .and_then(|(first, last)| cpu_percent(first, last)),
-            memory,
+            cpu_busy_percent: before.zip(after).and_then(|(first, last)| cpu_percent(first, last)),
+            cpu_busy_tenths: before.zip(after).and_then(|(first,last)|cpu_tenths(first,last)),
+            memory: meminfo.as_deref().and_then(memory),
+            swap: meminfo.as_deref().and_then(|text| usage(text, "SwapTotal:", "SwapFree:", true)),
+            load_average,
+            logical_cpus: cpu_info.0,
+            physical_cores: cpu_info.1,
+            cpu_mhz: cpu_info.2,
+            network_rx_bytes: network.map(|n| n.0),
+            network_tx_bytes: network.map(|n| n.1),
             root_filesystem,
-            uptime_seconds,
+            uptime_seconds, panel_rss_bytes:panel.0, panel_threads:panel.1,
         }
     }
 
@@ -234,6 +307,12 @@ mod linux {
             assert!(memory("MemTotal: 8 MB\nMemAvailable: 4 kB").is_none());
             assert!(memory("MemTotal: 8 kB\nMemFree: 4 kB").is_none());
             assert_eq!(uptime("14.98 29.12"), Some(14));
+            assert_eq!(usage("SwapTotal: 0 kB\nSwapFree: 0 kB", "SwapTotal:", "SwapFree:", true).unwrap().total_bytes, 0);
+            assert_eq!(load("0.04 0.03 1.50 1/100 200"), Some([4,3,150]));
+            assert!(load("NaN 0 0").is_none());
+            assert_eq!(network("head\nhead\n lo: 99 0 0 0 0 0 0 0 90\n eth0: 10 0 0 0 0 0 0 0 20"),Some((10,20)));
+            assert_eq!(cpu_details("processor : 0\ncpu MHz : 1999.8\nprocessor : 1"),(Some(2),None,Some(2000)));
+            assert_eq!(panel_process("VmRSS: 512 kB\nThreads: 4"),(Some(524288),Some(4)));
             assert_eq!(uptime("12.x 24.0"), None);
         }
     }
@@ -249,9 +328,12 @@ pub(crate) async fn collect() -> HostMetrics {
         HostMetrics {
             sampled_at: crate::now(),
             cpu_busy_percent: None,
+            cpu_busy_tenths: None,
             memory: None,
+            swap: None, load_average: None, logical_cpus: None, physical_cores: None,
+            cpu_mhz: None, network_rx_bytes: None, network_tx_bytes: None,
             root_filesystem: None,
-            uptime_seconds: None,
+            uptime_seconds: None, panel_rss_bytes:None, panel_threads:None,
         }
     }
 }

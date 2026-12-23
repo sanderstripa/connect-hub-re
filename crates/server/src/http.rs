@@ -488,12 +488,15 @@ async fn host_metrics(
     task.await.map_err(|_| ApiError::internal())?
 }
 
+#[derive(serde::Deserialize)]
+struct HostHistoryQuery { minutes: Option<u32> }
 async fn host_history(
     State(s): State<Arc<AppState>>,
+    axum::extract::Query(query): axum::extract::Query<HostHistoryQuery>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<connect_hub_domain::HostMetrics>>, ApiError> {
     identity(&s, &headers).await?;
-    Ok(Json(s.host_history.snapshot().await))
+    Ok(Json(s.host_history.snapshot(query.minutes.unwrap_or(60)).await))
 }
 
 async fn component_inventory(

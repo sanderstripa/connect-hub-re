@@ -850,10 +850,14 @@ async fn host_metrics_require_session_and_return_only_aggregate_observations() {
     let response = call(&app, "GET", endpoint, Some(&cookie), None, None).await;
     assert_eq!(response.status(), StatusCode::OK);
     let data: Value = body(response).await;
-    assert_eq!(data.as_object().unwrap().len(), 5);
+    let expected = ["sampled_at","cpu_busy_percent","cpu_busy_tenths","memory","swap","load_average","logical_cpus","physical_cores","cpu_mhz","network_rx_bytes","network_tx_bytes","root_filesystem","uptime_seconds","panel_rss_bytes","panel_threads"];
+    let object=data.as_object().unwrap();
+    assert_eq!(object.len(),expected.len());
+    assert!(expected.into_iter().all(|key|object.contains_key(key)));
     let metrics: connect_hub_domain::HostMetrics = serde_json::from_value(data).unwrap();
     assert!(metrics.sampled_at > 0);
     assert!(metrics.cpu_busy_percent.is_none_or(|value| value <= 100));
+    assert!(metrics.cpu_busy_tenths.is_none_or(|value| value <= 1000));
     #[cfg(target_os = "linux")]
     {
         let memory = metrics.memory.unwrap();
@@ -861,6 +865,10 @@ async fn host_metrics_require_session_and_return_only_aggregate_observations() {
         let disk = metrics.root_filesystem.unwrap();
         assert!(disk.total_bytes > 0 && disk.available_bytes <= disk.total_bytes);
         assert!(metrics.uptime_seconds.is_some());
+        let swap=metrics.swap.unwrap();
+        assert!(swap.available_bytes<=swap.total_bytes);
+        assert!(metrics.load_average.is_some());
+        assert!(metrics.logical_cpus.is_some());
     }
 }
 
@@ -875,7 +883,7 @@ async fn host_history_is_authenticated_and_contains_real_bounded_samples() {
         assert_eq!(response.status(), StatusCode::OK);
         let samples: Vec<connect_hub_domain::HostMetrics> = serde_json::from_value(body(response).await).unwrap();
         if let Some(last) = samples.last() {
-            assert!(samples.len() <= 241 && last.sampled_at > 0);
+            assert!(samples.len() <= 721 && last.sampled_at > 0);
             #[cfg(target_os = "linux")]
             assert!(last.memory.is_some() && last.root_filesystem.is_some());
             return;

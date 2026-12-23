@@ -162,7 +162,7 @@ impl Browser {
 #[tokio::test]
 #[ignore = "requires built WASM assets, Chrome and WebDriver"]
 async fn login_create_connection_and_client_logout_in_real_browser() {
-    timeout(Duration::from_secs(150), async {
+    timeout(Duration::from_secs(240), async {
         let dir = tempfile::tempdir().unwrap();
         let db = data::open(&dir.path().join("browser.sqlite"))
             .await
@@ -203,10 +203,11 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser
             .click("css selector", "form.login button.primary")
             .await;
-        browser.click("xpath", "//button[normalize-space(.)='Безопасность']").await;
+        browser.click("xpath", "//button[normalize-space(.)='Настройки']").await;
+        browser.click("css selector","[data-settings-card=security]").await;
         browser.element("xpath","//h2[normalize-space(.)='SSH-мониторинг и Fail2ban']").await;
         browser.element("css selector","[data-security-state=unavailable]").await;
-        browser.click("xpath", "//button[normalize-space(.)='Сеть']").await;
+        browser.click("css selector","[data-settings-nav=network]").await;
         browser.element("xpath", "//h2[normalize-space(.)='Маршруты по умолчанию']").await;
         browser.element("xpath", "//h2[normalize-space(.)='Системные DNS-серверы']").await;
         browser.element("xpath", "//h2[normalize-space(.)='Маршрутизация и DNS Xray']").await;
@@ -232,7 +233,8 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.click("xpath", "//li[strong[normalize-space(.)='Browser fixture']]//button[normalize-space(.)='Состояние']").await;
         browser.element("xpath", "//h3[contains(.,'Browser fixture') and contains(.,'Не сопряжён')]").await;
         browser.request("POST", "/refresh", Some(json!({}))).await.unwrap();
-        browser.click("xpath", "//button[normalize-space(.)='Сеть']").await;
+        browser.click("xpath","//button[normalize-space(.)='Настройки']").await;
+        browser.click("css selector","[data-settings-card=network]").await;
         browser.element("xpath", "//li[strong[normalize-space(.)='Browser fixture'] and contains(.,'browser-fixture.invalid:9443')]").await;
 
         browser.click("xpath", "//button[normalize-space(.)='Настройки']").await;
@@ -273,6 +275,7 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("xpath","//a[normalize-space(.)='Репозиторий GitHub']").await;
         browser.click("css selector","[data-settings-nav=maintenance]").await;
         browser.element("css selector","[data-backups-state=unavailable]").await;
+        browser.click("xpath","//button[normalize-space(.)='Обзор']").await;
         browser.click("xpath","//button[normalize-space(.)='Обновления']").await;
         browser.element("xpath","//h1[normalize-space(.)='Обновления']").await;
         browser.element("css selector","[data-component=connect-hub-re]").await;
@@ -289,7 +292,8 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         }
         browser.click("xpath","//summary[normalize-space(.)='Действия администратора Debian 13']").await;
         browser.screenshot("update-center-dark.png").await;
-        browser.click("xpath","//button[normalize-space(.)='Безопасность']").await;
+        browser.click("xpath","//button[normalize-space(.)='Настройки']").await;
+        browser.click("css selector","[data-settings-card=security]").await;
         browser.click("xpath", "//button[normalize-space(.)='Проверить сертификат']").await;
         browser.element("css selector", "[data-https-status=not_configured]").await;
 
@@ -321,13 +325,31 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("css selector","[data-panel-settings=true]").await;
         browser.request("POST","/window/rect",Some(json!({"width":1280,"height":900}))).await.unwrap();
         println!("Browser settings: 12 compact cards, search, single navigation and all sections, persistent palette/light/dark and mobile layout verified");
-        browser.click("xpath", "//button[normalize-space(.)='Главная']").await;
+        browser.click("xpath", "//button[normalize-space(.)='Обзор']").await;
+        browser.element("css selector","[data-widget=cpu]").await;
+        browser.element("css selector","[data-widget=swap]").await;
+        browser.element("css selector","[data-host-history=memory]").await;
+        browser.screenshot("overview-desktop.png").await;
+        browser.request("POST","/window/rect",Some(json!({"width":390,"height":844}))).await.unwrap();
+        let geometry=browser.request("POST","/execute/sync",Some(json!({"script":"const tiles=[...document.querySelectorAll('.ov-dashboard-grid .ov-tile')];const [a,b,c,d]=tiles.map(e=>e.getBoundingClientRect());return tiles.length===4 && a.top===b.top && c.top===d.top && a.left===c.left && b.left===d.left && b.left>a.left && c.top>a.top && document.documentElement.scrollWidth<=window.innerWidth && getComputedStyle(document.querySelector('.hub-header')).gridTemplateRows.split(' ').length===2;","args":[]}))).await.unwrap();
+        assert_eq!(geometry,true);
+        browser.screenshot("overview-mobile.png").await;
+        browser.click("xpath","//button[contains(.,'Изменить') and ancestor::div[contains(@class,'ov-layout-toolbar')]]").await;
+        browser.element("css selector",".ov-dashboard-grid[data-editing=true]").await;
+        let keyboard=browser.element("css selector","[data-slot=cpu] .ov-drag").await;
+        browser.request("POST",&format!("/element/{keyboard}/value"),Some(json!({"text":"\u{e014}"}))).await.unwrap();
+        browser.element("css selector",".ov-dashboard-grid > .ov-widget:first-child[data-slot=memory]").await;
+        browser.click("xpath","//button[contains(.,'Сбросить') and ancestor::div[contains(@class,'ov-layout-toolbar')]]").await;
+        browser.element("css selector",".ov-dashboard-grid > .ov-widget:first-child[data-slot=cpu]").await;
+        browser.click("xpath","//button[normalize-space(.)='Отмена']").await;
+        browser.request("POST","/window/rect",Some(json!({"width":1280,"height":900}))).await.unwrap();
+        browser.click("xpath","//button[normalize-space(.)='Управление ядрами']").await;
         browser.element("xpath","//strong[normalize-space(.)='Исполняемый файл не задан']").await;
         browser.element("css selector", "[data-host-metric=memory]").await;
         browser.element("css selector", "[data-xray-usage-empty=true]").await;
         browser.element("xpath", "//p[normalize-space(.)='Нет сохранённых измерений.']").await;
-        browser.element("xpath", "//dd[@data-host-metric='memory' and contains(.,'ГиБ')]").await;
-        browser.element("css selector", "[data-host-history=memory] path.history-values[d]").await;
+        browser.element("xpath", "//span[@data-host-metric='memory' and normalize-space(.)!='—']").await;
+        browser.element("css selector", "[data-host-history=memory] path.history-values[d^=M]").await;
 
         browser.element("xpath","//h2[normalize-space(.)='Sudoku Core']").await;
         browser.element("xpath","//h2[normalize-space(.)='MTProto · Telemt']").await;
@@ -373,7 +395,8 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.click("xpath","//button[normalize-space(.)='Создать клиента']").await;
         browser.type_text(".modal input[required]","Telegram browser device").await;
         browser.click("xpath","//button[normalize-space(.)='Создать секрет MTProto']").await;
-        let credentials=browser.element("css selector",".modal textarea").await;
+        browser.click("css selector",".modal details.advanced-config summary").await;
+        let credentials=browser.element("css selector",".modal textarea[data-advanced-json]").await;
         let mut generated=false;
         for _ in 0..80{
             let value=browser.request("GET",&format!("/element/{credentials}/property/value"),None).await.unwrap();
@@ -401,7 +424,8 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.click("xpath","//button[normalize-space(.)='Создать клиента']").await;
         browser.type_text(".modal input[required]","TUIC browser device").await;
         browser.click("xpath","//button[normalize-space(.)='Создать UUID и пароль TUIC']").await;
-        let credentials=browser.element("css selector",".modal textarea").await;
+        browser.click("css selector",".modal details.advanced-config summary").await;
+        let credentials=browser.element("css selector",".modal textarea[data-advanced-json]").await;
         let mut generated=false;
         for _ in 0..80{
             let value=browser.request("GET",&format!("/element/{credentials}/property/value"),None).await.unwrap();
@@ -446,7 +470,8 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.click("xpath","//button[normalize-space(.)='Создать клиента']").await;
         browser.type_text(".modal input[required]","Hysteria2 browser device").await;
         browser.click("xpath","//button[normalize-space(.)='Создать токен Hysteria2']").await;
-        let credentials=browser.element("css selector",".modal textarea").await;
+        browser.click("css selector",".modal details.advanced-config summary").await;
+        let credentials=browser.element("css selector",".modal textarea[data-advanced-json]").await;
         let mut generated=false;
         for _ in 0..80{
             let value=browser.request("GET",&format!("/element/{credentials}/property/value"),None).await.unwrap();
@@ -470,7 +495,8 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.type_text(".modal input[required]","Browser AWG").await;
         browser.click("css selector",".modal select option[value=amneziawg]").await;
         browser.click("xpath","//button[normalize-space(.)='Создать настройки AmneziaWG']").await;
-        let settings=browser.element("css selector",".modal textarea").await;
+        browser.click("css selector",".modal details.advanced-config summary").await;
+        let settings=browser.element("css selector",".modal textarea[data-advanced-json]").await;
         let mut generated=false;
         for _ in 0..80{
             let value=browser.request("GET",&format!("/element/{settings}/property/value"),None).await.unwrap();
@@ -484,7 +510,8 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.click("xpath","//button[normalize-space(.)='Создать клиента']").await;
         browser.type_text(".modal input[required]","AWG browser device").await;
         browser.click("xpath","//button[normalize-space(.)='Создать ключи AmneziaWG']").await;
-        let keys=browser.element("css selector",".modal textarea").await;
+        browser.click("css selector",".modal details.advanced-config summary").await;
+        let keys=browser.element("css selector",".modal textarea[data-advanced-json]").await;
         let mut generated=false;
         for _ in 0..80{
             let value=browser.request("GET",&format!("/element/{keys}/property/value"),None).await.unwrap();
@@ -506,7 +533,8 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.type_text(".modal input[required]","Browser WG").await;
         browser.click("css selector",".modal select option[value=wireguard]").await;
         browser.click("xpath","//button[normalize-space(.)='Создать настройки WireGuard']").await;
-        let settings=browser.element("css selector",".modal textarea").await;
+        browser.click("css selector",".modal details.advanced-config summary").await;
+        let settings=browser.element("css selector",".modal textarea[data-advanced-json]").await;
         let mut generated=false;
         for _ in 0..80{
             let value=browser.request("GET",&format!("/element/{settings}/property/value"),None).await.unwrap();
@@ -520,7 +548,8 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.click("xpath","//button[normalize-space(.)='Создать клиента']").await;
         browser.type_text(".modal input[required]","WG browser device").await;
         browser.click("xpath","//button[normalize-space(.)='Создать ключи WireGuard']").await;
-        let keys=browser.element("css selector",".modal textarea").await;
+        browser.click("css selector",".modal details.advanced-config summary").await;
+        let keys=browser.element("css selector",".modal textarea[data-advanced-json]").await;
         let mut generated=false;
         for _ in 0..80{
             let value=browser.request("GET",&format!("/element/{keys}/property/value"),None).await.unwrap();
@@ -541,9 +570,10 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         let local=connect_hub_server::awg::generate_credentials().unwrap();
         browser.click("xpath","//button[normalize-space(.)='Создать клиента']").await;
         browser.type_text(".modal input[required]","WG public-only device").await;
-        let credentials=browser.element("css selector",".modal textarea").await;
+        browser.click("css selector",".modal details.advanced-config summary").await;
+        let credentials=browser.element("css selector",".modal textarea[data-advanced-json]").await;
         browser.request("POST",&format!("/element/{credentials}/clear"),Some(json!({}))).await.unwrap();
-        browser.type_text(".modal textarea",&json!({"public_key":local.public_key,"address":"10.78.0.3"}).to_string()).await;
+        browser.type_text(".modal textarea[data-advanced-json]",&json!({"public_key":local.public_key,"address":"10.78.0.3"}).to_string()).await;
         browser.click("css selector",".modal button.primary").await;
         browser.element("xpath","//strong[normalize-space(.)='WG public-only device']").await;
         browser.click("xpath","//div[contains(@class,'client-row')][.//strong[normalize-space(.)='WG public-only device']]//button[normalize-space(.)='Параметры']").await;
@@ -591,7 +621,7 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("xpath", "//form[contains(@class,'login')]//p[@role='alert' and normalize-space(.)!='']").await;
         browser.type_text("form.login input[autocomplete=current-password]", ROTATED).await;
         browser.click("css selector", "form.login button.primary").await;
-        browser.element("xpath", "//h1[normalize-space(.)='Главная']").await;
+        browser.element("xpath", "//h1[normalize-space(.)='Обзор']").await;
         println!("Browser password rotation: mismatch blocked, old session closed, old password refused, new login verified");
         browser.close().await;
         server.abort();

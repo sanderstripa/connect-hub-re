@@ -37,7 +37,7 @@ impl Theme {
         self == Self::Dark
     }
 
-    fn store(self) -> bool {
+    pub(crate) fn store(self) -> bool {
         web_sys::window()
             .and_then(|window| window.local_storage().ok().flatten())
             .is_some_and(|storage| storage.set_item(KEY, self.value()).is_ok())
@@ -74,6 +74,11 @@ fn matches(entry:Entry,query:&str)->bool{
     }
     let haystack=haystack.to_lowercase();
     query.trim().to_lowercase().split_whitespace().all(|word|haystack.contains(word))
+}
+pub(crate) fn section_id(section:SettingsSection)->&'static str{entry(section).id}
+pub(crate) fn parse_section(id:&str)->Option<SettingsSection>{ENTRIES.iter().find(|e|e.id==id).map(|e|e.section)}
+pub(crate) fn search_sections(query:&str)->Vec<(SettingsSection,&'static str,&'static str)> {
+    ENTRIES.into_iter().filter(|e|matches(*e,query)).map(|e|(e.section,e.title,e.description)).collect()
 }
 #[component]
 fn SectionIcon(path:&'static str)->impl IntoView{

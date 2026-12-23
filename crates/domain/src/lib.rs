@@ -778,9 +778,30 @@ pub struct HostMetrics {
     pub sampled_at: i64,
     /// CPU utilization over the sample interval, in whole percent.
     pub cpu_busy_percent: Option<u8>,
+    #[serde(default)]
+    pub cpu_busy_tenths: Option<u16>,
     pub memory: Option<MemoryUsage>,
+    #[serde(default)]
+    pub swap: Option<MemoryUsage>,
+    /// Linux load averages in hundredths, rather than fabricated percentages.
+    #[serde(default)]
+    pub load_average: Option<[u32; 3]>,
+    #[serde(default)]
+    pub logical_cpus: Option<u32>,
+    #[serde(default)]
+    pub physical_cores: Option<u32>,
+    #[serde(default)]
+    pub cpu_mhz: Option<u32>,
+    #[serde(default)]
+    pub network_rx_bytes: Option<u64>,
+    #[serde(default)]
+    pub network_tx_bytes: Option<u64>,
     pub root_filesystem: Option<RootFilesystemUsage>,
     pub uptime_seconds: Option<u64>,
+    #[serde(default)]
+    pub panel_rss_bytes: Option<u64>,
+    #[serde(default)]
+    pub panel_threads: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

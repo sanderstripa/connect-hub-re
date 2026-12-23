@@ -2,9 +2,9 @@ use leptos::prelude::*;
 const KEY:&str="connect-hub-palette";
 
 /// The same palette identifiers and swatches used by the accepted 1.3.0
-/// settings design. The default retains Rust Edition's current visual style.
+/// settings design. The default restores the original Connect Hub dark and light visual style.
 pub(crate) const PALETTES:[(&str,&str,&str,&str);31]=[
-    ("concept-3","Connect Hub","","#0671ff"),
+    ("concept-3","Connect Hub","","#D8FA59"),
     ("pantone-2027-14-4812","Aqua Splash","2027 · 14-4812","#85CED1"),
     ("pantone-2026-11-4201","Cloud Dancer","2026 · 11-4201","#F0EEE9"),
     ("pantone-2025-17-1230","Mocha Mousse","2025 · 17-1230","#A47864"),
@@ -56,9 +56,9 @@ impl Palette{
         if self.0==0{return String::new();}
         let color=rgb(PALETTES[self.0].3);
         let (bg,surface,line,fg,muted,selected,button_fg,toward)=if dark{
-            ("#14171c","#20242a","#373c44","#eef1f5","#a8b1bd","#283c57","#14171c","#ffffff")
+            ("#0b0c0e","#141518","#2d2f34","#f1f2f4","#9ca1aa","#25262a","#141518","#ffffff")
         }else{
-            ("#f4f6f8","#ffffff","#dce1e7","#202631","#626d7a","#eaf3ff","#ffffff","#000000")
+            ("#dcdee4","#f3f3f6","#d5d7dd","#17181b","#565a64","#edeef2","#ffffff","#000000")
         };
         let bg=mix(rgb(bg),color,0.10);let surface=mix(rgb(surface),color,0.06);
         let selected=mix(rgb(selected),color,0.16);let line=mix(rgb(line),color,0.19);
