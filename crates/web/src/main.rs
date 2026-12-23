@@ -10,6 +10,7 @@ mod published_vless;
 mod published_export;
 mod host_metrics;
 mod maintenance;
+mod updates;
 mod security;
 mod xray_usage;
 use settings::{Settings, SettingsSection, Theme};
@@ -83,9 +84,10 @@ fn Panel(
         <button class:active=move||page.get()=="settings" && !matches!(settings_section.get(),Some(SettingsSection::Network|SettingsSection::Security)) on:click=move|_|{settings_section.set(None);page.set("settings")}>"Настройки"</button>
         <div class="rail-end"></div>
         <button on:click=move|_|spawn_local(async move{match api::logout().await{Ok(())=>session.set(None),Err(e)=>error.set(e)}})>"Выйти"</button>
-    </aside><section class="workspace"><header><div class="wordmark">"Connect. Hub"</div><div class="muted">{identity.username}</div></header>
+    </aside><section class="workspace"><header><div class="wordmark">"Connect. Hub"</div><div class="header-actions"><button type="button" class:active=move||page.get()=="updates" on:click=move|_|page.set("updates")>"Обновления"</button><span class="muted">{identity.username}</span></div></header>
         <p class="error" role="alert">{move||error.get()}</p>
         {move||match page.get(){
+            "updates"=>view!{<updates::UpdateCenter/>}.into_any(),
             "settings"=>view!{<Settings username=username.get_value() theme palette section=settings_section session rotation_notice/>}.into_any(),
             "connections"=>view!{<Connections/>}.into_any(),
             _=>view!{<Overview/>}.into_any(),
@@ -103,7 +105,7 @@ fn Overview() -> impl IntoView {
         }
     });
     view! {<h1>"Главная"</h1><p class="error" role="alert">{move||error.get()}</p>
-        {move||data.get().map(|d|view!{<div class="metrics"><div class="card"><span>"Подключения"</span><strong>{d.connections}</strong></div><div class="card"><span>"Клиенты"</span><strong>{d.clients}</strong></div><div class="card"><span>"Запрошено включение"</span><strong>{d.enabled_connections}</strong></div></div><p class="muted">"Версия "{d.version}</p>})}
+        {move||data.get().map(|d|view!{<div class="metrics"><div class="card"><span>"Подключения"</span><strong>{d.connections}</strong></div><div class="card"><span>"Клиенты"</span><strong>{d.clients}</strong></div><div class="card"><span>"Запрошено включение"</span><strong>{d.enabled_connections}</strong></div></div>})}
         <host_metrics::HostMetricsCard/>
         <EngineControl name="Xray Core" endpoint="/runtime/xray" sudoku=false/>
         <xray_usage::XrayUsageCard/>

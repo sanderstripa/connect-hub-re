@@ -1,0 +1,23 @@
+[Unit]
+Description=Connect Hub Rust Edition fixed-source authorized update coordinator
+After=network.target connect-hub-re.service
+
+[Service]
+Type=exec
+User=root
+Group=connect-hub-re
+RuntimeDirectory=connect-hub-re-updates
+RuntimeDirectoryMode=0750
+StateDirectory=connect-hub-re-updates
+StateDirectoryMode=0750
+ExecStart=/usr/lib/connect-hub-re/connect-hub serve-update-center
+Restart=always
+RestartSec=3s
+TimeoutStopSec=15min
+KillMode=mixed
+UMask=0077
+# Package managers require root and the installed updater may restart the
+# panel. This independent service never accepts arbitrary commands or paths.
+
+[Install]
+WantedBy=multi-user.target

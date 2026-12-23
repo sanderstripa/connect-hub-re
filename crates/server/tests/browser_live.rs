@@ -273,16 +273,23 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("xpath","//a[normalize-space(.)='Репозиторий GitHub']").await;
         browser.click("css selector","[data-settings-nav=maintenance]").await;
         browser.element("css selector","[data-backups-state=unavailable]").await;
-        browser.click("xpath", "//button[normalize-space(.)='Проверить версии']").await;
-        browser.element("css selector", "[data-component=connect-hub-re]").await;
-        browser.click("xpath", "//button[normalize-space(.)='Проверить план APT']").await;
-        browser.element("css selector", "[data-os-plan]").await;
+        browser.click("xpath","//button[normalize-space(.)='Обновления']").await;
+        browser.element("xpath","//h1[normalize-space(.)='Обновления']").await;
+        browser.element("css selector","[data-component=connect-hub-re]").await;
+        browser.element("css selector","[data-component=geofiles]").await;
+        browser.element("xpath","//h2[normalize-space(.)='Безопасность']").await;
+        browser.element("xpath","//h2[normalize-space(.)='Операционная система']").await;
+        browser.element("css selector","[data-update-check=true]:not([disabled])").await;
+        browser.click("css selector","[data-update-check=true]").await;
+        browser.element("css selector","[data-os-plan]").await;
+        browser.element("xpath","//button[normalize-space(.)='Перезагрузить сервер' and @disabled]").await;
         browser.click("xpath","//summary[normalize-space(.)='Действия администратора Debian 13']").await;
         for action in ["refresh","security-direct","upgrade-direct","upgrade-with-dependencies"] {
             browser.element("xpath",&format!("//code[normalize-space(.)='/usr/lib/connect-hub-re/connect-hub os-maintenance {action}']")).await;
         }
         browser.click("xpath","//summary[normalize-space(.)='Действия администратора Debian 13']").await;
-        browser.click("css selector","[data-settings-nav=security]").await;
+        browser.screenshot("update-center-dark.png").await;
+        browser.click("xpath","//button[normalize-space(.)='Безопасность']").await;
         browser.click("xpath", "//button[normalize-space(.)='Проверить сертификат']").await;
         browser.element("css selector", "[data-https-status=not_configured]").await;
 

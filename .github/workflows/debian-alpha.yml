@@ -102,6 +102,26 @@ jobs:
             docker exec re-systemd-test journalctl -u connect-hub-re.service --no-pager || true
             exit 1
           fi
+      - name: Verify installed update center against a fixed HTTPS release fixture
+        run: |
+          fixture=$(mktemp -d)
+          box=re-update-center-test
+          trap 'docker exec "$box" journalctl -u connect-hub-re-updates.service --no-pager || true; docker rm -f "$box" || true; rm -rf "$fixture"' EXIT
+          dpkg-deb -R out/connect-hub-re_amd64.deb "$fixture/package"
+          sed -i 's/^Version:.*/Version: 1.0.1/' "$fixture/package/DEBIAN/control"
+          dpkg-deb --root-owner-group --build "$fixture/package" "$fixture/connect-hub-re_amd64.deb"
+          curl -fsSL https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o "$fixture/xray.zip"
+          echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $fixture/xray.zip" | sha256sum --check
+          docker run -d --name "$box" --privileged --cgroupns=private --network none \
+            --add-host github.com:127.0.0.1 --tmpfs /run --tmpfs /run/lock \
+            -v "$PWD/out:/package:ro" -v "$fixture:/fixture:ro" \
+            -v "$PWD/packaging/debian:/packaging:ro" connect-hub-re-test /sbin/init
+          for i in {1..20}; do
+            docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec "$box" systemctl disable --now caddy.service || true
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /packaging/update-center-smoke.py
       - name: Verify safe upgrade and rollback on a disposable Debian 13 service
         run: |
           stage=$(mktemp -d)

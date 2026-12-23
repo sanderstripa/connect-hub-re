@@ -64,24 +64,26 @@ Description: disposable CI metadata
                              ("chre-fixture-security-direct","2.0",""),
                              ("chre-fixture-security-manual","2.0","")],
     }
-    for suite,pkgs in records.items():
-        dist=root/"repo/dists"/suite
-        idx=dist/"main/binary-amd64/Packages"
-        idx.parent.mkdir(parents=True)
-        metadata=[]
-        for name,version,dep in pkgs:
-            relative=f"pool/{name}_{version}.deb"
-            package=repo/relative
-            build(name,version,dep,package)
-            metadata.append(schema.format(name=name,version=version)+dep+
-                f"Filename: {relative}\nSize: {package.stat().st_size}\nSHA256: {hashlib.sha256(package.read_bytes()).hexdigest()}\n")
-        idx.write_text("\n".join(metadata))
-        zipped=idx.with_suffix(".gz")
-        zipped.write_bytes(gzip.compress(idx.read_bytes(),mtime=0))
-        release=f"Origin: CI Fixture\nLabel: CI Fixture\nSuite: {suite}\nCodename: {suite}\nArchitectures: amd64\nComponents: main\nDate: {formatdate(usegmt=True)}\nSHA256:\n"
-        for path in (idx,zipped):
-            release+=f" {hashlib.sha256(path.read_bytes()).hexdigest()} {path.stat().st_size} {path.relative_to(dist)}\n"
-        (dist/"Release").write_text(release)
+    def write_repo(records):
+        for suite,pkgs in records.items():
+            dist=root/"repo/dists"/suite
+            idx=dist/"main/binary-amd64/Packages"
+            idx.parent.mkdir(parents=True,exist_ok=True)
+            metadata=[]
+            for name,version,dep in pkgs:
+                relative=f"pool/{name}_{version}.deb"
+                package=repo/relative
+                build(name,version,dep,package)
+                metadata.append(schema.format(name=name,version=version)+dep+
+                    f"Filename: {relative}\nSize: {package.stat().st_size}\nSHA256: {hashlib.sha256(package.read_bytes()).hexdigest()}\n")
+            idx.write_text("\n".join(metadata))
+            zipped=idx.with_suffix(".gz")
+            zipped.write_bytes(gzip.compress(idx.read_bytes(),mtime=0))
+            release=f"Origin: CI Fixture\nLabel: CI Fixture\nSuite: {suite}\nCodename: {suite}\nArchitectures: amd64\nComponents: main\nDate: {formatdate(usegmt=True)}\nSHA256:\n"
+            for path in (idx,zipped):
+                release+=f" {hashlib.sha256(path.read_bytes()).hexdigest()} {path.stat().st_size} {path.relative_to(dist)}\n"
+            (dist/"Release").write_text(release)
+    write_repo(records)
     source=Path("/etc/apt/sources.list.d/chre-fixture.list")
     assert not source.exists()
     # The disposable local test source has no external content or network.
@@ -182,6 +184,69 @@ Description: disposable CI metadata
         final=json.load(opener.open(endpoint,timeout=50))
         assert final["state"]=="local_cache" and final["upgrades"]==[] and final["new_dependencies"]==[]
         print("Installed Debian local APT maintenance: root/TTY refusal, cancellation, index refresh, security-only direct upgrade, direct upgrade and explicit dependency upgrade verified")
+        # Re-publish new *fixture-only* versions to test the installed
+        # web update coordinator without any public network repositories.
+        web_records={
+            "fixture":[("chre-fixture-simple","3.0",""),("chre-fixture-dep2","1.0","")],
+            "fixture-security":[("chre-fixture-security","3.0","Depends: chre-fixture-dep2\n"),
+                ("chre-fixture-security-direct","3.0",""),("chre-fixture-security-manual","3.0","")],
+        }
+        write_repo(web_records)
+        web_endpoint=origin+"/api/v1/maintenance/update-center"
+        def web_state():
+            return json.load(opener.open(web_endpoint,timeout=10))
+        def web_send(payload,expected=202,header=origin,session=opener):
+            req=urllib.request.Request(web_endpoint,data=json.dumps(payload).encode(),
+                headers={"Origin":header,"Content-Type":"application/json"})
+            try:
+                with session.open(req,timeout=10) as response:
+                    assert response.status==expected,response.status
+            except urllib.error.HTTPError as error:
+                assert error.code==expected,(error.code,error.read())
+        def web_wait(action):
+            for _ in range(240):
+                value=web_state()
+                job=value.get("operation")
+                if job and job["action"]==action and job["state"]!="running":return value
+                time.sleep(.5)
+            raise AssertionError(f"web fixture action timed out: {action}")
+        for _ in range(30):
+            if web_state()["control_available"]:break
+            time.sleep(.25)
+        else:raise AssertionError("installed web updater unavailable")
+        web_send({"action":"check"},expected=401,session=guest_only)
+        web_send({"action":"check"},expected=403,header="https://other.invalid")
+        web_send({"action":"check"})
+        checked=web_wait("check")
+        assert checked["apt_refreshed"] and len(checked["apt"]["upgrades"])==4,checked
+        # The isolated guest cannot discover a public stable release, but
+        # successful local APT refresh must remain independently actionable.
+        assert checked["release"]["state"]=="unknown" and checked["operation"]["state"]=="partial",checked
+        assert version("chre-fixture-security-direct")=="installed 2.0"
+        web_send({"action":"security","generation":"stale-plan"},expected=409)
+        web_send({"action":"security","generation":checked["generation"]})
+        changed=web_wait("security")
+        assert changed["operation"]["state"]=="succeeded",changed
+        assert version("chre-fixture-security-direct")=="installed 3.0"
+        assert version("chre-fixture-security-manual")=="installed 3.0"
+        assert version("chre-fixture-simple")=="installed 2.0"
+        assert version("chre-fixture-security")=="installed 2.0"
+        assert version("chre-fixture-dep2") is None
+        assert "chre-fixture-security-direct" in subprocess.check_output(["apt-mark","showauto"],text=True).splitlines()
+        assert "chre-fixture-security-manual" in subprocess.check_output(["apt-mark","showmanual"],text=True).splitlines()
+        web_send({"action":"all","generation":checked["generation"]},expected=409)
+        web_send({"action":"check"})
+        approved=web_wait("check")
+        assert approved["apt_refreshed"] and len(approved["apt"]["upgrades"])==2,approved
+        web_send({"action":"all","generation":approved["generation"]})
+        installed=web_wait("all")
+        assert installed["operation"]["state"]=="succeeded",installed
+        assert version("chre-fixture-simple")=="installed 3.0"
+        assert version("chre-fixture-security")=="installed 3.0"
+        assert version("chre-fixture-dep2")=="installed 1.0"
+        assert installed["apt"]["upgrades"]==[] and installed["apt"]["new_dependencies"]==[]
+        print("Installed Debian web update center: independently refreshed APT plan, stale plan refused, real security-only and all eligible updates including dependency, verified installed versions and retained auto/manual flags")
+
     finally:
         for saved,path in reversed(moved):
             saved.rename(path)

@@ -51,6 +51,9 @@ enum Command {
     /// Root-opted-in fixed Unix socket for the managed SSH jail only.
     #[cfg(target_os="linux")]
     ServeSshGuard,
+    /// Installed, fixed-source, typed local update coordinator.
+    #[cfg(target_os="linux")]
+    ServeUpdateCenter,
     /// Manage only the local SSH jail from an explicitly confirmed root terminal.
     #[cfg(target_os="linux")]
     SshGuard { #[command(subcommand)] action: connect_hub_server::security::GuardAction },
@@ -245,6 +248,8 @@ async fn main() -> anyhow::Result<()> {
         Command::SecurityCollect => connect_hub_server::security::collect().await?,
         #[cfg(target_os="linux")]
         Command::ServeSshGuard => connect_hub_server::security::serve_guard().await?,
+        #[cfg(target_os="linux")]
+        Command::ServeUpdateCenter => connect_hub_server::update_center::serve().await?,
         #[cfg(target_os="linux")]
         Command::SshGuard { action } => connect_hub_server::security::maintain(action).await?,
         #[cfg(target_os = "linux")]

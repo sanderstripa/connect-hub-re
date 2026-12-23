@@ -272,6 +272,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/settings/panel",get(panel_settings_status))
         .route("/settings/backups",get(managed_backups).post(managed_backup_create).layer(DefaultBodyLimit::max(64)))
         .route("/maintenance/components", get(component_inventory))
+        .route("/maintenance/update-center",get(update_center_state).post(update_center_action).layer(DefaultBodyLimit::max(512)))
         .route("/maintenance/os-plan",get(os_upgrade_plan))
         .route("/maintenance/https-certificate",get(https_certificate_status))
         .route("/security/status",get(server_security_status))
@@ -504,7 +505,22 @@ async fn component_inventory(
         let _slot = s.maintenance_slot.try_acquire().map_err(|_| {
             ApiError(StatusCode::TOO_MANY_REQUESTS, "component inventory is busy".into())
         })?;
-        Ok::<_, ApiError>(Json(crate::maintenance::inventory().await))
+        let mut inventory=crate::maintenance::inventory().await;
+        let mut engines=s.runtime.lock().await;
+        for (id,label,phase) in [
+            ("sudoku","Sudoku Core",engines.sudoku.status().phase),
+            ("mtproto","MTProto · Telemt",engines.mtproto.status().phase),
+            ("wg","WireGuard",engines.wg.status().phase),
+            ("awg","AmneziaWG",engines.awg.status().phase),
+            ("forward","DokodemoDoor",engines.forward.status().phase),
+        ] {
+            inventory.items.push(connect_hub_domain::ComponentVersion{id:id.into(),group:"network".into(),label:label.into(),
+                installed:(id=="forward").then(||env!("CARGO_PKG_VERSION").into()),candidate:None,
+                state:if id=="forward"{"bundled"}else if phase==connect_hub_domain::RuntimePhase::NotConfigured{"not_configured"}else{"configured"}.into()});
+        }
+        let caddy=inventory.items.iter().find(|r|r.id=="caddy-managed").and_then(|r|r.installed.clone());
+        inventory.items.push(connect_hub_domain::ComponentVersion{id:"acme".into(),group:"security".into(),label:"ACME · Caddy".into(),installed:caddy.clone(),candidate:None,state:if caddy.is_some(){"bundled"}else{"not_configured"}.into()});
+        Ok::<_,ApiError>(Json(inventory))
     });
     task.await.map_err(|_| ApiError::internal())?
 }
@@ -516,6 +532,17 @@ async fn os_upgrade_plan(State(s): State<Arc<AppState>>, headers: HeaderMap) -> 
         Ok::<_,ApiError>(Json(crate::apt_plan::plan().await))
     });
     task.await.map_err(|_|ApiError::internal())?
+}
+
+async fn update_center_state(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<connect_hub_domain::UpdateCenterState>,ApiError>{
+    identity(&s,&headers).await?;
+    Ok(Json(crate::update_center::state()))
+}
+async fn update_center_action(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(change):Json<connect_hub_domain::UpdateRequest>)->Result<impl IntoResponse,ApiError>{
+    authorize_write(&s,&headers).await?;
+    let _slot=s.maintenance_slot.try_acquire().map_err(|_|ApiError(StatusCode::TOO_MANY_REQUESTS,"maintenance check is busy".into()))?;
+    crate::update_center::request(change).await.map_err(|e|ApiError(StatusCode::CONFLICT,e.to_string()))?;
+    Ok((StatusCode::ACCEPTED,Json(())))
 }
 
 async fn panel_settings_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<connect_hub_domain::PanelSettingsStatus>,ApiError>{
@@ -534,6 +561,9 @@ async fn managed_backups(State(s):State<Arc<AppState>>,headers:HeaderMap)->Resul
 async fn managed_backup_create(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(()):Json<()>)->Result<Json<connect_hub_domain::ManagedBackupStatus>,ApiError>{
     authorize_write(&s,&headers).await?;
     let slot=s.maintenance_slot.clone().try_acquire_owned().map_err(|_|ApiError(StatusCode::TOO_MANY_REQUESTS,"maintenance check is busy".into()))?;
+    if crate::update_center::state().operation.is_some_and(|job|job.state=="running"&&job.action!="check"){
+        return Err(ApiError(StatusCode::CONFLICT,"package maintenance is active".into()));
+    }
     // The verified snapshot workflow uses fresh SQLite connections and a
     // local non-Send validation future. Run it on a dedicated blocking
     // worker's own runtime; retain the permit even if the HTTP caller leaves.

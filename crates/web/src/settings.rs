@@ -132,8 +132,7 @@ pub(crate) fn Settings(
                             Section::Integrations=>view!{<IntegrationsCard/>}.into_any(),
                             Section::Maintenance=>view!{
                                 <BackupCard/>
-                                <crate::maintenance::ComponentVersions/>
-                                <crate::maintenance::OsUpgradePlan/>
+                                <p class="muted">"Проверка и установка обновлений доступны в верхней кнопке «Обновления»."</p>
                             }.into_any(),
                             Section::Labs=>view!{<LabsCard/>}.into_any(),
                             Section::About=>view!{<AboutCard/>}.into_any(),

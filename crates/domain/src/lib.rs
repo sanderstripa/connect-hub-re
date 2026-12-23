@@ -936,3 +936,59 @@ pub struct ManagedBackupStatus {
     pub can_create: bool,
     pub capacity: usize,
 }
+
+/// Only fixed, operator-visible actions are accepted by the update service.
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(tag="action",rename_all="snake_case",deny_unknown_fields)]
+pub enum UpdateRequest {
+    Check {},
+    Panel { generation:String },
+    Security { generation:String },
+    All { generation:String },
+    GeoIp { generation:String },
+    GeoSite { generation:String },
+    GeoAll { generation:String },
+    Reboot { generation:String },
+}
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+pub struct PanelReleaseStatus {
+    pub installed: Option<String>,
+    pub available: Option<String>,
+    /// not_checked, current, installed_newer, available, unknown
+    pub state:String,
+    pub sha256:Option<String>,
+}
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+pub struct UpdateOperation {
+    pub action:String,
+    /// running, succeeded, partial, failed, requested
+    pub state:String,
+    pub started_at:i64,
+    pub finished_at:Option<i64>,
+    pub message:String,
+}
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+pub struct GeoFileUpdateStatus {
+    pub name:String,
+    pub installed_sha256:Option<String>,
+    pub supported_sha256:String,
+    pub supported_release:String,
+    /// verified, missing, unknown, unavailable
+    pub state:String,
+}
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+pub struct UpdateCenterState {
+    pub control_available:bool,
+    pub checked_at:Option<i64>,
+    pub generation:Option<String>,
+    pub release:PanelReleaseStatus,
+    pub apt:Option<AptUpgradePlan>,
+    pub apt_refreshed:bool,
+    #[serde(default)]
+    pub geo_files:Vec<GeoFileUpdateStatus>,
+    pub os:Option<String>,
+    pub kernel:Option<String>,
+    pub architecture:Option<String>,
+    pub reboot_required:bool,
+    pub operation:Option<UpdateOperation>,
+}

@@ -55,3 +55,5 @@ mod local_worker;
 pub mod security;
 
 mod panel_settings;
+
+pub mod update_center;

@@ -129,32 +129,20 @@ mod linux {
 
     // Only the exact package-managed binary hash proves a known installed
     // version. Never execute a binary just to display a version in the panel.
-    pub(super) fn xray() -> ComponentVersion {
-        use sha2::{Digest, Sha256};
-        use std::{fs, io::Read};
-        const PATH: &str = "/usr/lib/connect-hub-re/xray";
-        const PIN: &str = "e87bce586acdb9136aa5b1f1d9c8db9f1ea1d145b6d86368c7f6f662f9f6a66d";
-        let result = (|| {
-            let meta = fs::symlink_metadata(PATH).ok()?;
-            if !meta.is_file() || meta.len() > 64 * 1024 * 1024 { return None; }
-            let mut file = fs::File::open(PATH).ok()?.take(64 * 1024 * 1024 + 1);
-            let mut digest = Sha256::new();
-            let mut block = [0; 32 * 1024];
-            let mut count = 0u64;
-            loop {
-                let n = file.read(&mut block).ok()?;
-                if n == 0 { break; }
-                count += n as u64;
-                digest.update(&block[..n]);
-            }
-            if count != meta.len() { return None; }
-            (hex::encode(digest.finalize()) == PIN).then(|| "26.11.9".to_owned())
+    pub(super) fn fixed_engine(id:&str,label:&str,path:&str,pin:&str,version:&str)->ComponentVersion{
+        use sha2::{Digest,Sha256};
+        use std::{fs,io::Read,os::unix::fs::MetadataExt};
+        let result=(||{
+            let meta=fs::symlink_metadata(path).ok()?;
+            if !meta.is_file()||meta.uid()!=0||meta.mode()&0o6022!=0||meta.len()>64*1024*1024||meta.mode()&0o111==0{return None;}
+            let mut file=fs::File::open(path).ok()?.take(64*1024*1024+1);
+            let mut digest=Sha256::new();let mut block=[0;32*1024];let mut count=0u64;
+            loop{let n=file.read(&mut block).ok()?;if n==0{break;}count+=n as u64;digest.update(&block[..n]);}
+            if count!=meta.len(){return None;}
+            (hex::encode(digest.finalize())==pin).then(||version.to_owned())
         })();
-        let state = if result.is_some() { "verified" } else if fs::symlink_metadata(PATH).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-            "not_installed"
-        } else { "unknown" };
-        ComponentVersion {id: "xray".into(), group: "network".into(), label: "Xray Core (пакет панели)".into(),
-            installed: result, candidate: None, state: state.into()}
+        let state=if result.is_some(){"verified"}else if fs::symlink_metadata(path).is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound){"not_installed"}else{"unknown"};
+        ComponentVersion{id:id.into(),group:"network".into(),label:label.into(),installed:result,candidate:Some(version.into()),state:state.into()}
     }
 
     #[cfg(test)]
@@ -184,7 +172,11 @@ pub(crate) async fn inventory() -> ComponentInventory {
     let items = {
         let mut rows = linux::managed().await;
         rows.push(linux::caddy().await);
-        if let Ok(row) = tokio::task::spawn_blocking(linux::xray).await { rows.push(row); }
+        if let Ok(engines)=tokio::task::spawn_blocking(||[
+            linux::fixed_engine("xray","Xray Core","/usr/lib/connect-hub-re/xray","e87bce586acdb9136aa5b1f1d9c8db9f1ea1d145b6d86368c7f6f662f9f6a66d","26.11.9"),
+            linux::fixed_engine("hysteria2","Hysteria2 · Shoes","/usr/lib/connect-hub-re/shoes","e075705f17f9fb553d1304a727c8f0aeabc9f810d29be778105cba7e53573eda","0.3.8"),
+            linux::fixed_engine("tuic","TUIC","/usr/lib/connect-hub-re/tuic-server","d056071a146c04ab8d4455a3798f31f39072f19e209e508595f1879e2d6b372c","2.5.0"),
+        ]).await {rows.extend(engines);}
         rows
     };
     #[cfg(not(target_os = "linux"))]

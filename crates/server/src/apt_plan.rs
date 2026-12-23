@@ -293,6 +293,58 @@ mod linux {
         Ok(())
     }
 
+    pub(super) async fn refresh_checked()->anyhow::Result<AptUpgradePlan>{
+        anyhow::ensure!(rustix::process::geteuid().is_root(),"APT refresh requires root");
+        let status=timeout(Duration::from_secs(180),Command::new("/usr/bin/apt-get")
+            .args(["-o","Acquire::Retries=0","-o","Acquire::http::Timeout=15","-o","Acquire::https::Timeout=15"])
+            .args(operation_args(super::MaintenanceAction::Refresh,&Candidates::new()))
+            .env_clear().env("PATH","/usr/sbin:/usr/bin:/sbin:/bin").env("LC_ALL","C").env("HOME","/root")
+            .stdin(Stdio::null()).stdout(Stdio::inherit()).stderr(Stdio::inherit()).kill_on_drop(true)
+            .status()).await??;
+        anyhow::ensure!(status.success(),"APT index refresh did not complete successfully");
+        check().await.ok_or_else(||anyhow::anyhow!("refreshed APT plan could not be verified"))
+    }
+
+    /// The caller is the explicitly authorized installed update service, never
+    /// the web account or a user-supplied command. Recheck the exact plan.
+    pub(super) async fn apply_checked(action:super::MaintenanceAction, expected:&AptUpgradePlan)->anyhow::Result<()>{
+        use super::MaintenanceAction::*;
+        anyhow::ensure!(rustix::process::geteuid().is_root(),"APT installation requires root");
+        anyhow::ensure!(matches!(action,SecurityDirect|UpgradeWithDependencies),"invalid web APT operation");
+        let plan=check().await.ok_or_else(||anyhow::anyhow!("local APT plan is unknown"))?;
+        anyhow::ensure!(plan.state==expected.state && plan.upgrades==expected.upgrades && plan.new_dependencies==expected.new_dependencies,
+            "APT plan changed; check again before installation");
+        let (upgrades,additions)=selected(&plan,action);
+        anyhow::ensure!(!upgrades.keys().chain(additions.keys()).any(|(name,_)|matches!(name.as_str(),"connect-hub-re"|"connect-hub"|"3x-ui")),
+            "managed or legacy panel package must use its own update workflow");
+        anyhow::ensure!(!upgrades.is_empty(),"no eligible package updates");
+        // Execute only the exact displayed installed-package versions. New
+        // dependencies are resolved by APT and must match the verified plan.
+        // Preserve manual/auto flags and refuse removals/downgrades/held changes.
+        let mut args=operation_args(SecurityDirect,&upgrades);
+        if action==UpgradeWithDependencies {
+            args.retain(|a|a!="--only-upgrade");
+        }
+        let assume=args.iter().position(|a|a=="APT::Get::Assume-Yes=false").ok_or_else(||anyhow::anyhow!("APT guard options unavailable"))?;
+        args[assume]="APT::Get::Assume-Yes=true".into();
+        anyhow::ensure!(exact_simulation(&args,&upgrades,&additions).await,"exact web APT operation differs from approved plan");
+        let status=Command::new("/usr/bin/apt-get").args(&args)
+            .env_clear().env("PATH","/usr/sbin:/usr/bin:/sbin:/bin").env("LC_ALL","C").env("HOME","/root")
+            .env("DEBIAN_FRONTEND","noninteractive")
+            .stdin(Stdio::null()).stdout(Stdio::inherit()).stderr(Stdio::inherit()).status().await?;
+        anyhow::ensure!(status.success(),"APT did not complete successfully; a local operator may need to resolve prompts or package state");
+        for ((name,arch),version) in upgrades.iter().map(|(k,(_,v))|(k,v)).chain(additions.iter()){
+            let package=format!("{name}:{arch}");
+            let output=timeout(Duration::from_secs(5),Command::new("/usr/bin/dpkg-query")
+                .args(["-W","-f=${db:Status-Status} ${Version}",&package])
+                .env_clear().env("PATH","/usr/bin:/bin").env("LC_ALL","C")
+                .stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).output()).await??;
+            anyhow::ensure!(output.status.success() && output.stdout==format!("installed {version}").as_bytes(),
+                "selected installed package version was not confirmed");
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -342,3 +394,9 @@ pub(crate) async fn plan() -> AptUpgradePlan {
     if let Some(plan)=linux::check().await { return plan; }
     AptUpgradePlan{checked_at:crate::now(),state:"unknown".into(),upgrades:Vec::new(),new_dependencies:Vec::new()}
 }
+
+
+#[cfg(target_os="linux")]
+pub(crate) async fn refresh_checked()->anyhow::Result<AptUpgradePlan>{linux::refresh_checked().await}
+#[cfg(target_os="linux")]
+pub(crate) async fn apply_checked(action:MaintenanceAction,expected:&AptUpgradePlan)->anyhow::Result<()>{linux::apply_checked(action,expected).await}

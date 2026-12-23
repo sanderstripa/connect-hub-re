@@ -357,3 +357,9 @@ fi
 if [[ -f /usr/lib/systemd/system/connect-hub-re-security.timer ]]; then
     systemctl enable --now connect-hub-re-security.timer
 fi
+
+# A separate typed update coordinator handles only explicitly confirmed
+# operations. Starting it does not refresh, download or install packages.
+if [[ -f /usr/lib/systemd/system/connect-hub-re-updates.service ]]; then
+    systemctl enable --now connect-hub-re-updates.service
+fi
