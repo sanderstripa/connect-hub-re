@@ -45,6 +45,15 @@ enum Command {
         #[arg(value_enum)]
         action: connect_hub_server::MaintenanceAction,
     },
+    /// Collect a bounded security snapshot into the fixed root-owned runtime directory.
+    #[cfg(target_os="linux")]
+    SecurityCollect,
+    /// Root-opted-in fixed Unix socket for the managed SSH jail only.
+    #[cfg(target_os="linux")]
+    ServeSshGuard,
+    /// Manage only the local SSH jail from an explicitly confirmed root terminal.
+    #[cfg(target_os="linux")]
+    SshGuard { #[command(subcommand)] action: connect_hub_server::security::GuardAction },
     /// Read-only managed Hysteria2 deployment preflight (run as the service account).
     #[cfg(target_os = "linux")]
     CheckHy2Deployment,
@@ -232,6 +241,12 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         #[cfg(target_os = "linux")]
         Command::OsMaintenance { action } => connect_hub_server::maintain(action).await?,
+        #[cfg(target_os="linux")]
+        Command::SecurityCollect => connect_hub_server::security::collect().await?,
+        #[cfg(target_os="linux")]
+        Command::ServeSshGuard => connect_hub_server::security::serve_guard().await?,
+        #[cfg(target_os="linux")]
+        Command::SshGuard { action } => connect_hub_server::security::maintain(action).await?,
         #[cfg(target_os = "linux")]
         Command::CheckTuicDeployment => {
             print!("{}",connect_hub_server::tuic::managed::deployment_dropin().await.map_err(anyhow::Error::msg)?);

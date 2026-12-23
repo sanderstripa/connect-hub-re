@@ -193,6 +193,9 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser
             .click("css selector", "form.login button.primary")
             .await;
+        browser.click("xpath", "//button[normalize-space(.)='Безопасность']").await;
+        browser.element("xpath","//h2[normalize-space(.)='SSH-мониторинг и Fail2ban']").await;
+        browser.element("css selector","[data-security-state=unavailable]").await;
         browser.click("xpath", "//button[normalize-space(.)='Сеть']").await;
         browser.element("xpath", "//h2[normalize-space(.)='Маршруты по умолчанию']").await;
         browser.element("xpath", "//h2[normalize-space(.)='Системные DNS-серверы']").await;

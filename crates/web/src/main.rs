@@ -9,6 +9,7 @@ mod published_vless;
 mod published_export;
 mod host_metrics;
 mod maintenance;
+mod security;
 mod xray_usage;
 use network::LocalNetwork;
 use settings::{Settings, Theme};
@@ -75,6 +76,7 @@ fn Panel(
         <button class:active=move||page.get()=="dashboard" on:click=move|_|page.set("dashboard")>"Главная"</button>
         <button class:active=move||page.get()=="connections" on:click=move|_|page.set("connections")>"Подключения"</button>
         <button class:active=move||page.get()=="network" on:click=move|_|page.set("network")>"Сеть"</button>
+        <button class:active=move||page.get()=="security" on:click=move|_|page.set("security")>"Безопасность"</button>
         <button class:active=move||page.get()=="settings" on:click=move|_|page.set("settings")>"Настройки"</button>
         <div class="rail-end"></div>
         <button on:click=move|_|spawn_local(async move{match api::logout().await{Ok(())=>session.set(None),Err(e)=>error.set(e)}})>"Выйти"</button>
@@ -82,6 +84,7 @@ fn Panel(
         <p class="error" role="alert">{move||error.get()}</p>
         {move||match page.get(){
             "network"=>view!{<LocalNetwork/>}.into_any(),
+            "security"=>view!{<security::SecurityPage/>}.into_any(),
             "settings"=>view!{<Settings username=username.get_value() theme session rotation_notice/>}.into_any(),
             "connections"=>view!{<Connections/>}.into_any(),
             _=>view!{<Overview/>}.into_any(),

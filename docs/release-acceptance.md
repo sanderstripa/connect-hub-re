@@ -11,6 +11,7 @@ before declaring replacement of the earlier panel supported.
 | Panel access | Direct browser HTTPS using trusted certificates, validated names and tested renewal. No certificate bypass, silent HTTP fallback or accidental use of the old panel ports. |
 | First real connection | Create a connection and client from the installed panel, export the client profile, import it in an independent client on another host, verify real traffic and reject an unauthenticated session. A stored record is insufficient. |
 | Existing protocol coverage | Traffic and authenticated lifecycle evidence for each claimed public protocol and transport from the original release scope; quotas, expiry and statistics are verified rather than assumed. |
+| SSH security and server management | Real failed OpenSSH authentication observed privately; bounded journal counters, authenticated same-origin typed control of an explicitly installed SSH jail and actual firewall ban/unban, verified configuration and service restart; unrelated SSH protection unchanged. |
 | Safe lifecycle | Verified backup, update, startup failure rollback and fresh re-login; no overwrite of a previous service or implicit old-database import. |
 | Repository | Document the supported configurations and boundaries, preserve independent Rust implementation, and publish only verified installables as authorized by the owner. |
 

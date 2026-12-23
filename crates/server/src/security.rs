@@ -1,0 +1,444 @@
+//! Local operator security controls and read-only, administrator-only status.
+//! The web process never reads the journal, accesses the fail2ban socket or runs as root.
+use connect_hub_domain::ServerSecurityStatus;
+
+fn unavailable(state: &str) -> ServerSecurityStatus {
+    ServerSecurityStatus { state: state.into(), checked_at: None, ssh: None, guard: None, guard_control_available:false }
+}
+
+pub fn status() -> ServerSecurityStatus {
+    #[cfg(target_os = "linux")]
+    { let mut out=linux::read_snapshot().unwrap_or_else(|| unavailable("unavailable")); out.guard_control_available=linux::control_socket().is_ok();out }
+    #[cfg(not(target_os = "linux"))]
+    { unavailable("unavailable") }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, clap::Subcommand)]
+pub enum GuardAction {
+    /// Block a specific remote IP in the existing SSH jail.
+    Ban { address: std::net::IpAddr },
+    /// Remove a specific IP from the existing SSH jail.
+    Unban { address: std::net::IpAddr },
+    /// Set numeric protection policy on the existing Connect Hub-managed SSH jail.
+    Configure {
+        #[arg(long, value_parser=clap::value_parser!(u32).range(1..=100))]
+        max_retry: u32,
+        #[arg(long, value_parser=clap::value_parser!(u32).range(1..=86400))]
+        find_time: u32,
+        #[arg(long, value_parser=clap::value_parser!(u32).range(1..=604800))]
+        ban_time: u32,
+        #[arg(long, action=clap::ArgAction::Set)]
+        incremental: bool,
+    },
+    /// Enable the existing Connect Hub-managed SSH jail.
+    Enable,
+    /// Disable only the existing Connect Hub-managed SSH jail.
+    Disable,
+}
+
+#[cfg(target_os="linux")]
+mod linux {
+    use super::*;
+    use connect_hub_domain::{SshFailureWindow, SshFailureSource, SshJournalSummary, SshGuardStatus, SshGuardChange};
+    use std::{collections::{BTreeMap,BTreeSet}, fs, io::{Read,Write,IsTerminal}, net::IpAddr,
+        os::unix::fs::{FileTypeExt,MetadataExt,PermissionsExt}, path::Path, process::Stdio, time::Duration};
+    use tokio::{io::AsyncReadExt, net::{UnixListener, UnixStream}, process::Command, time::timeout};
+
+    const DIR: &str = "/run/connect-hub-re-security";
+    const SNAPSHOT: &str = "/run/connect-hub-re-security/status.json";
+    const JAIL: &str = "/etc/fail2ban/jail.d/91-connect-hub-re-sshd.local";
+    const GUARD_DIR: &str = "/run/connect-hub-re-guard";
+    const GUARD_SOCKET: &str = "/run/connect-hub-re-guard/control.sock";
+    const F2B: &str = "/usr/bin/fail2ban-client";
+    const JOURNAL_LIMIT: usize = 50_000;
+    const FILE_LIMIT: u64 = 512 * 1024;
+
+    async fn command(exe:&str, args:&[&str], max:u64, seconds:u64) -> Option<String> {
+        timeout(Duration::from_secs(seconds), async {
+            let mut child=Command::new(exe).args(args).env_clear().env("PATH","/usr/sbin:/usr/bin:/sbin:/bin")
+                .env("LC_ALL","C").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+                .kill_on_drop(true).spawn().ok()?;
+            let mut out=Vec::new();
+            child.stdout.take()?.take(max+1).read_to_end(&mut out).await.ok()?;
+            if out.len() as u64>max || !child.wait().await.ok()?.success() {return None;}
+            String::from_utf8(out).ok()
+        }).await.ok().flatten()
+    }
+
+    fn failure_address(message:&str) -> Option<IpAddr> {
+        // Count only canonical OpenSSH failed-authentication messages, not
+        // "Invalid user" duplicates, arbitrary user input or disconnects.
+        if !["Failed password for ","Failed publickey for ","Failed keyboard-interactive/pam for "]
+            .iter().any(|prefix|message.starts_with(prefix)) {return None;}
+        let (_,tail)=message.rsplit_once(" from ")?;
+        let mut words=tail.split_ascii_whitespace();
+        let address:IpAddr=words.next()?.parse().ok()?;
+        if words.next()? != "port" || words.next()?.parse::<u16>().ok()? == 0 || words.next()? != "ssh2" {return None;}
+        Some(address)
+    }
+
+    fn summarize(data:&str, now:i64)->Option<SshJournalSummary> {
+        let mut totals=[0_u64;3];
+        let mut unique:[BTreeSet<IpAddr>;3]=Default::default();
+        let mut sources:BTreeMap<IpAddr,(u64,i64)>=BTreeMap::new();
+        let mut lines=0;
+        for line in data.lines() {
+            lines+=1;
+            if lines>JOURNAL_LIMIT {return None;}
+            let row:serde_json::Value=serde_json::from_str(line).ok()?;
+            if !matches!(row.get("_COMM").and_then(|v|v.as_str()),Some("sshd"|"sshd-session"|"sshd-auth")) {continue;}
+            let Some(message)=row.get("MESSAGE").and_then(|v|v.as_str()) else {continue;};
+            let Some(address)=failure_address(message) else {continue;};
+            let at=row.get("__REALTIME_TIMESTAMP")?.as_str()?.parse::<i64>().ok()?/1_000_000;
+            let age=now.checked_sub(at)?;
+            if !(0..=30*86400).contains(&age) {continue;}
+            for (i,duration) in [86400,7*86400,30*86400].into_iter().enumerate() {
+                if age<=duration {totals[i]+=1;unique[i].insert(address);}
+            }
+            let value=sources.entry(address).or_insert((0,at));value.0+=1;value.1=value.1.max(at);
+        }
+        let window=|i:usize|SshFailureWindow {failures:totals[i],unique_addresses:unique[i].len()};
+        let mut sources=sources.into_iter().map(|(address,(failures,last_seen))|SshFailureSource{
+            address:address.to_string(),failures,last_seen
+        }).collect::<Vec<_>>();
+        sources.sort_by(|a,b|b.last_seen.cmp(&a.last_seen).then_with(|| a.address.cmp(&b.address)));
+        sources.truncate(100);
+        Some(SshJournalSummary{day:window(0),week:window(1),month:window(2),sources,truncated:lines==JOURNAL_LIMIT})
+    }
+
+    fn stat_field<'a>(text:&'a str, field:&str)->Option<&'a str> {
+        let mut found=text.lines().filter_map(|s|s.split_once(':')).filter(|(k,_)|k.trim_start_matches([' ','\t','|','`','-'])==field);
+        let value=found.next()?.1.trim();
+        found.next().is_none().then_some(value)
+    }
+
+    fn guard_from_status(text:&str)->Option<SshGuardStatus> {
+        let current:u64=stat_field(text,"Currently banned")?.parse().ok()?;
+        let mut ips=BTreeSet::new();
+        for word in stat_field(text,"Banned IP list")?.split_ascii_whitespace() {
+            let ip:IpAddr=word.parse().ok()?;
+            if !ips.insert(ip) || ips.len()>4096 {return None;}
+        }
+        if current!=ips.len() as u64 {return None;}
+        Some(SshGuardStatus {state:"active".into(),currently_failed:Some(stat_field(text,"Currently failed")?.parse().ok()?),
+            total_failed:Some(stat_field(text,"Total failed")?.parse().ok()?),currently_banned:Some(current),
+            total_banned:Some(stat_field(text,"Total banned")?.parse().ok()?),
+            banned_addresses:ips.into_iter().map(|ip|ip.to_string()).collect(),
+            max_retry:None,find_time:None,ban_time:None,incremental:None})
+    }
+
+    fn empty_guard(state:&str)->SshGuardStatus {
+        SshGuardStatus{state:state.into(),currently_failed:None,total_failed:None,currently_banned:None,total_banned:None,
+            banned_addresses:Vec::new(),max_retry:None,find_time:None,ban_time:None,incremental:None}
+    }
+
+    async fn query_guard()->SshGuardStatus {
+        if !Path::new(F2B).is_file() {return empty_guard("not_installed");}
+        if command("/usr/bin/systemctl",&["is-active","--quiet","fail2ban.service"],4096,3).await.is_none() {
+            return if command("/usr/bin/systemctl",&["show","-p","ActiveState","--value","fail2ban.service"],4096,3).await
+                .is_some_and(|s|matches!(s.trim(),"inactive"|"failed")) {empty_guard("inactive")}else{empty_guard("unknown")};
+        }
+        let Some(text)=command(F2B,&["status","sshd"],FILE_LIMIT,4).await else {
+            return if command(F2B,&["status"],FILE_LIMIT,4).await.and_then(|s|stat_field(&s,"Jail list").map(str::to_owned))
+                .is_some_and(|s|!s.split(',').any(|n|n.trim()=="sshd")) {empty_guard("jail_inactive")}else{empty_guard("unknown")};
+        };
+        let Some(mut out)=guard_from_status(&text) else{return empty_guard("unknown");};
+        let (retry,find,ban,increment)=tokio::join!(
+            command(F2B,&["get","sshd","maxretry"],4096,4),
+            command(F2B,&["get","sshd","findtime"],4096,4),
+            command(F2B,&["get","sshd","bantime"],4096,4),
+            command(F2B,&["get","sshd","bantime.increment"],4096,4));
+        out.max_retry=retry.and_then(|s|s.trim().parse().ok());
+        out.find_time=find.and_then(|s|s.trim().parse().ok());
+        out.ban_time=ban.and_then(|s|s.trim().parse().ok());
+        out.incremental=increment.and_then(|s|match s.trim() {"True"|"true"|"1"=>Some(true),"False"|"false"|"0"|"None"=>Some(false),_=>None});
+        out
+    }
+
+    fn private_dir()->anyhow::Result<()> {
+        let m=fs::symlink_metadata(DIR)?;
+        anyhow::ensure!(m.is_dir() && m.uid()==0 && m.mode()&0o777==0o750,"security directory is not the fixed root-owned 0750 runtime directory");
+        Ok(())
+    }
+
+    pub(super) fn read_snapshot()->Option<ServerSecurityStatus> {
+        private_dir().ok()?;
+        let m=fs::symlink_metadata(SNAPSHOT).ok()?;
+        if !m.is_file() || m.uid()!=0 || m.mode()&0o777!=0o640 || m.len()>FILE_LIMIT {return None;}
+        let fd=rustix::fs::open(SNAPSHOT,rustix::fs::OFlags::RDONLY|rustix::fs::OFlags::NOFOLLOW,rustix::fs::Mode::empty()).ok()?;
+        let mut bytes=Vec::new();
+        fs::File::from(fd).take(FILE_LIMIT+1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64>FILE_LIMIT{return None;}
+        let result:ServerSecurityStatus=serde_json::from_slice(&bytes).ok()?;
+        let at=result.checked_at?;
+        if !(0..=180).contains(&crate::now().checked_sub(at)?) {
+            return Some(ServerSecurityStatus{state:"stale".into(),checked_at:Some(at),ssh:None,guard:None,guard_control_available:false});
+        }
+        (result.state=="measured").then_some(result)
+    }
+
+    pub async fn collect()->anyhow::Result<()> {
+        anyhow::ensure!(rustix::process::geteuid().is_root(),"security collection requires root");
+        private_dir()?;
+        let (logs,guard)=tokio::join!(
+            command("/usr/bin/journalctl",&["-u","ssh.service","--since","30 days ago","-n","50000","--output=json","--output-fields=MESSAGE,_COMM,__REALTIME_TIMESTAMP","--no-pager","--quiet"],32*1024*1024,15),
+            query_guard());
+        let at=crate::now();
+        let ssh=logs.and_then(|s|summarize(&s,at));
+        let result=ServerSecurityStatus {state:"measured".into(),checked_at:Some(at),ssh,guard:Some(guard),guard_control_available:false};
+        let bytes=serde_json::to_vec(&result)?;
+        anyhow::ensure!(bytes.len() as u64<=FILE_LIMIT,"security snapshot too large");
+        let mut tmp=tempfile::NamedTempFile::new_in(DIR)?;
+        tmp.write_all(&bytes)?;
+        tmp.as_file().set_permissions(fs::Permissions::from_mode(0o640))?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(SNAPSHOT)?;
+        Ok(())
+    }
+
+    fn confirm()->anyhow::Result<()> {
+        print!("Type APPLY to confirm: ");std::io::stdout().flush()?;
+        let mut line=String::new();std::io::stdin().read_line(&mut line)?;
+        anyhow::ensure!(line.trim()=="APPLY","cancelled; no change made");Ok(())
+    }
+
+    #[derive(Debug,Clone,PartialEq,Eq)]
+    struct Policy { enabled:bool, ports:String, max_retry:u32, find_time:u32, ban_time:u32, incremental:bool }
+    impl Policy {
+        fn render(&self)->String {
+            format!("[sshd]\nenabled = {}\nbackend = systemd\nport = {}\nmaxretry = {}\nfindtime = {}\nbantime = {}\nbantime.increment = {}\n",
+                self.enabled,self.ports,self.max_retry,self.find_time,self.ban_time,self.incremental)
+        }
+        fn parse(text:&str)->Option<Self> {
+            let mut lines=text.lines();
+            if lines.next()? != "[sshd]" {return None;}
+            let enabled=match lines.next()? {"enabled = true"=>true,"enabled = false"=>false,_=>return None};
+            if lines.next()? != "backend = systemd" {return None;}
+            let ports=lines.next()?.strip_prefix("port = ")?.to_owned();
+            let parsed=ports.split(',').map(str::parse::<u16>).collect::<Result<Vec<_>,_>>().ok()?;
+            if parsed.is_empty() || parsed.len()>32 || parsed.iter().any(|p|*p==0) ||
+                parsed.iter().map(u16::to_string).collect::<Vec<_>>().join(",")!=ports{return None;}
+            let max_retry=lines.next()?.strip_prefix("maxretry = ")?.parse().ok()?;
+            let find_time=lines.next()?.strip_prefix("findtime = ")?.parse().ok()?;
+            let ban_time=lines.next()?.strip_prefix("bantime = ")?.parse().ok()?;
+            let incremental=match lines.next()? {"bantime.increment = true"=>true,"bantime.increment = false"=>false,_=>return None};
+            if lines.next().is_some() || !(1..=100).contains(&max_retry) || !(1..=86400).contains(&find_time) || !(1..=604800).contains(&ban_time){return None;}
+            let value=Self{enabled,ports,max_retry,find_time,ban_time,incremental};
+            (value.render()==text).then_some(value)
+        }
+    }
+
+    fn owned_policy()->anyhow::Result<(String,Policy)> {
+        let dir=Path::new(JAIL).parent().unwrap();
+        for path in [Path::new("/etc/fail2ban"),dir] {
+            let m=fs::symlink_metadata(path)?;
+            anyhow::ensure!(m.is_dir() && m.uid()==0 && m.mode()&0o022==0,"untrusted fail2ban configuration directory");
+        }
+        let m=fs::symlink_metadata(JAIL)?;
+        anyhow::ensure!(m.is_file() && m.uid()==0 && m.mode()&0o022==0 && m.len()<4096,"not a root-owned Connect Hub SSH jail");
+        let original=fs::read_to_string(JAIL)?;
+        let policy=Policy::parse(&original).ok_or_else(||anyhow::anyhow!("existing jail is not the exact Connect Hub-managed format; no change made"))?;
+        Ok((original,policy))
+    }
+
+    fn replace_policy(bytes:&str)->anyhow::Result<()> {
+        let mut tmp=tempfile::NamedTempFile::new_in(Path::new(JAIL).parent().unwrap())?;
+        tmp.write_all(bytes.as_bytes())?;
+        tmp.as_file().set_permissions(fs::Permissions::from_mode(0o644))?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(JAIL)?; Ok(())
+    }
+
+    async fn apply_policy(original:String,policy:Policy,interactive:bool)->anyhow::Result<()> {
+        anyhow::ensure!(command("/usr/bin/systemctl",&["is-active","--quiet","fail2ban.service"],4096,4).await.is_some(),
+            "start the installed Fail2ban service locally first");
+        let candidate=policy.render();
+        if interactive {
+            println!("Only the Connect Hub-managed sshd jail will change:\n{candidate}");
+            if !policy.enabled {println!("Disabling SSH protection releases the SSH jail's bans. Other jails are not changed.");}
+            confirm()?;
+        }
+        anyhow::ensure!(owned_policy()?.0==original,"SSH jail changed while waiting for confirmation");
+        replace_policy(&candidate)?;
+        let success=command(F2B,&["-t"],FILE_LIMIT,10).await.is_some() &&
+            command(F2B,&["reload","--if-exists","sshd"],FILE_LIMIT,15).await.is_some();
+        let actual=query_guard().await;
+        let verified=if policy.enabled {actual.state=="active" && actual.max_retry==Some(policy.max_retry.into()) &&
+            actual.find_time==Some(policy.find_time.into()) && actual.ban_time==Some(policy.ban_time.into()) &&
+            actual.incremental==Some(policy.incremental)} else {actual.state=="jail_inactive"};
+        if !success || !verified {
+            replace_policy(&original)?;
+            anyhow::ensure!(command(F2B,&["reload","--if-exists","sshd"],FILE_LIMIT,15).await.is_some(),
+                "new SSH policy rejected; original configuration restored, but SSH jail reload must be checked locally");
+            anyhow::bail!("new SSH policy was not verified; original configuration restored");
+        }
+        if interactive {println!("SSH jail policy applied and verified.");}
+        Ok(())
+    }
+    pub async fn maintain(action:GuardAction)->anyhow::Result<()> {
+        anyhow::ensure!(rustix::process::geteuid().is_root(),"SSH guard maintenance requires root");
+        anyhow::ensure!(std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && std::io::stderr().is_terminal(),"SSH guard maintenance requires a trusted interactive terminal");
+        let change=match action {
+            GuardAction::Ban{address}=>SshGuardChange::Ban{address},
+            GuardAction::Unban{address}=>SshGuardChange::Unban{address},
+            GuardAction::Configure{max_retry,find_time,ban_time,incremental}=>SshGuardChange::Configure{max_retry,find_time,ban_time,incremental},
+            GuardAction::Enable=>SshGuardChange::Enable,
+            GuardAction::Disable=>SshGuardChange::Disable,
+        };
+        change_guard(change,true).await?;
+        Ok(())
+    }
+
+    async fn change_guard(action:SshGuardChange,interactive:bool)->anyhow::Result<SshGuardStatus> {
+        // Web control is explicitly enabled only for the exact root-owned
+        // Connect Hub-managed jail. External jail configuration is never adopted.
+        if !interactive {owned_policy()?;}
+        for path in ["/etc/fail2ban","/etc/fail2ban/jail.d"] {
+            let m=fs::symlink_metadata(path)?;
+            anyhow::ensure!(m.is_dir() && m.uid()==0 && m.mode()&0o022==0,"untrusted fail2ban configuration directory");
+        }
+        // Fixed root-owned lock serializes the web service and local terminal.
+        let fd=rustix::fs::open("/etc/fail2ban/jail.d/.connect-hub-re-guard.lock",
+            rustix::fs::OFlags::CREATE|rustix::fs::OFlags::WRONLY|rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::RUSR|rustix::fs::Mode::WUSR)?;
+        let lock=fs::File::from(fd);
+        let m=lock.metadata()?;
+        anyhow::ensure!(m.is_file() && m.uid()==0 && m.mode()&0o077==0,"invalid SSH guard maintenance lock");
+        rustix::fs::flock(&lock,rustix::fs::FlockOperation::NonBlockingLockExclusive)
+            .map_err(|_|anyhow::anyhow!("another SSH guard operation is active"))?;
+        match action {
+            SshGuardChange::Ban{address}|SshGuardChange::Unban{address}=>{
+                let ban=matches!(action,SshGuardChange::Ban{..});
+                let address=address.to_canonical();
+                anyhow::ensure!(!matches!(address,IpAddr::V4(v) if v.is_broadcast()) && !address.is_unspecified() && !address.is_multicast() && (!ban || !address.is_loopback()),
+                    "enter a specific remote unicast IP");
+                anyhow::ensure!(query_guard().await.state=="active","SSH jail is not active");
+                let verb=if ban {"banip"}else{"unbanip"};let ip=address.to_string();
+                if interactive {
+                    println!("SSH jail: {verb} {ip}. Check that this is not your current management address.");
+                    confirm()?;
+                }
+                anyhow::ensure!(command(F2B,&["set","sshd",verb,&ip],4096,10).await.is_some(),"Fail2ban rejected the operation");
+                let status=query_guard().await;
+                anyhow::ensure!(status.state=="active" && status.banned_addresses.contains(&ip)==ban,"could not verify the actual SSH ban state");
+                if interactive {println!("SSH ban state verified.");}
+                return Ok(status);
+            }
+            SshGuardChange::Configure{max_retry,find_time,ban_time,incremental}=>{
+                anyhow::ensure!((1..=100).contains(&max_retry) && (1..=86400).contains(&find_time) &&
+                    (1..=604800).contains(&ban_time),"SSH guard parameters out of range");
+                let (original,mut policy)=owned_policy()?;
+                anyhow::ensure!(policy.enabled,"enable the managed SSH jail before changing parameters");
+                policy.max_retry=max_retry;policy.find_time=find_time;policy.ban_time=ban_time;policy.incremental=incremental;
+                apply_policy(original,policy,interactive).await?;
+            }
+            SshGuardChange::Enable|SshGuardChange::Disable=>{
+                let (original,mut policy)=owned_policy()?;
+                policy.enabled=matches!(action,SshGuardChange::Enable);
+                apply_policy(original,policy,interactive).await?;
+            }
+        }
+        Ok(query_guard().await)
+    }
+
+    fn control_dir()->anyhow::Result<crate::local_worker::Account> {
+        let panel=crate::local_worker::account("connect-hub-re").map_err(anyhow::Error::msg)?;
+        let m=fs::symlink_metadata(GUARD_DIR)?;
+        anyhow::ensure!(m.is_dir() && m.uid()==0 && m.gid()==panel.gid && m.mode()&0o777==0o750,
+            "SSH guard control directory is not root-owned and private");
+        Ok(panel)
+    }
+    pub(super) fn control_socket()->anyhow::Result<crate::local_worker::Account> {
+        let panel=control_dir()?;
+        let m=fs::symlink_metadata(GUARD_SOCKET)?;
+        anyhow::ensure!(m.file_type().is_socket() && m.uid()==0 && m.gid()==panel.gid && m.mode()&0o777==0o660,
+            "SSH guard control socket is not root-owned and private");
+        Ok(panel)
+    }
+    type GuardReply=Result<SshGuardStatus,String>;
+    async fn read_change(stream:&mut UnixStream)->anyhow::Result<SshGuardChange> {
+        let len=stream.read_u32().await? as usize;
+        anyhow::ensure!((1..=1024).contains(&len),"invalid SSH guard request size");
+        let mut bytes=vec![0;len];stream.read_exact(&mut bytes).await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    pub async fn serve_guard()->anyhow::Result<()> {
+        anyhow::ensure!(rustix::process::geteuid().is_root(),"SSH guard service requires root");
+        let panel=control_dir()?;
+        anyhow::ensure!(crate::local_worker::egid()==panel.gid,"SSH guard service requires the dedicated panel group");
+        owned_policy()?;
+        // Never unlink an existing socket or use a caller-provided path.
+        anyhow::ensure!(fs::symlink_metadata(GUARD_SOCKET).is_err(),"SSH guard control socket already exists");
+        let listener=UnixListener::bind(GUARD_SOCKET)?;
+        fs::set_permissions(GUARD_SOCKET,fs::Permissions::from_mode(0o660))?;
+        let _socket=crate::local_worker::SocketGuard::new(GUARD_SOCKET).map_err(anyhow::Error::msg)?;
+        control_socket()?;
+        let mut stop=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        loop {
+            let (mut stream,_)=tokio::select!{
+                biased;
+                _=stop.recv()=>return Ok(()),
+                incoming=listener.accept()=>incoming?,
+            };
+            let Ok(peer)=stream.peer_cred() else{continue;};
+            if peer.uid()!=panel.uid || peer.gid()!=panel.gid {continue;}
+            let Ok(Ok(change))=timeout(Duration::from_secs(2),read_change(&mut stream)).await else{continue;};
+            // Sequential actions, one typed change per connection, no shell,
+            // arbitrary executable/arguments/path or other jail.
+            let reply:GuardReply=change_guard(change,false).await.map_err(|e|e.to_string());
+            let _=timeout(Duration::from_secs(2),crate::local_worker::write_frame(&mut stream,&reply)).await;
+        }
+    }
+
+    pub async fn request_guard(change:SshGuardChange)->anyhow::Result<SshGuardStatus> {
+        let panel=control_socket()?;
+        anyhow::ensure!(crate::local_worker::euid()==panel.uid && crate::local_worker::egid()==panel.gid,
+            "SSH guard control is available only to the installed panel account");
+        let mut stream=timeout(Duration::from_secs(3),UnixStream::connect(GUARD_SOCKET)).await??;
+        let peer=stream.peer_cred()?;
+        anyhow::ensure!(peer.uid()==0 && peer.gid()==panel.gid,"SSH guard control peer identity mismatch");
+        timeout(Duration::from_secs(2),crate::local_worker::write_frame(&mut stream,&change)).await?
+            .map_err(anyhow::Error::msg)?;
+        let result=timeout(Duration::from_secs(60),crate::local_worker::read_frame::<GuardReply>(&mut stream)).await?
+            .map_err(anyhow::Error::msg)?;
+        result.map_err(anyhow::Error::msg)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn journal_counts_only_verified_ssh_failure_records() {
+            let now=2_000_000_000_i64;
+            let record=|comm:&str,msg:&str,age:i64|serde_json::json!({"_COMM":comm,"MESSAGE":msg,"__REALTIME_TIMESTAMP":((now-age)*1_000_000).to_string()}).to_string();
+            let rows=[
+                record("sshd","Failed password for invalid user x from 192.0.2.1 port 123 ssh2",1),
+                record("sshd-session","Failed publickey for y from 2001:db8::1 port 45 ssh2: ED25519 SHA256:abc",5*86400),
+                record("sshd","Failed password for x from 192.0.2.1 port 789 ssh2",14*86400),
+                record("sshd","Invalid user x from 192.0.2.1 port 12",1),
+                record("logger","Failed password for x from 192.0.2.2 port 123 ssh2",1),
+                record("sshd","Failed password for x from bad port 123 ssh2",1),
+            ].join("\n");
+            let s=summarize(&rows,now).unwrap();
+            assert_eq!((s.day.failures,s.week.failures,s.month.failures),(1,2,3));
+            assert_eq!((s.day.unique_addresses,s.week.unique_addresses,s.month.unique_addresses),(1,2,2));
+            assert_eq!(s.sources[0].address,"192.0.2.1");
+            assert!(!serde_json::to_string(&s).unwrap().contains("invalid user"));
+        }
+        #[test]
+        fn strict_fail2ban_status_and_managed_policy() {
+            let text="Status for the jail: sshd\n|- Filter\n|  |- Currently failed: 2\n|  `- Total failed: 5\n`- Actions\n   |- Currently banned: 1\n   |- Total banned: 3\n   `- Banned IP list: 192.0.2.1\n";
+            let out=guard_from_status(text).unwrap();
+            assert_eq!(out.banned_addresses,vec!["192.0.2.1"]);assert_eq!(out.total_failed,Some(5));
+            assert!(guard_from_status(&text.replace("Currently banned: 1","Currently banned: 2")).is_none());
+            let p=Policy{enabled:true,ports:"22,2222".into(),max_retry:5,find_time:600,ban_time:600,incremental:false};
+            assert_eq!(Policy::parse(&p.render()),Some(p.clone()));
+            assert!(Policy::parse(&(p.render()+"[other]\n")).is_none());
+        }
+    }
+}
+
+#[cfg(target_os="linux")]
+pub use linux::{collect,maintain,serve_guard,request_guard};

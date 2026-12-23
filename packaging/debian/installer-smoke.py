@@ -59,6 +59,10 @@ subprocess.check_call(["systemctl", "is-enabled", "--quiet", service])
 assert not Path("/var/lib/connect-hub-re.swap").exists()
 assert not Path("/etc/sysctl.d/91-connect-hub-re-bbr.conf").exists()
 assert not Path("/etc/fail2ban/jail.d/91-connect-hub-re-sshd.local").exists()
+if Path("/usr/lib/systemd/system/connect-hub-re-security.timer").exists():
+    subprocess.check_call(["systemctl", "is-enabled", "--quiet", "connect-hub-re-security.timer"])
+    assert subprocess.run(["systemctl","is-active","--quiet","connect-hub-re-guard.service"]).returncode != 0
+    assert subprocess.run(["systemctl","is-enabled","--quiet","connect-hub-re-guard.service"]).returncode != 0
 origin = "http://127.0.0.1:18080"
 for _ in range(2):
     opener = urllib.request.build_opener(

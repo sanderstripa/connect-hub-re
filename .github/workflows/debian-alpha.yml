@@ -54,6 +54,23 @@ jobs:
               useradd --system --user-group --no-create-home --shell /usr/sbin/nologin re-fixture
               runuser -u re-fixture -- env CONNECT_HUB_RE_DISPOSABLE_CI=1 python3 /smoke.py
             '
+      - name: Verify real SSH security monitoring and explicit Fail2ban guard control
+        run: |
+          docker build -t connect-hub-re-security-test - <<'DOCKER'
+          FROM connect-hub-re-test
+          RUN apt-get update && apt-get install -y --no-install-recommends openssh-server openssh-client fail2ban python3-systemd iptables nftables && rm -rf /var/lib/apt/lists/*
+          DOCKER
+          box=re-security-test
+          docker run -d --name "$box" --privileged --cgroupns=private --network none \
+            --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" \
+            -v "$PWD/packaging/debian:/packaging:ro" connect-hub-re-security-test /sbin/init
+          trap 'docker exec "$box" journalctl -u connect-hub-re-security.service -u fail2ban -u ssh --no-pager || true; docker rm -f "$box" || true' EXIT
+          for i in {1..20}; do
+            docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec "$box" systemctl disable --now caddy.service || true
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /packaging/security-smoke.py
       - name: Verify the native private mTLS tunnel on two independent Debian hosts
         run: python3 packaging/tests/private-tunnel-two-hosts.py out/connect-hub-re_amd64.deb
       - name: Validate the production ACME configuration with Debian Caddy

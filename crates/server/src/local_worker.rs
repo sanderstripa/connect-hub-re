@@ -8,7 +8,7 @@ const PANEL:&str="connect-hub-re";
 pub(crate) const MAX_FRAME:usize=2*1024*1024;
 #[derive(Clone, Copy)]
 pub(crate) struct Account { pub uid:u32, pub gid:u32 }
-fn account(name:&str)->Result<Account>{
+pub(crate) fn account(name:&str)->Result<Account>{
     // Debian package accounts are local, created explicitly by the operator.
     // No NSS/network lookup or caller-supplied identity.
     let f=std::fs::File::open("/etc/passwd").map_err(|_|"cannot read local worker accounts")?;

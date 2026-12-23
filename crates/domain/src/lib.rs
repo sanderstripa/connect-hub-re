@@ -847,3 +847,64 @@ pub struct HttpsCertificateStatus {
     pub verify_code: Option<u32>,
     pub certificate: Option<HttpsLeafCertificate>,
 }
+
+/// Measured SSH authentication failures in the local journal (not a network scan).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SshFailureWindow {
+    pub failures: u64,
+    pub unique_addresses: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshFailureSource {
+    pub address: String,
+    pub failures: u64,
+    pub last_seen: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshJournalSummary {
+    pub day: SshFailureWindow,
+    pub week: SshFailureWindow,
+    pub month: SshFailureWindow,
+    pub sources: Vec<SshFailureSource>,
+    /// True if the bounded journal query hit its maximum record count.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshGuardStatus {
+    /// active, inactive, jail_inactive, not_installed, unknown
+    pub state: String,
+    pub currently_failed: Option<u64>,
+    pub total_failed: Option<u64>,
+    pub currently_banned: Option<u64>,
+    pub total_banned: Option<u64>,
+    pub banned_addresses: Vec<String>,
+    pub max_retry: Option<u64>,
+    pub find_time: Option<u64>,
+    pub ban_time: Option<i64>,
+    pub incremental: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerSecurityStatus {
+    /// measured, unavailable, stale
+    pub state: String,
+    pub checked_at: Option<i64>,
+    pub ssh: Option<SshJournalSummary>,
+    pub guard: Option<SshGuardStatus>,
+    #[serde(default)]
+    pub guard_control_available: bool,
+}
+
+/// An explicit, bounded action on the local Connect Hub-managed SSH jail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag="action",rename_all="snake_case",deny_unknown_fields)]
+pub enum SshGuardChange {
+    Ban { address: std::net::IpAddr },
+    Unban { address: std::net::IpAddr },
+    Configure { max_retry:u32, find_time:u32, ban_time:u32, incremental:bool },
+    Enable,
+    Disable,
+}

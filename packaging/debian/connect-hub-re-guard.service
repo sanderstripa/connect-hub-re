@@ -1,0 +1,35 @@
+[Unit]
+Description=Connect Hub Rust Edition explicitly authorized SSH jail control
+After=fail2ban.service
+Before=connect-hub-re.service
+PartOf=connect-hub-re.service
+ConditionPathExists=/etc/fail2ban/jail.d/91-connect-hub-re-sshd.local
+
+[Service]
+Type=exec
+User=root
+Group=connect-hub-re
+RuntimeDirectory=connect-hub-re-guard
+RuntimeDirectoryMode=0750
+ExecStart=/usr/lib/connect-hub-re/connect-hub serve-ssh-guard
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=90s
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/etc/fail2ban/jail.d
+
+[Install]
+WantedBy=connect-hub-re.service

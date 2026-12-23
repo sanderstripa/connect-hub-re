@@ -1,0 +1,26 @@
+[Unit]
+Description=Connect Hub Rust Edition private SSH security observation
+PartOf=connect-hub-re.service
+
+[Service]
+Type=oneshot
+User=root
+Group=connect-hub-re
+RuntimeDirectory=connect-hub-re-security
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/lib/connect-hub-re/connect-hub security-collect
+TimeoutStartSec=40s
+UMask=0027
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX

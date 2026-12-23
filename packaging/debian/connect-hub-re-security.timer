@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh private SSH security observations
+PartOf=connect-hub-re.service
+
+[Timer]
+OnActiveSec=1s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=connect-hub-re-security.service
+
+[Install]
+WantedBy=connect-hub-re.service

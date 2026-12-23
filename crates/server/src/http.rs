@@ -272,6 +272,8 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/maintenance/components", get(component_inventory))
         .route("/maintenance/os-plan",get(os_upgrade_plan))
         .route("/maintenance/https-certificate",get(https_certificate_status))
+        .route("/security/status",get(server_security_status))
+        .route("/security/guard",post(server_security_guard).layer(DefaultBodyLimit::max(1024)))
         .route("/network/local", get(local_network))
         .route("/network/geodata",get(xray_geodata))
         .route("/network/xray-peer",get(xray_private_peer))
@@ -512,6 +514,26 @@ async fn os_upgrade_plan(State(s): State<Arc<AppState>>, headers: HeaderMap) -> 
         Ok::<_,ApiError>(Json(crate::apt_plan::plan().await))
     });
     task.await.map_err(|_|ApiError::internal())?
+}
+
+async fn server_security_status(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Json<connect_hub_domain::ServerSecurityStatus>, ApiError> {
+    identity(&s, &headers).await?;
+    Ok(Json(crate::security::status()))
+}
+
+async fn server_security_guard(State(s): State<Arc<AppState>>, headers: HeaderMap,
+    Json(change):Json<connect_hub_domain::SshGuardChange>) -> Result<Json<connect_hub_domain::SshGuardStatus>, ApiError> {
+    authorize_write(&s, &headers).await?;
+    #[cfg(target_os="linux")]
+    {
+        let task=tokio::spawn(async move{
+            let _slot=s.maintenance_slot.try_acquire().map_err(|_|ApiError(StatusCode::TOO_MANY_REQUESTS,"maintenance check is busy".into()))?;
+            crate::security::request_guard(change).await.map(Json).map_err(|e|ApiError(StatusCode::CONFLICT,e.to_string()))
+        });
+        task.await.map_err(|_|ApiError::internal())?
+    }
+    #[cfg(not(target_os="linux"))]
+    {let _=change;Err(ApiError(StatusCode::CONFLICT,"SSH guard is not available on this host".into()))}
 }
 
 async fn https_certificate_status(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Json<connect_hub_domain::HttpsCertificateStatus>, ApiError> {

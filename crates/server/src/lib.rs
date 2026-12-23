@@ -51,3 +51,5 @@ mod observed_usage;
 
 #[cfg(target_os="linux")]
 mod local_worker;
+
+pub mod security;

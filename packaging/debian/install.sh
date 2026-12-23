@@ -19,7 +19,8 @@ install.sh --sha256 HASH (--package FILE | --artifact-id ID | --url RELEASE_URL)
 
 The panel stays on 127.0.0.1, with its own fresh database. Use an SSH tunnel
 to access it. It does not import, replace or stop any existing panel.
---bbr and --swap-gib change host settings. --fail2ban sets up SSH protection.
+--bbr and --swap-gib change host settings. --fail2ban sets up SSH protection
+and private panel control only for a newly managed SSH jail.
 Private CI artifact downloads use a GitHub token with Actions read access.
 HELP
 }
@@ -70,6 +71,7 @@ if ((guided)); then
     case ${answer,,} in y|yes|д|да) bbr=1;; esac
     read -r -p 'Подкачка в ГиБ: 0 / 1 / 2 / 4 / 8 [0]: ' answer </dev/tty
     case ${answer:-0} in 0|1|2|4|8) swap=${answer:-0};; *) die "выбери 0, 1, 2, 4 или 8";; esac
+    printf 'Для новой собственной защиты SSH будет доступно управление из панели.\n'
     read -r -p 'Установить Fail2ban для SSH? [д/Н]: ' answer </dev/tty
     case ${answer,,} in y|yes|д|да) fail2ban=1;; esac
     hint=
@@ -298,6 +300,7 @@ if ((swap)); then
     fi
 fi
 if ((fail2ban)); then
+    managed_ssh_jail=0
     [[ -x /usr/sbin/sshd ]] || die "SSH-сервер не найден; Fail2ban для SSH не настраиваю"
     if command -v fail2ban-client >/dev/null && fail2ban-client status sshd >/dev/null 2>&1; then
         printf 'Активный SSH jail уже существует, не меняю его.\n'
@@ -306,7 +309,7 @@ if ((fail2ban)); then
         [[ ! -e $jail && ! -L $jail ]] || die "не перезаписываю существующий jail"
         ssh_ports=$(/usr/sbin/sshd -T | awk '$1=="port" {print $2}' | sort -un | paste -sd, -)
         [[ $ssh_ports =~ ^[0-9]+(,[0-9]+)*$ ]] || die "порты SSH определить не удалось"
-        printf '[sshd]\nenabled = true\nbackend = systemd\nport = %s\n' "$ssh_ports" >"$work/sshd.local"
+        printf '[sshd]\nenabled = true\nbackend = systemd\nport = %s\nmaxretry = 5\nfindtime = 600\nbantime = 600\nbantime.increment = false\n' "$ssh_ports" >"$work/sshd.local"
         # Install the journal backend config before package post-install starts the service.
         install -D -m 0644 "$work/sshd.local" "$jail"
         setup_fail2ban() {
@@ -327,7 +330,17 @@ if ((fail2ban)); then
             if command -v fail2ban-client >/dev/null; then fail2ban-client reload || true; fi
             die "Fail2ban не применил защиту SSH; новый файл удалён"
         fi
+        managed_ssh_jail=1
     fi
     systemctl enable fail2ban
     printf 'Fail2ban защищает SSH, не веб-панель.\n'
+    # The explicit --fail2ban choice authorizes the panel only for a newly managed SSH jail.
+    if ((managed_ssh_jail)) && [[ -f /usr/lib/systemd/system/connect-hub-re-guard.service ]]; then
+        systemctl enable --now connect-hub-re-guard.service
+    fi
+fi
+
+# The private read-only security observer is part of the panel; it never alters SSH or Fail2ban.
+if [[ -f /usr/lib/systemd/system/connect-hub-re-security.timer ]]; then
+    systemctl enable --now connect-hub-re-security.timer
 fi
