@@ -368,6 +368,6 @@ fn SystemStrip(metrics:RwSignal<Option<HostMetrics>>)->impl IntoView{
             <div><small>"Память"</small><strong>{move||metrics.get().and_then(|s|s.panel_rss_bytes).map(bytes).unwrap_or_else(||"—".into())}</strong></div>
             <div><small>"Потоки"</small><strong>{move||metrics.get().and_then(|s|s.panel_threads).map(|n|n.to_string()).unwrap_or_else(||"—".into())}</strong></div>
         </div></div>
-        <div><h3><crate::icons::Icon name="global"/>"Адрес панели"</h3><button type="button" class="dashed" on:click=move|_|ip_visible.update(|v|*v=!*v)>{move||if ip_visible.get(){view!{<crate::icons::Icon name="eye-invisible"/>{address.clone()}}.into_any()}else{view!{<crate::icons::Icon name="eye"/>"Показать адрес"}.into_any()}}</button></div>
+        <div><h3><crate::icons::Icon name="global"/>"Адрес панели"</h3><button type="button" class="dashed" on:click=move|_|ip_visible.update(|v|*v=!*v)>{move||if ip_visible.get(){view!{<crate::icons::Icon name="eye"/>{address.clone()}}.into_any()}else{view!{<crate::icons::Icon name="eye-invisible"/>"Показать адрес"}.into_any()}}</button></div>
     </section>}
 }
