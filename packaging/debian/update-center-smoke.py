@@ -70,7 +70,7 @@ assert "github.com" in Path("/etc/hosts").read_text()
 # No external APT sources; check reports APT unavailable independently.
 source_root=Path("/etc/apt/sources.list.d")
 for i,p in enumerate([Path("/etc/apt/sources.list"),*source_root.glob("*.list"),*source_root.glob("*.sources")]):
-    if p.exists() or p.is_symlink():p.rename(root/f"source-{i}")
+    if p.exists() or p.is_symlink():shutil.move(str(p),str(root/f"source-{i}"))
 
 latest="/sanderstripa/connect-hub-re/releases/latest/download/SHA256SUMS"
 manifest="/sanderstripa/connect-hub-re/releases/download/v1.0.1/SHA256SUMS"
