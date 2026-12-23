@@ -74,7 +74,13 @@ mod linux {
         let (_,tail)=message.rsplit_once(" from ")?;
         let mut words=tail.split_ascii_whitespace();
         let address:IpAddr=words.next()?.parse().ok()?;
-        if words.next()? != "port" || words.next()?.parse::<u16>().ok()? == 0 || words.next()? != "ssh2" {return None;}
+        if words.next()? != "port" || words.next()?.parse::<u16>().ok()? == 0 {return None;}
+        // OpenSSH adds a colon before the public-key algorithm/fingerprint.
+        match words.next()? {
+            "ssh2" => (),
+            "ssh2:" if message.starts_with("Failed publickey for ") && words.next().is_some() => (),
+            _ => return None,
+        }
         Some(address)
     }
 

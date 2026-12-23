@@ -318,16 +318,29 @@ if ((fail2ban)); then
                 apt-get install -y --no-install-recommends fail2ban python3-systemd || return
             fi
             fail2ban-client -t || return
+            local attempt ready=0
             if systemctl is-active --quiet fail2ban; then
-                fail2ban-client reload || return
+                # Type=simple can be active before the server creates its socket.
+                for ((attempt=0; attempt<20; attempt++)); do
+                    if timeout 3s fail2ban-client ping >/dev/null 2>&1; then ready=1; break; fi
+                    sleep 1
+                done
+                ((ready)) || return 1
+                fail2ban-client reload --if-exists sshd || return
             else
                 systemctl start fail2ban || return
             fi
-            fail2ban-client status sshd
+            # The jail itself may be initialized after systemctl start returns.
+            # Do not roll back a valid configuration while Fail2ban is starting.
+            for ((attempt=0; attempt<20; attempt++)); do
+                if timeout 3s fail2ban-client status sshd 2>/dev/null; then return 0; fi
+                sleep 1
+            done
+            return 1
         }
         if ! setup_fail2ban; then
             rm -f -- "$jail"
-            if command -v fail2ban-client >/dev/null; then fail2ban-client reload || true; fi
+            if command -v fail2ban-client >/dev/null; then fail2ban-client reload --if-exists sshd || true; fi
             die "Fail2ban не применил защиту SSH; новый файл удалён"
         fi
         managed_ssh_jail=1
