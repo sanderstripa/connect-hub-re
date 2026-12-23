@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.repository == 'sanderstripa/connect-hub-re' && github.event.before == 'b16a6d3c578d2f67d822383fd9e409938443366d'
+    if: github.repository == 'sanderstripa/connect-hub-re' && github.event.before == 'b0aad4a0f6c2d833bebe4103b2193edc3a5a753d'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -19,9 +19,9 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: sanderstripa/connect-hub-re
-      CANDIDATE: b16a6d3c578d2f67d822383fd9e409938443366d
-      DEBIAN_RUN: '51269051828'
-      RUST_RUN: '51269051718'
+      CANDIDATE: b0aad4a0f6c2d833bebe4103b2193edc3a5a753d
+      DEBIAN_RUN: '51269474187'
+      RUST_RUN: '51269474215'
       GUIDE_SHA: 0d322e473349b4fbbb5f47f2ae1f75722760e8353b5df7cde80cfc4f66104614
     steps:
       - uses: actions/checkout@v4

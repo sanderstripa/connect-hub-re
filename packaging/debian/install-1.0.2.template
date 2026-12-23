@@ -23,9 +23,9 @@ flock -n 8 || die 'установщик RE уже запущен'
 # Exact verified bytes of the stable public release. The source stamp is
 # independent of the version and must match the package tested in Debian CI.
 release_version=1.0.2
-source_rev=b16a6d3c578d2f67d822383fd9e409938443366d
+source_rev=b0aad4a0f6c2d833bebe4103b2193edc3a5a753d
 package_sha=__PACKAGE_SHA__
-guided_rev=b16a6d3c578d2f67d822383fd9e409938443366d
+guided_rev=b0aad4a0f6c2d833bebe4103b2193edc3a5a753d
 guided_sha=0d322e473349b4fbbb5f47f2ae1f75722760e8353b5df7cde80cfc4f66104614
 
 stage=$(mktemp -d /var/tmp/connect-hub-re-install.XXXXXXXX)
