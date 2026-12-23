@@ -76,7 +76,7 @@ known_file "$fragment" 0:644 50458bb311ad8bd019308ccd86f4bff6270c09074329b722631
     known_file /usr/lib/systemd/system/connect-hub-re-https.service 0:644 dd719a12b51a91bf8443b1ba90b7d9a2bba685d420e9773bf4cf4ceebecb6223 &&
     known_file "$xray_dropin" 0:644 45fad884bbafff98cd9d9f8e686d5db98bef9a0667ec4a4a637230d1f503db77 &&
     known_file "$app/xray" 0:755 e87bce586acdb9136aa5b1f1d9c8db9f1ea1d145b6d86368c7f6f662f9f6a66d &&
-    known_file "$app/render-https.sh" 0:755 bd2053997c0a7357803fe6f529599b77fd87bfb3502ca06887db61acd6435a29 &&
+    known_file "$app/render-https.sh" 0:755 07604b9603ceb503f15d02b56c3ac7100c9decc2fe8de479b92180aaa93311d4 &&
     known_file "$app/connect-hub-re-hy2.service" 0:644 63b6b4fb982e80f86bbfaa9fef7c385edc2a4bfdaa137f4cf33926f1cfc6aa06 || die 'неизвестный шаблон или исполняемый файл'
 [[ -d $dropdir && ! -L $dropdir && $(stat -c '%u:%a' "$dropdir") == 0:755 ]] || die 'неизвестный каталог переопределений'
 for path in "$policy_dir" "$app/shoes" "$dropin" "$worker_unit" "$worker_dropdir" "/run/$worker_name"; do

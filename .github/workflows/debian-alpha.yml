@@ -36,8 +36,8 @@ jobs:
         run: |
           bash -n packaging/debian/install.sh
           bash -n packaging/debian/update.sh
-          bash packaging/debian/build.sh target/release/connect-hub crates/web/dist "1.0.0" out
-          test "$(dpkg-deb -f out/connect-hub-re_amd64.deb Version)" = 1.0.0
+          bash packaging/debian/build.sh target/release/connect-hub crates/web/dist "1.0.1" out
+          test "$(dpkg-deb -f out/connect-hub-re_amd64.deb Version)" = 1.0.1
           test "$(dpkg-deb --fsys-tarfile out/connect-hub-re_amd64.deb | tar -xOf - ./usr/share/connect-hub-re/BUILD_SOURCE)" = "$GITHUB_SHA"
           (cd out && sha256sum -c SHA256SUMS)
       - name: Verify install, login and restart in a fresh Debian 13 container
@@ -110,7 +110,7 @@ jobs:
           box=re-update-center-test
           trap 'docker exec "$box" journalctl -u connect-hub-re-updates.service --no-pager || true; docker rm -f "$box" || true; rm -rf "$fixture"' EXIT
           dpkg-deb -R out/connect-hub-re_amd64.deb "$fixture/package"
-          sed -i 's/^Version:.*/Version: 1.0.1/' "$fixture/package/DEBIAN/control"
+          sed -i 's/^Version:.*/Version: 1.0.2/' "$fixture/package/DEBIAN/control"
           dpkg-deb --root-owner-group --build "$fixture/package" "$fixture/connect-hub-re_amd64.deb"
           curl -fsSL https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o "$fixture/xray.zip"
           echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $fixture/xray.zip" | sha256sum --check
@@ -134,7 +134,7 @@ jobs:
             "$stage/before/usr/lib/systemd/system/connect-hub-re.service"
           dpkg-deb --root-owner-group --build "$stage/before" out/fixture-before.deb
           dpkg-deb -R out/connect-hub-re_amd64.deb "$stage/broken"
-          sed -i 's/^Version:.*/Version: 1.0.0+testfailed/' "$stage/broken/DEBIAN/control"
+          sed -i 's/^Version:.*/Version: 1.0.1+testfailed/' "$stage/broken/DEBIAN/control"
           rm -- "$stage/broken/usr/share/connect-hub-re/web/index.html"
           dpkg-deb --root-owner-group --build "$stage/broken" out/fixture-broken.deb
           docker run -d --name re-update-test --privileged --cgroupns=private --network none \
@@ -164,6 +164,24 @@ jobs:
           # do not run its system-wide service in this isolated test.
           docker exec re-guided-test systemctl disable --now caddy.service || true
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_GUIDED_UPGRADE=1 -e CONNECT_HUB_RE_CI_NO_CADDY_PACKAGE=1 re-guided-test python3 /packaging/guided-smoke.py
+      - name: Verify installed HTTPS for a distinct static IPv4 without SNI
+        run: |
+          box=re-ip-https-test
+          docker run -d --name "$box" --privileged --cgroupns=private --network none \
+            --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" \
+            -v "$PWD/packaging/debian:/packaging:ro" connect-hub-re-test /sbin/init
+          trap 'docker logs "$box" || true; docker rm -f "$box" || true' EXIT
+          for i in {1..20}; do
+            docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec "$box" systemctl disable --now caddy.service || true
+          docker exec "$box" ip addr add 192.0.2.10/32 dev lo
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_HOST=192.0.2.10 \
+            "$box" python3 /packaging/guided-smoke.py
+          docker exec "$box" curl --noproxy '*' -fsS --cacert /var/lib/connect-hub-re/tls/cert.pem \
+            --connect-to 192.0.2.10:18443:127.0.0.1:18443 https://192.0.2.10:18443/api/v1/health
+          echo 'Static IP HTTPS: real no-SNI loopback health and verified client login succeeded'
       - name: Build exact previous schema and exercise real schema-changing HTTPS upgrade
         run: |
           legacy_rev=340e280131b16d0d112b147c3b25e6743188a49e
@@ -183,7 +201,7 @@ jobs:
           # Actual new binary, but an invalid origin that is rejected after
           # storage has opened and migrated. Only this fixture is malformed.
           dpkg-deb -R out/connect-hub-re_amd64.deb "$stage/schema-broken"
-          sed -i 's/^Version:.*/Version: 1.0.0+schemafailed/' "$stage/schema-broken/DEBIAN/control"
+          sed -i 's/^Version:.*/Version: 1.0.1+schemafailed/' "$stage/schema-broken/DEBIAN/control"
           sed -i '/^ExecStart=/s/$/ --origin http:\/\/invalid.fixture.invalid/' "$stage/schema-broken/usr/lib/systemd/system/connect-hub-re.service"
           dpkg-deb --root-owner-group --build "$stage/schema-broken" out/fixture-schema-broken.deb
           docker run -d --name "$box" --privileged --cgroupns=private --network none \
@@ -689,7 +707,7 @@ jobs:
         run: |
           install -m 0644 packaging/debian/install.sh out/install-guided.sh
           (cd out && sha256sum connect-hub-re_amd64.deb install-guided.sh > SHA256SUMS)
-      - name: Upload verified 1.0.0 package
+      - name: Upload verified 1.0.1 candidate package
         id: artifact
         uses: actions/upload-artifact@v4
         with:
@@ -706,7 +724,7 @@ jobs:
         run: |
           sha=$(awk '$2=="connect-hub-re_amd64.deb" {print $1}' out/SHA256SUMS)
           installer_sha=$(sha256sum install.sh | cut -d' ' -f1)
-          printf '### Verified Debian 13 amd64 package 1.0.0\n\n' >> "$GITHUB_STEP_SUMMARY"
+          printf '### Verified Debian 13 amd64 candidate package 1.0.1\n\n' >> "$GITHUB_STEP_SUMMARY"
           printf '%s\n' 'Run from an interactive root SSH session. No GitHub token or manual archive.' '```bash' >> "$GITHUB_STEP_SUMMARY"
           printf 'bash <(curl -fsSL https://raw.githubusercontent.com/%s/%s/install.sh)\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           printf '%s\n' '```' >> "$GITHUB_STEP_SUMMARY"

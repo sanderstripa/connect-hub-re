@@ -73,8 +73,8 @@ for i,p in enumerate([Path("/etc/apt/sources.list"),*source_root.glob("*.list"),
     if p.exists() or p.is_symlink():shutil.move(str(p),str(root/f"source-{i}"))
 
 latest="/sanderstripa/connect-hub-re/releases/latest/download/SHA256SUMS"
-manifest="/sanderstripa/connect-hub-re/releases/download/v1.0.1/SHA256SUMS"
-asset="/sanderstripa/connect-hub-re/releases/download/v1.0.1/connect-hub-re_amd64.deb"
+manifest="/sanderstripa/connect-hub-re/releases/download/v1.0.2/SHA256SUMS"
+asset="/sanderstripa/connect-hub-re/releases/download/v1.0.2/connect-hub-re_amd64.deb"
 geo="/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip"
 published_sha="0"*64
 class Handler(BaseHTTPRequestHandler):
@@ -151,7 +151,7 @@ try:
         except (BrokenPipeError,ConnectionResetError):pass
 
     base=check()
-    assert base["release"]["available"]=="1.0.1" and base["release"]["state"]=="available",base
+    assert base["release"]["available"]=="1.0.2" and base["release"]["state"]=="available",base
     send({"action":"panel","generation":"wrong"},409)
     send({"action":"reboot","generation":base["generation"]},409)
     old=base["release"]["installed"]
@@ -166,7 +166,7 @@ try:
     send({"action":"panel","generation":approved["generation"]})
     done=finished("panel")
     assert done["operation"]["state"]=="succeeded",done
-    assert subprocess.check_output(["dpkg-query","-W","-f=${Version}","connect-hub-re"],text=True)=="1.0.1"
+    assert subprocess.check_output(["dpkg-query","-W","-f=${Version}","connect-hub-re"],text=True)=="1.0.2"
     session=login()
     assert json.load(session.open(origin+"/api/v1/settings/panel",timeout=5))["storage_backend"]=="SQLite"
     for _ in range(30):

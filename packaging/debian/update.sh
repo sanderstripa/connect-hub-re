@@ -461,23 +461,34 @@ elif [[ $origin =~ ^https://([a-z0-9.-]+):([1-9][0-9]{3,4})$ ]]; then
     renderer=/usr/lib/connect-hub-re/render-https.sh
     legacy=/usr/lib/connect-hub-re/render-https-v1.sh
     previous_renderer=/usr/lib/connect-hub-re/render-https-v2.sh
+    grpc_renderer=/usr/lib/connect-hub-re/render-https-v3.sh
     if ! known_renderer "$renderer" a03abaa8c7071d1c2340f87e8ce3a0c964e2d3ec0f39a7e6800d4d795e29015e &&
         ! known_renderer "$renderer" 58f060efa0f3f31094f863f9e0f188586a0bdb21b5e473b5f9c26f628a5d6637 &&
-        ! known_renderer "$renderer" bd2053997c0a7357803fe6f529599b77fd87bfb3502ca06887db61acd6435a29; then
+        ! known_renderer "$renderer" bd2053997c0a7357803fe6f529599b77fd87bfb3502ca06887db61acd6435a29 &&
+        ! known_renderer "$renderer" 07604b9603ceb503f15d02b56c3ac7100c9decc2fe8de479b92180aaa93311d4; then
         die "неизвестный шаблон HTTPS; не меняю его"
     fi
     owned_file "$config_dir/https.caddy" 0:644 ||
         die "неизвестный файл HTTPS; не меняю его"
     matched=0 hardened=0 grpc_edge=0
-    for template in "$renderer" "$previous_renderer" "$legacy"; do
+    for template in "$renderer" "$grpc_renderer" "$previous_renderer" "$legacy"; do
         if known_renderer "$template" a03abaa8c7071d1c2340f87e8ce3a0c964e2d3ec0f39a7e6800d4d795e29015e ||
             known_renderer "$template" 58f060efa0f3f31094f863f9e0f188586a0bdb21b5e473b5f9c26f628a5d6637 ||
-            known_renderer "$template" bd2053997c0a7357803fe6f529599b77fd87bfb3502ca06887db61acd6435a29; then
+            known_renderer "$template" bd2053997c0a7357803fe6f529599b77fd87bfb3502ca06887db61acd6435a29 ||
+            known_renderer "$template" 07604b9603ceb503f15d02b56c3ac7100c9decc2fe8de479b92180aaa93311d4; then
             if cmp -s "$config_dir/https.caddy" <(bash "$template" \
-                "$host" "$public_port" "$port" "$state/tls" "$acme" "$trusted"); then
+                "$host" "$public_port" "$port" "$state/tls" "$acme" "$trusted") ||
+                # Recognize the one exact IP-SNI repair on a 1.0.0 static
+                # frontend, so it can upgrade to the corrected renderer.
+                { ((acme == 0)) && [[ $host =~ ^[0-9]+(\.[0-9]+){3}$ ]] &&
+                    known_renderer "$template" bd2053997c0a7357803fe6f529599b77fd87bfb3502ca06887db61acd6435a29 &&
+                    cmp -s "$config_dir/https.caddy" <(bash "$template" \
+                        "$host" "$public_port" "$port" "$state/tls" "$acme" "$trusted" |
+                        sed "/^    admin off$/a\\    default_sni $host"); }; then
                 matched=1
                 if known_renderer "$template" 58f060efa0f3f31094f863f9e0f188586a0bdb21b5e473b5f9c26f628a5d6637; then hardened=1; fi
-                if known_renderer "$template" bd2053997c0a7357803fe6f529599b77fd87bfb3502ca06887db61acd6435a29; then hardened=1; grpc_edge=1; fi
+                if known_renderer "$template" bd2053997c0a7357803fe6f529599b77fd87bfb3502ca06887db61acd6435a29 ||
+                    known_renderer "$template" 07604b9603ceb503f15d02b56c3ac7100c9decc2fe8de479b92180aaa93311d4; then hardened=1; grpc_edge=1; fi
                 break
             fi
         fi

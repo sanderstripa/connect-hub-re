@@ -63,7 +63,7 @@ runuser -u connect-hub-re -- "$app/caddy" validate --config "$config/https.caddy
 if ((trusted || acme)); then
     [[ -f $app/render-https.sh && ! -L $app/render-https.sh &&
         $(stat -c '%u:%a' "$app/render-https.sh") == 0:755 ]]
-    printf '%s  %s\n' bd2053997c0a7357803fe6f529599b77fd87bfb3502ca06887db61acd6435a29 "$app/render-https.sh" | sha256sum -c --status
+    printf '%s  %s\n' 07604b9603ceb503f15d02b56c3ac7100c9decc2fe8de479b92180aaa93311d4 "$app/render-https.sh" | sha256sum -c --status
     printf '%s\n' CONNECT_HUB_SUBSCRIPTION_URLS=true CONNECT_HUB_XRAY_PUBLISHED_GRPC=true >>"$config/environment"
 fi
 

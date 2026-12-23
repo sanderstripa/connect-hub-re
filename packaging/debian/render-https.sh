@@ -11,6 +11,15 @@ host=$1 external_port=$2 local_port=$3 tls=$4 acme=$5 trusted=$6
     cat <<CADDY
 {
     admin off
+CADDY
+    # IP-literal clients omit SNI. On a loopback health probe or a
+    # NATed host, the listener's local address is not the selected IP.
+    # Select only the certificate for the exact configured IP, not an
+    # arbitrary fallback for unknown names.
+    if ((acme == 0)) && [[ $host =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+        printf '    default_sni %s\n' "$host"
+    fi
+    cat <<CADDY
     auto_https disable_redirects
     log default {
         format filter {

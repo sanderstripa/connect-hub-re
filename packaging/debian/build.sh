@@ -29,6 +29,7 @@ install -m 0755 "$script_dir/setup-https.sh" "$root/usr/lib/connect-hub-re/setup
 install -m 0755 "$script_dir/render-https.sh" "$root/usr/lib/connect-hub-re/render-https.sh"
 install -m 0755 "$script_dir/render-https-v1.sh" "$root/usr/lib/connect-hub-re/render-https-v1.sh"
 install -m 0755 "$script_dir/render-https-v2.sh" "$root/usr/lib/connect-hub-re/render-https-v2.sh"
+install -m 0755 "$script_dir/render-https-v3.sh" "$root/usr/lib/connect-hub-re/render-https-v3.sh"
 install -m 0755 "$script_dir/setup-vless-engine.sh" "$root/usr/lib/connect-hub-re/setup-vless-engine.sh"
 install -m 0755 "$script_dir/setup-hy2-engine.sh" "$root/usr/lib/connect-hub-re/setup-hy2-engine.sh"
 install -m 0755 "$script_dir/setup-hy2-worker.sh" "$root/usr/lib/connect-hub-re/setup-hy2-worker.sh"
