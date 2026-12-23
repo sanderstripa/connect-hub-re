@@ -132,6 +132,9 @@ if phase=="prepare":
     assert subprocess.run(["runuser","-u",worker_name,"-g",worker_name,"-G","connect-hub-re","--","test","-r","/var/lib/connect-hub-re/connect-hub.sqlite"]).returncode!=0
     env=Path("/etc/connect-hub-re/environment")
     with env.open("a") as f:f.write("CONNECT_HUB_HY2_WORKER=true\n")
+    # Respect the default systemd 10-second start-rate window after the
+    # preceding rapid disposable installer/rollback lifecycle checks.
+    time.sleep(11)
     command("systemctl","restart",panel)
     ready()
     assert api("/runtime/hy2")["phase"]=="stopped"
@@ -152,6 +155,9 @@ elif phase=="restart-panel":
     ready()
     observed_bytes()
     before=identity_and_children(True)
+    # Respect the default systemd 10-second start-rate window after the
+    # preceding rapid disposable installer/rollback lifecycle checks.
+    time.sleep(11)
     command("systemctl","restart",panel)
     ready()
     assert api("/runtime/hy2")["phase"]=="running"
