@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.repository == 'sanderstripa/connect-hub-re' && github.event.before == 'bae26f37b986076f230e4660e2e115e3e56cef93'
+    if: github.repository == 'sanderstripa/connect-hub-re' && github.event.before == 'b27e36f314d6167f2ae5aa0b366ef0f898dd42fe'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -110,14 +110,10 @@ jobs:
           install -m 0644 verified/install.sh packaging/debian/install-1.0.2.sh
           sed -i -e 's/Development build 1\.0\.2/Version 1.0.2/' -e 's/The published stable Linux launcher currently downloads the verified 1\.0\.1 Debian package/The current Linux launcher downloads the verified 1.0.2 Debian package/' README.md
           sed -i 's/Independent RE release: 1\.0\.1 (Linux installation patch)/Independent RE release: 1.0.2 (interface and icon restoration)/' docs/migration.md
-          # Bootstrap job follows the new stable root launcher after publication.
-          sed -i -e 's@releases/download/v1\.0\.1/connect-hub-re_amd64.deb@releases/download/v1.0.2/connect-hub-re_amd64.deb@g' -e 's/CONNECT_HUB_RE_CI_EXPECTED_VERSION=1\.0\.1/CONNECT_HUB_RE_CI_EXPECTED_VERSION=1.0.2/' .github/workflows/debian-alpha.yml
-          # Retain exact 1.0.1-to-1.0.2 upgrade fixture pin; only stable bootstrap changes.
-          sed -i 's@releases/download/v1.0.2/connect-hub-re_amd64.deb -o out/fixture-before.deb@releases/download/v1.0.1/connect-hub-re_amd64.deb -o out/fixture-before.deb@' .github/workflows/debian-alpha.yml
           cmp install.sh release-assets/install.sh
           git config user.name "Connect Hub Release"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add install.sh packaging/debian/install-1.0.2.sh README.md docs/migration.md .github/workflows/debian-alpha.yml
+          git add install.sh packaging/debian/install-1.0.2.sh README.md docs/migration.md
           git commit -m "Publish exact verified 1.0.2 installer and stable documentation"
           target=$(git rev-parse HEAD)
           git push origin HEAD:main
