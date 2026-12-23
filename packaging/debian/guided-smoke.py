@@ -680,14 +680,14 @@ if not bootstrap:
         assert metrics[name]["total_bytes"] > 0
     assert metrics["uptime_seconds"] > 0
     print("Installed Debian host metrics: authenticated CPU, memory, root filesystem and uptime")
-    history_url = origin + "/api/v1/dashboard/host/history"
+    history_url = origin + "/api/v1/dashboard/host/history?minutes=2"
     deadline = time.monotonic() + 22
     while time.monotonic() < deadline:
         history = json.load(opener.open(history_url, timeout=5))
         if len(history) >= 2:
             break
         time.sleep(0.5)
-    assert 2 <= len(history) <= 241
+    assert 2 <= len(history) <= 61, history
     assert history[-1]["sampled_at"] > history[-2]["sampled_at"] > 0
     assert history[-1]["memory"]["total_bytes"] > 0
     assert history[-1]["root_filesystem"]["total_bytes"] > 0
