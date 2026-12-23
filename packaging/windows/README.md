@@ -1,7 +1,7 @@
 # Windows installer 1.0.0
 
 Download `Connect-Hub-RE-Installer.exe` from the official
-[Connect Hub RE releases](https://github.com/sanderstripa/connect-hub-re/releases)
+[Connect Hub RE 1.0.0 release](https://github.com/sanderstripa/connect-hub-re/releases/tag/v1.0.0)
 and run it in an interactive Windows terminal. It installs the panel on a
 Debian 13 amd64 server, not on Windows itself. Windows OpenSSH Client must
 be installed; the remote account must be root or have the necessary sudo

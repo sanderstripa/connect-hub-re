@@ -1,6 +1,6 @@
 # Migration to Connect Hub Rust Edition
 
-Functional baseline: Connect Hub 1.3.1. Independent RE release: 1.0.0. This document distinguishes implemented code from unimplemented behavior. A configuration record does not count as a working network connection.
+Functional baseline: Connect Hub 1.3.1. Independent RE release: 1.0.1 (Linux installation patch). This document distinguishes implemented code from unimplemented behavior. A configuration record does not count as a working network connection.
 
 | Area | Stage | Required verification before production |
 |---|---|---|
@@ -37,7 +37,7 @@ Before a real cutover: make and verify a restorable backup, run a dry-run invent
 
 ## Delivery approach
 
-Commit independently working slices with tests. No production release or migration instruction for a live server until the entire matrix has observable acceptance evidence. The current stage provides configuration APIs, a browser workspace, and tested VLESS/VMess/Trojan traffic through the installed HTTPS edge. Installed HTTPS subscriptions, current-process usage, private backup and recovery and exact earlier Debian schema-upgrade rollback have separate acceptance evidence. The OS plan can be explicitly refreshed and applied through the root-owned update coordinator, with exact package revalidation and installed-version verification. The saved traffic ledger is a lower bound, never a hard quota. The 1.0.0 fresh-install scope is defined by this matrix; unsupported modes are not presented as working.
+Commit independently working slices with tests. No production release or migration instruction for a live server until the entire matrix has observable acceptance evidence. The current stage provides configuration APIs, a browser workspace, and tested VLESS/VMess/Trojan traffic through the installed HTTPS edge. Installed HTTPS subscriptions, current-process usage, private backup and recovery and exact earlier Debian schema-upgrade rollback have separate acceptance evidence. The OS plan can be explicitly refreshed and applied through the root-owned update coordinator, with exact package revalidation and installed-version verification. The saved traffic ledger is a lower bound, never a hard quota. The 1.0.1 fresh-install scope is defined by this matrix; unsupported modes are not presented as working.
 
 ### SSH security and local server management
 

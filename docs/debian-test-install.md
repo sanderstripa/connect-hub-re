@@ -1,6 +1,6 @@
 # Debian 13 installation (amd64)
 
-Connect Hub RE 1.0.0 installs into a separate service and **new database**.
+Connect Hub RE 1.0.1 installs into a separate service and **new database**.
 It does not replace the previous panel or import its database.
 
 ## Install
@@ -106,7 +106,7 @@ wizard temporarily uses a self-signed certificate and displays its SHA-256
 fingerprint. This is not a production certificate or a public protocol mode.
 The guided HTTPS upgrade is exercised with the existing isolated certificate and unchanged frontend. Real-domain public certificate lifecycle still requires an authorized deployment and independent acceptance.
 
-The current Linux launcher installs the exact released prebuilt 1.0.0 package. The immutable v1.0.0 tag retains the original verified source-building installer. The current launcher is in main; the stable release assets remain unchanged.
+The Linux launcher installs the exact released prebuilt 1.0.1 package and verifies a real administrator login before displaying the address and credentials. The immutable v1.0.0 tag and its assets remain unchanged.
 
 ### First WebSocket connection over trusted HTTPS
 

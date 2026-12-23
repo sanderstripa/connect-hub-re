@@ -1,6 +1,6 @@
 # Connect Hub — Rust Edition
 
-**Version 1.0.0** · Independent Rust server control panel by Sander Stripa.
+**Version 1.0.1** · Independent Rust server control panel by Sander Stripa.
 
 A native Rust control plane (Axum/Tokio), a Rust/WebAssembly web interface
 (Leptos), and a private SQLite database by default. The project is independent
@@ -15,7 +15,7 @@ From an interactive root SSH session, run:
 bash <(curl -fsSL https://raw.githubusercontent.com/sanderstripa/connect-hub-re/main/install.sh)
 ```
 
-The current Linux launcher downloads the verified 1.0.0 Debian package
+The current Linux launcher downloads the verified 1.0.1 Debian package
 and checks its exact SHA-256, version, architecture and source revision before
 opening the guided installation menu. It displays each preparation and installation
 stage with real download progress. No server compilation, GitHub account,
@@ -32,11 +32,12 @@ Use a trusted certificate for published connections.
 
 ## Install from Windows (x64)
 
-Download `Connect-Hub-RE-Installer.exe` from
-[Releases](https://github.com/sanderstripa/connect-hub-re/releases), run it,
+Download the previous `Connect-Hub-RE-Installer.exe` from
+[1.0.0 release](https://github.com/sanderstripa/connect-hub-re/releases/tag/v1.0.0), run it,
 enter the Debian server's SSH address and account and confirm the wizard.
-The released Windows executable uses Windows OpenSSH and the original
-checksum-pinned 1.0.0 guided bootstrap. It does not store SSH credentials.
+The 1.0.1 patch is for the Linux installer. The existing Windows executable
+uses Windows OpenSSH and the original checksum-pinned 1.0.0 bootstrap; it has
+not been rebuilt for this Linux patch. It does not store SSH credentials.
 See [Windows installation](packaging/windows/README.md).
 
 ## Features
