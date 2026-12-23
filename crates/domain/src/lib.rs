@@ -908,3 +908,31 @@ pub enum SshGuardChange {
     Enable,
     Disable,
 }
+
+/// Live panel configuration exposed only to the authenticated administrator.
+/// No database path, credentials or runtime policy secrets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PanelSettingsStatus {
+    pub product: String,
+    pub version: String,
+    pub origin: String,
+    pub storage_backend: String,
+    pub secure_session: bool,
+    pub subscription_urls: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManagedBackupEntry {
+    pub filename: String,
+    pub created_at: i64,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManagedBackupStatus {
+    /// available, unavailable, unsupported_backend
+    pub state: String,
+    pub entries: Vec<ManagedBackupEntry>,
+    pub can_create: bool,
+    pub capacity: usize,
+}

@@ -143,6 +143,16 @@ impl Browser {
         .await
         .unwrap();
     }
+    async fn screenshot(&self,name:&str) {
+        use base64::Engine;
+        let Some(directory)=std::env::var_os("CONNECT_HUB_SETTINGS_SCREENSHOTS") else{return;};
+        let directory=PathBuf::from(directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let data=self.request("GET","/screenshot",None).await.unwrap();
+        let bytes=base64::engine::general_purpose::STANDARD.decode(data.as_str().unwrap()).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        std::fs::write(directory.join(name),bytes).unwrap();
+    }
     async fn close(mut self) {
         let _ = self.request("DELETE", "", None).await;
         let _ = self.driver.kill().await;
@@ -209,8 +219,10 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("xpath", "//li[strong[normalize-space(.)='Xray Core'] and contains(.,'Не настроено')]").await;
         browser.click("xpath", "//button[normalize-space(.)='Обновить']").await;
         browser.element("xpath", "//h2[normalize-space(.)='Локальные сетевые компоненты']").await;
+        browser.click("css selector", "[data-settings-nav=subscriptions]").await;
         browser.element("css selector", "[data-published-export-unavailable=true]").await;
         browser.element("css selector", "[data-saved-subscriptions-empty=true]").await;
+        browser.click("css selector", "[data-settings-nav=network]").await;
         browser.type_text("fieldset:not([disabled]) input[name=node-name]", "Browser fixture").await;
         browser.type_text("input[name=node-host]", "browser-fixture.invalid").await;
         browser.type_text("input[name=node-port]", "9443").await;
@@ -225,7 +237,42 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
 
         browser.click("xpath", "//button[normalize-space(.)='Настройки']").await;
         browser.element("xpath", "//h1[normalize-space(.)='Настройки']").await;
+        let cards=browser.request("POST","/elements",Some(json!({"using":"css selector","value":"[data-settings-card]"}))).await.unwrap();
+        assert_eq!(cards.as_array().unwrap().len(),12);
+        let visible=browser.request("POST","/execute/sync",Some(json!({"script":"return [...document.querySelectorAll('[data-settings-card]')].every(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=window.innerHeight&&r.left>=0&&r.right<=window.innerWidth});","args":[]}))).await.unwrap();
+        assert_eq!(visible,true);
+        browser.screenshot("settings-desktop-dark.png").await;
+        // All 12 categories remain navigable; search maps actual settings to their section.
+        browser.type_text("input[name=settings-search]","пароль").await;
+        browser.element("css selector","[data-settings-card=account]").await;
+        let mut matched=0;
+        for _ in 0..20 {
+            let filtered=browser.request("POST","/elements",Some(json!({"using":"css selector","value":"[data-settings-card]"}))).await.unwrap();
+            matched=filtered.as_array().unwrap().len();
+            if matched==1{break;}
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(matched,1);
+        browser.click("css selector","[data-settings-card=account]").await;
         browser.element("xpath", "//section[@aria-labelledby='account-heading']//strong[normalize-space(.)='admin']").await;
+        browser.element("css selector","[data-settings-nav=account][aria-current=page]").await;
+        browser.click("xpath","//button[contains(.,'Все настройки')]").await;
+        browser.element("css selector","[data-settings-card=panel]").await;
+        browser.click("css selector","[data-settings-card=panel]").await;
+        browser.element("css selector","[data-panel-settings=true]").await;
+        browser.click("css selector","[data-settings-nav=migration]").await;
+        browser.element("xpath","//h2[normalize-space(.)='Перенос данных Rust Edition']").await;
+        browser.click("css selector","[data-settings-nav=integrations]").await;
+        browser.element("css selector","[data-integrations-status=true]").await;
+        browser.click("css selector","[data-settings-nav=cores]").await;
+        browser.element("xpath","//h2[normalize-space(.)='Xray Core']").await;
+        browser.element("xpath","//h2[normalize-space(.)='Sudoku Core']").await;
+        browser.click("css selector","[data-settings-nav=labs]").await;
+        browser.element("xpath","//h2[normalize-space(.)='Изолированные сетевые адаптеры']").await;
+        browser.click("css selector","[data-settings-nav=about]").await;
+        browser.element("xpath","//a[normalize-space(.)='Репозиторий GitHub']").await;
+        browser.click("css selector","[data-settings-nav=maintenance]").await;
+        browser.element("css selector","[data-backups-state=unavailable]").await;
         browser.click("xpath", "//button[normalize-space(.)='Проверить версии']").await;
         browser.element("css selector", "[data-component=connect-hub-re]").await;
         browser.click("xpath", "//button[normalize-space(.)='Проверить план APT']").await;
@@ -235,18 +282,38 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
             browser.element("xpath",&format!("//code[normalize-space(.)='/usr/lib/connect-hub-re/connect-hub os-maintenance {action}']")).await;
         }
         browser.click("xpath","//summary[normalize-space(.)='Действия администратора Debian 13']").await;
+        browser.click("css selector","[data-settings-nav=security]").await;
         browser.click("xpath", "//button[normalize-space(.)='Проверить сертификат']").await;
         browser.element("css selector", "[data-https-status=not_configured]").await;
 
+        browser.click("css selector","[data-settings-nav=appearance]").await;
         browser.click("xpath", "//button[normalize-space(.)='Светлая тема']").await;
         browser.element("xpath", "//button[normalize-space(.)='Светлая тема' and @aria-pressed='true']").await;
         browser.element("css selector", "main.app:not(.dark)").await;
+        browser.click("css selector","[data-palette-choice=pantone-2020-19-4052]").await;
+        browser.element("css selector","main.app[data-palette=pantone-2020-19-4052]").await;
         browser.request("POST", "/refresh", Some(json!({}))).await.unwrap();
         browser.click("xpath", "//button[normalize-space(.)='Настройки']").await;
+        browser.click("css selector","[data-settings-card=appearance]").await;
         browser.element("xpath", "//button[normalize-space(.)='Светлая тема' and @aria-pressed='true']").await;
-        browser.element("css selector", "main.app:not(.dark)").await;
+        browser.element("css selector", "main.app:not(.dark)[data-palette=pantone-2020-19-4052]").await;
+        browser.screenshot("settings-appearance-light.png").await;
         browser.click("xpath", "//button[normalize-space(.)='Тёмная тема']").await;
         browser.element("css selector", "main.app.dark").await;
+        browser.click("css selector","[data-palette-choice=concept-3]").await;
+        browser.element("css selector","main.app.dark[data-palette=concept-3]").await;
+        // Mobile layout: same cards and internal navigation, no horizontal overflow.
+        browser.request("POST","/window/rect",Some(json!({"width":390,"height":844}))).await.unwrap();
+        browser.click("xpath","//button[contains(.,'Все настройки')]").await;
+        browser.element("css selector","[data-settings-card=security]").await;
+        let fit=browser.request("POST","/execute/sync",Some(json!({"script":"return document.documentElement.scrollWidth <= window.innerWidth;","args":[]}))).await.unwrap();
+        assert_eq!(fit,true);
+        browser.screenshot("settings-mobile.png").await;
+        browser.click("css selector","[data-settings-card=panel]").await;
+        browser.element("css selector","[data-settings-nav=panel][aria-current=page]").await;
+        browser.element("css selector","[data-panel-settings=true]").await;
+        browser.request("POST","/window/rect",Some(json!({"width":1280,"height":900}))).await.unwrap();
+        println!("Browser settings: 12 compact cards, search, single navigation and all sections, persistent palette/light/dark and mobile layout verified");
         browser.click("xpath", "//button[normalize-space(.)='Главная']").await;
         browser.element("xpath","//strong[normalize-space(.)='Исполняемый файл не задан']").await;
         browser.element("css selector", "[data-host-metric=memory]").await;
@@ -500,6 +567,7 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.type_text("form.login input[autocomplete=current-password]", PASSWORD).await;
         browser.click("css selector", "form.login button.primary").await;
         browser.click("xpath", "//button[normalize-space(.)='Настройки']").await;
+        browser.click("css selector","[data-settings-card=account]").await;
         browser.type_text("input[name=rotation-current]", PASSWORD).await;
         browser.type_text("input[name=rotation-new]", ROTATED).await;
         browser.type_text("input[name=rotation-confirmation]", "mismatched-fixture-password").await;

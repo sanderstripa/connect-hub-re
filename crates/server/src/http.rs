@@ -36,7 +36,7 @@ pub struct AppState {
     host_metrics_slots: Semaphore,
     node_heartbeat_slot: Semaphore,
     node_heartbeat_attempts: Mutex<VecDeque<Instant>>,
-    maintenance_slot: Semaphore,
+    maintenance_slot: Arc<Semaphore>,
     observed_usage_started: std::sync::atomic::AtomicBool,
     host_history: Arc<crate::host_metrics::History>,
     runtime: Mutex<Engines>,
@@ -156,7 +156,7 @@ impl AppState {
             host_metrics_slots: Semaphore::new(2),
             node_heartbeat_slot: Semaphore::new(4),
             node_heartbeat_attempts: Mutex::new(VecDeque::new()),
-            maintenance_slot: Semaphore::new(1),
+            maintenance_slot: Arc::new(Semaphore::new(1)),
             observed_usage_started: std::sync::atomic::AtomicBool::new(false),
             host_history: crate::host_metrics::History::start(),
             runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard),mtproto:mtproto::MtprotoRuntime::new(mtproto),tuic:tuic::TuicControl::new(tuic),awg:awg::AwgRuntime::new(awg),hy2:hy2::Hy2Control::new(hy2),wg:awg::AwgRuntime::new_wireguard(wg),forward:forward::ForwardRuntime::new(forward),tunnel:crate::private_tunnel::Runtime::default()}),
@@ -269,6 +269,8 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/dashboard", get(dashboard))
         .route("/dashboard/host", get(host_metrics))
         .route("/dashboard/host/history", get(host_history))
+        .route("/settings/panel",get(panel_settings_status))
+        .route("/settings/backups",get(managed_backups).post(managed_backup_create).layer(DefaultBodyLimit::max(64)))
         .route("/maintenance/components", get(component_inventory))
         .route("/maintenance/os-plan",get(os_upgrade_plan))
         .route("/maintenance/https-certificate",get(https_certificate_status))
@@ -512,6 +514,34 @@ async fn os_upgrade_plan(State(s): State<Arc<AppState>>, headers: HeaderMap) -> 
     let task=tokio::spawn(async move {
         let _slot=s.maintenance_slot.try_acquire().map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS,"maintenance check is busy".into()))?;
         Ok::<_,ApiError>(Json(crate::apt_plan::plan().await))
+    });
+    task.await.map_err(|_|ApiError::internal())?
+}
+
+async fn panel_settings_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<connect_hub_domain::PanelSettingsStatus>,ApiError>{
+    identity(&s,&headers).await?;
+    data::ping(&s.db).await?;
+    Ok(Json(connect_hub_domain::PanelSettingsStatus {
+        product:"Connect Hub Rust Edition".into(),version:env!("CARGO_PKG_VERSION").into(),
+        origin:s.origin.clone(),storage_backend:if s.db.is_postgres(){"PostgreSQL"}else{"SQLite"}.into(),
+        secure_session:s.secure_cookie,subscription_urls:s.subscription_urls,
+    }))
+}
+async fn managed_backups(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<connect_hub_domain::ManagedBackupStatus>,ApiError>{
+    identity(&s,&headers).await?;
+    Ok(Json(crate::panel_settings::backups(&s.db)))
+}
+async fn managed_backup_create(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(()):Json<()>)->Result<Json<connect_hub_domain::ManagedBackupStatus>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    let slot=s.maintenance_slot.clone().try_acquire_owned().map_err(|_|ApiError(StatusCode::TOO_MANY_REQUESTS,"maintenance check is busy".into()))?;
+    // The verified snapshot workflow uses fresh SQLite connections and a
+    // local non-Send validation future. Run it on a dedicated blocking
+    // worker's own runtime; retain the permit even if the HTTP caller leaves.
+    let task=tokio::task::spawn_blocking(move||{
+        let _slot=slot;
+        let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_|ApiError::internal())?;
+        runtime.block_on(crate::panel_settings::create_backup(&s.db)).map(Json).map_err(|_|ApiError(StatusCode::CONFLICT,
+            "managed private backup could not be created; check configuration and capacity".into()))
     });
     task.await.map_err(|_|ApiError::internal())?
 }

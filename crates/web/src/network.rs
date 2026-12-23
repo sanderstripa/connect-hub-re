@@ -1,4 +1,4 @@
-use crate::{private_tunnel::PrivateTunnel,api, network_policy::NetworkPolicy, nodes::Nodes, published_vless::PublishedWebsocket, published_export::PublishedExportCard};
+use crate::{private_tunnel::PrivateTunnel,api, network_policy::NetworkPolicy, nodes::Nodes};
 use connect_hub_domain::{LocalNetworkSnapshot, NetworkEngine, NetworkRoute, RuntimePhase};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
@@ -68,7 +68,7 @@ pub(crate) fn LocalNetwork() -> impl IntoView {
 
     view! {
         <div class="section-heading">
-            <h1>"Сеть"</h1>
+            <h2>"Состояние локальной сети"</h2>
             <button type="button" disabled=move || busy.get() on:click=move |_| refresh()>
                 "Обновить"
             </button>
@@ -106,8 +106,6 @@ pub(crate) fn LocalNetwork() -> impl IntoView {
         })}
         <NetworkPolicy/>
         <PrivateTunnel/>
-        <PublishedWebsocket/>
-        <PublishedExportCard/>
         <Nodes/>
     }
 }

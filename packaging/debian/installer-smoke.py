@@ -103,12 +103,60 @@ if os.getenv("CONNECT_HUB_RE_CI_TEST_BACKUP") == "1":
         headers={"Origin": origin, "Content-Type": "application/json"})
     with opener.open(marker, timeout=5) as response:
         marker_id = json.load(response)["id"]
-    # Run only the opted-in one-shot on a live database in this disposable host.
+    # First create a private snapshot through the Settings API on the clean
+    # installation, before the disabled-by-default timer has ever run.
+    live_settings=json.load(opener.open(origin+"/api/v1/settings/panel",timeout=5))
+    assert live_settings["storage_backend"]=="SQLite" and live_settings["origin"]==origin,live_settings
+    assert "password" not in json.dumps(live_settings)
+    endpoint=origin+"/api/v1/settings/backups"
+    previous=json.load(opener.open(endpoint,timeout=5))
+    assert previous["state"]=="available" and previous["can_create"] and not previous["entries"],previous
+    vault=Path("/var/lib/connect-hub-re/backups")
+
+    def backup_request(request_origin=origin,body=b"null",session=opener,expected=200):
+        req=urllib.request.Request(endpoint,data=body,headers={"Origin":request_origin,"Content-Type":"application/json"})
+        try:
+            result=json.load(session.open(req,timeout=30))
+            assert expected==200
+            return result
+        except urllib.error.HTTPError as error:
+            assert error.code==expected,(error.code,error.read())
+            return None
+
+    unauth=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for protected in (origin+"/api/v1/settings/panel",endpoint):
+        try:
+            unauth.open(protected,timeout=5)
+            raise AssertionError("unauthenticated settings read")
+        except urllib.error.HTTPError as error:
+            assert error.code==401
+    assert backup_request(session=unauth,expected=401) is None
+    assert backup_request(request_origin="https://unrelated.invalid",expected=403) is None
+    assert backup_request(body=b'{"path":"/tmp/forbidden-backup.sqlite"}',expected=422) is None
+    assert not list(vault.glob("connect-hub-re-*.sqlite"))
+    created=backup_request()
+    assert created["state"]=="available" and len(created["entries"])==1,created
+    row=created["entries"][0]
+    web_snapshot=vault/row["filename"]
+    assert stat.S_IMODE(vault.stat().st_mode)==0o700
+    assert stat.S_IMODE(web_snapshot.stat().st_mode)==0o600 and web_snapshot.stat().st_size==row["bytes"]
+    with sqlite3.connect(f"{web_snapshot.as_uri()}?mode=ro",uri=True) as db:
+        assert db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]==0
+        assert db.execute("SELECT COUNT(*) FROM network_nodes WHERE id=?",(marker_id,)).fetchone()[0]==1
+    web_digest=hashlib.sha256(web_snapshot.read_bytes()).digest()
+    assert json.load(opener.open(origin + "/api/v1/auth/session",timeout=5))["username"]=="fixture"
+    assert not Path("/tmp/forbidden-backup.sqlite").exists()
+    print("Installed Debian settings: authenticated live panel parameters, first private web-created snapshot with verified contents, cross-origin and arbitrary path denied, live session retained")
+
+    # Run the opted-in one-shot on the same live database, using the same
+    # lock and private directory. Verify it retains the existing web snapshot.
     subprocess.check_call(["systemctl", "start", backup_service])
-    vault = Path("/var/lib/connect-hub-re/backups")
     snapshots = list(vault.glob("connect-hub-re-*.sqlite"))
-    assert len(snapshots) == 1
-    snapshot = snapshots[0]
+    assert len(snapshots) == 2 and web_snapshot in snapshots
+    assert hashlib.sha256(web_snapshot.read_bytes()).digest()==web_digest
+    updated=json.load(opener.open(endpoint,timeout=5))
+    assert len(updated["entries"])==2 and updated["can_create"],updated
+    snapshot = next(path for path in snapshots if path!=web_snapshot)
     assert stat.S_IMODE(vault.stat().st_mode) == 0o700
     assert stat.S_IMODE(snapshot.stat().st_mode) == 0o600
     with sqlite3.connect(f"{snapshot.as_uri()}?mode=ro", uri=True) as db:

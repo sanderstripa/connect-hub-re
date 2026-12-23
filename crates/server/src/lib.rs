@@ -53,3 +53,5 @@ mod observed_usage;
 mod local_worker;
 
 pub mod security;
+
+mod panel_settings;

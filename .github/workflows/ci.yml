@@ -67,7 +67,14 @@ jobs:
           test -x "$driver"
           export CONNECT_HUB_BROWSER_DRIVER="$driver"
           export CONNECT_HUB_TEST_UI_DIR="$GITHUB_WORKSPACE/crates/web/dist"
+          export CONNECT_HUB_SETTINGS_SCREENSHOTS="$RUNNER_TEMP/settings-screenshots"
           cargo test --locked -p connect-hub-server --test browser_live -- --ignored --test-threads=1
+      - name: Preserve real settings browser screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: settings-browser-screenshots
+          path: ${{ runner.temp }}/settings-screenshots/*.png
+          if-no-files-found: error
   local-xray:
     runs-on: ubuntu-latest
     steps:

@@ -1,5 +1,6 @@
 mod api;
 mod settings;
+mod palette;
 mod network;
 mod network_policy;
 mod private_tunnel;
@@ -11,8 +12,7 @@ mod host_metrics;
 mod maintenance;
 mod security;
 mod xray_usage;
-use network::LocalNetwork;
-use settings::{Settings, Theme};
+use settings::{Settings, SettingsSection, Theme};
 use connect_hub_domain::{
     ForwardStats, Hy2Credentials, Hy2Profile, Hy2ProfileRequest, Hy2UserStats, AwgCredentials, AwgPeerStats, AwgProfile, AwgProfileRequest, Client, ClientDraft, Connection, ConnectionDraft, Dashboard, Identity, LoginRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, Protocol, RuntimeAction, RuntimeStatus, RuntimePhase, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKey, SudokuDeviceKeyRequest, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
 };
@@ -33,14 +33,15 @@ fn App() -> impl IntoView {
     let pending = RwSignal::new(true);
     let rotation_notice = RwSignal::new(false);
     let theme = RwSignal::new(Theme::load());
+    let palette = RwSignal::new(palette::Palette::load());
     spawn_local(async move {
         session.set(api::get("/auth/session").await.ok());
         pending.set(false);
     });
     view! {
-        <main class="app" class:dark=move||theme.get().is_dark()>
+        <main class="app" class:dark=move||theme.get().is_dark() data-palette=move||palette.get().id() style=move||palette.get().style(theme.get().is_dark())>
             {move||if pending.get(){view!{<div class="center"><p>"Подключение…"</p></div>}.into_any()}
-            else if let Some(identity)=session.get(){view!{<Panel identity session theme rotation_notice/>}.into_any()}
+            else if let Some(identity)=session.get(){view!{<Panel identity session theme palette rotation_notice/>}.into_any()}
             else {view!{<Login session rotation_notice/>}.into_any()}}
         </main>
     }
@@ -67,25 +68,25 @@ fn Panel(
     identity: Identity,
     session: RwSignal<Option<Identity>>,
     theme: RwSignal<Theme>,
+    palette: RwSignal<palette::Palette>,
     rotation_notice: RwSignal<bool>,
 ) -> impl IntoView {
     let page = RwSignal::new("dashboard");
+    let settings_section=RwSignal::new(None::<SettingsSection>);
     let username = StoredValue::new(identity.username.clone());
     let error = RwSignal::new(String::new());
     view! {<div class="shell"><aside class="rail"><div class="brand">"C."</div>
         <button class:active=move||page.get()=="dashboard" on:click=move|_|page.set("dashboard")>"Главная"</button>
         <button class:active=move||page.get()=="connections" on:click=move|_|page.set("connections")>"Подключения"</button>
-        <button class:active=move||page.get()=="network" on:click=move|_|page.set("network")>"Сеть"</button>
-        <button class:active=move||page.get()=="security" on:click=move|_|page.set("security")>"Безопасность"</button>
-        <button class:active=move||page.get()=="settings" on:click=move|_|page.set("settings")>"Настройки"</button>
+        <button class:active=move||page.get()=="settings" && settings_section.get()==Some(SettingsSection::Network) on:click=move|_|{settings_section.set(Some(SettingsSection::Network));page.set("settings")}>"Сеть"</button>
+        <button class:active=move||page.get()=="settings" && settings_section.get()==Some(SettingsSection::Security) on:click=move|_|{settings_section.set(Some(SettingsSection::Security));page.set("settings")}>"Безопасность"</button>
+        <button class:active=move||page.get()=="settings" && !matches!(settings_section.get(),Some(SettingsSection::Network|SettingsSection::Security)) on:click=move|_|{settings_section.set(None);page.set("settings")}>"Настройки"</button>
         <div class="rail-end"></div>
         <button on:click=move|_|spawn_local(async move{match api::logout().await{Ok(())=>session.set(None),Err(e)=>error.set(e)}})>"Выйти"</button>
     </aside><section class="workspace"><header><div class="wordmark">"Connect. Hub"</div><div class="muted">{identity.username}</div></header>
         <p class="error" role="alert">{move||error.get()}</p>
         {move||match page.get(){
-            "network"=>view!{<LocalNetwork/>}.into_any(),
-            "security"=>view!{<security::SecurityPage/>}.into_any(),
-            "settings"=>view!{<Settings username=username.get_value() theme session rotation_notice/>}.into_any(),
+            "settings"=>view!{<Settings username=username.get_value() theme palette section=settings_section session rotation_notice/>}.into_any(),
             "connections"=>view!{<Connections/>}.into_any(),
             _=>view!{<Overview/>}.into_any(),
         }}

@@ -35,7 +35,6 @@ pub(crate) fn SecurityPage() -> impl IntoView {
     };
     refresh();
     view!{
-        <h1>"Безопасность"</h1>
         <section class="card status" aria-labelledby="ssh-heading">
             <div class="section-heading">
                 <h2 id="ssh-heading">"SSH-мониторинг и Fail2ban"</h2>
@@ -125,7 +124,6 @@ pub(crate) fn SecurityPage() -> impl IntoView {
             <code style="overflow-wrap:anywhere">"/usr/lib/connect-hub-re/connect-hub ssh-guard unban 192.0.2.1"</code>
         </section>
         <crate::maintenance::HttpsCertificateCard/>
-        <crate::maintenance::OsUpgradePlan/>
     }
 }
 
