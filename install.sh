@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Connect Hub RE 1.0.2: verified prebuilt package, no compilation or token.
+# Connect Hub RE 1.0.3: verified prebuilt package, no compilation or token.
 set -Eeuo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 die() { printf 'Connect Hub RE: %s\n' "$*" >&2; exit 1; }
 
-printf '\nCONNECT HUB RE 1.0.2\n[Подготовка 1/5] Проверяю систему...\n'
+printf '\nCONNECT HUB RE 1.0.3\n[Подготовка 1/5] Проверяю систему...\n'
 ((EUID == 0)) || die 'запусти команду от root'
 [[ $# == 0 ]] || die 'установщик не требует параметров'
 # shellcheck disable=SC1091
@@ -22,10 +22,10 @@ flock -n 8 || die 'установщик RE уже запущен'
 
 # Exact verified bytes of the stable public release. The source stamp is
 # independent of the version and must match the package tested in Debian CI.
-release_version=1.0.2
-source_rev=bae26f37b986076f230e4660e2e115e3e56cef93
-package_sha=da65f13b7570a56c924310a68d014e104cd761ee47bff555fc8307480ae4fa61
-guided_rev=bae26f37b986076f230e4660e2e115e3e56cef93
+release_version=1.0.3
+source_rev=a162f4f44f4375c69ad20bd1119ce48fbc3b6c65
+package_sha=f0f1890b26a0fa382ff9bd70d3317e44c1fe1d7c454c345129a44a25b8b9b2fb
+guided_rev=a162f4f44f4375c69ad20bd1119ce48fbc3b6c65
 guided_sha=0d322e473349b4fbbb5f47f2ae1f75722760e8353b5df7cde80cfc4f66104614
 
 stage=$(mktemp -d /var/tmp/connect-hub-re-install.XXXXXXXX)
@@ -60,19 +60,19 @@ fetch() {
     printf '%s  %s\n' "$3" "$2" | sha256sum --check --status ||
         die "не совпала контрольная сумма ${1##*/}"
 }
-printf '\n[Подготовка 3/5] Скачиваю готовую панель 1.0.2. Компиляция не нужна.\n'
+printf '\n[Подготовка 3/5] Скачиваю готовую панель 1.0.3. Компиляция не нужна.\n'
 pkg="$stage/connect-hub-re_amd64.deb"
-fetch https://github.com/sanderstripa/connect-hub-re/releases/download/v1.0.2/connect-hub-re_amd64.deb "$pkg" "$package_sha"
+fetch https://github.com/sanderstripa/connect-hub-re/releases/download/v1.0.3/connect-hub-re_amd64.deb "$pkg" "$package_sha"
 printf 'Скачиваю мастер установки...\n'
 fetch "https://raw.githubusercontent.com/sanderstripa/connect-hub-re/$guided_rev/packaging/debian/install.sh" "$stage/guided.sh" "$guided_sha"
 
 printf '\n[Подготовка 4/5] Контрольные суммы совпали. Проверяю версию и архитектуру пакета...\n'
 [[ $(dpkg-deb -f "$pkg" Package) == connect-hub-re &&
-   $(dpkg-deb -f "$pkg" Version) == 1.0.2 &&
+   $(dpkg-deb -f "$pkg" Version) == 1.0.3 &&
    $(dpkg-deb -f "$pkg" Architecture) == amd64 ]] || die 'неверный пакет'
 [[ $(dpkg-deb --fsys-tarfile "$pkg" | tar -xOf - ./usr/share/connect-hub-re/BUILD_SOURCE) == "$source_rev" ]] ||
     die 'пакет не совпал с проверенной сборкой'
-printf 'Готовый пакет 1.0.2 проверен.\n'
+printf 'Готовый пакет 1.0.3 проверен.\n'
 
 printf '\n[Подготовка 5/5] Открываю мастер настройки.\n'
 bash "$stage/guided.sh" --guided --package "$pkg" --sha256 "$package_sha" </dev/tty
