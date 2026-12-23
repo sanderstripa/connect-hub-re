@@ -1,4 +1,4 @@
-name: Debian alpha package
+name: Debian 13 package verification
 on:
   push:
     branches: [main]
@@ -36,7 +36,9 @@ jobs:
         run: |
           bash -n packaging/debian/install.sh
           bash -n packaging/debian/update.sh
-          bash packaging/debian/build.sh target/release/connect-hub crates/web/dist             "0.1.0~alpha1+run${GITHUB_RUN_NUMBER}.git${GITHUB_SHA:0:12}" out
+          bash packaging/debian/build.sh target/release/connect-hub crates/web/dist "1.0.0" out
+          test "$(dpkg-deb -f out/connect-hub-re_amd64.deb Version)" = 1.0.0
+          test "$(dpkg-deb --fsys-tarfile out/connect-hub-re_amd64.deb | tar -xOf - ./usr/share/connect-hub-re/BUILD_SOURCE)" = "$GITHUB_SHA"
           (cd out && sha256sum -c SHA256SUMS)
       - name: Verify install, login and restart in a fresh Debian 13 container
         run: |
@@ -132,7 +134,7 @@ jobs:
             "$stage/before/usr/lib/systemd/system/connect-hub-re.service"
           dpkg-deb --root-owner-group --build "$stage/before" out/fixture-before.deb
           dpkg-deb -R out/connect-hub-re_amd64.deb "$stage/broken"
-          sed -i 's/^Version:.*/Version: 0.1.0~alpha1+testfailed/' "$stage/broken/DEBIAN/control"
+          sed -i 's/^Version:.*/Version: 1.0.0+testfailed/' "$stage/broken/DEBIAN/control"
           rm -- "$stage/broken/usr/share/connect-hub-re/web/index.html"
           dpkg-deb --root-owner-group --build "$stage/broken" out/fixture-broken.deb
           docker run -d --name re-update-test --privileged --cgroupns=private --network none \
@@ -181,7 +183,7 @@ jobs:
           # Actual new binary, but an invalid origin that is rejected after
           # storage has opened and migrated. Only this fixture is malformed.
           dpkg-deb -R out/connect-hub-re_amd64.deb "$stage/schema-broken"
-          sed -i 's/^Version:.*/Version: 0.1.0~alpha1+schemafailed/' "$stage/schema-broken/DEBIAN/control"
+          sed -i 's/^Version:.*/Version: 1.0.0+schemafailed/' "$stage/schema-broken/DEBIAN/control"
           sed -i '/^ExecStart=/s/$/ --origin http:\/\/invalid.fixture.invalid/' "$stage/schema-broken/usr/lib/systemd/system/connect-hub-re.service"
           dpkg-deb --root-owner-group --build "$stage/schema-broken" out/fixture-schema-broken.deb
           docker run -d --name "$box" --privileged --cgroupns=private --network none \
@@ -687,7 +689,7 @@ jobs:
         run: |
           install -m 0644 packaging/debian/install.sh out/install-guided.sh
           (cd out && sha256sum connect-hub-re_amd64.deb install-guided.sh > SHA256SUMS)
-      - name: Upload test build
+      - name: Upload verified 1.0.0 package
         id: artifact
         uses: actions/upload-artifact@v4
         with:
@@ -698,17 +700,17 @@ jobs:
             out/install-guided.sh
           if-no-files-found: error
           retention-days: 30
-      - name: Record exact installer command and checksum
+      - name: Record verified package and one-command installer
         env:
           ARTIFACT_ID: ${{ steps.artifact.outputs.artifact-id }}
         run: |
           sha=$(awk '$2=="connect-hub-re_amd64.deb" {print $1}' out/SHA256SUMS)
-          installer_sha=$(sha256sum packaging/debian/install.sh | cut -d' ' -f1)
-          printf '### Debian 13 amd64 test build\n\n' >> "$GITHUB_STEP_SUMMARY"
-          printf '%s\n' '```bash' >> "$GITHUB_STEP_SUMMARY"
-          printf 'f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/%s/%s/packaging/debian/install.sh -o "$f" && echo "%s  $f" | sha256sum -c - && bash "$f" --artifact-id %s --sha256 %s --bbr --swap-gib 1 --fail2ban; result=$?; rm -f -- "$f"; (exit "$result")\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$installer_sha" "$ARTIFACT_ID" "$sha" >> "$GITHUB_STEP_SUMMARY"
+          installer_sha=$(sha256sum install.sh | cut -d' ' -f1)
+          printf '### Verified Debian 13 amd64 package 1.0.0\n\n' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' 'Run from an interactive root SSH session. No GitHub token or manual archive.' '```bash' >> "$GITHUB_STEP_SUMMARY"
+          printf 'bash <(curl -fsSL https://raw.githubusercontent.com/%s/%s/install.sh)\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           printf '%s\n' '```' >> "$GITHUB_STEP_SUMMARY"
-          printf '\nArtifact ID: %s\n\nPackage SHA-256: %s\n\nInstaller SHA-256: %s\n' "$ARTIFACT_ID" "$sha" "$installer_sha" | tee out/BUILD_INFO
+          printf '\nArtifact ID: %s\nPackage SHA-256: %s\nInstaller SHA-256: %s\n' "$ARTIFACT_ID" "$sha" "$installer_sha" | tee out/BUILD_INFO
   bootstrap:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

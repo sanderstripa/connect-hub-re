@@ -1,53 +1,37 @@
-# Debian 13 test installation (amd64)
+# Debian 13 installation (amd64)
 
-This build is for trying the panel with a **new database**, not replacing a
-working Connect Hub instance. There is no data import. The existing panel,
-service, ports and database are not modified. The test service only accepts
-loopback traffic and does not start network engines.
+Connect Hub RE 1.0.0 installs into a separate service and **new database**.
+It does not replace the previous panel or import its database.
 
-## Install from a successful build
+## Install
 
-1. Open the **Debian alpha package** workflow in GitHub Actions, and select a
-   successful run on `main` for the intended commit. Copy the complete
-   installation line from that run's summary. It pins the source commit,
-   verifies both SHA-256 checksums, and downloads a prebuilt package. There is
-   no Rust toolchain or build step on the server.
-2. Run the line on Debian 13 amd64 as root from an interactive Bash SSH session
-   on a disposable VM or a server with a separate testing port. The private
-   GitHub Actions download needs a fine-grained token with **Actions: read**
-   on this repository. The command can reuse `gh` authentication or reads the
-   token without echoing it and does not save it. Do not copy tokens into chat
-   or into the installation line. The runner artifact expires after 30 days.
-3. Set a new administrator password when prompted. By default the service
-   uses `127.0.0.1:18080`; pass `--port NUMBER` for a different unused port.
-   From your own computer, open an SSH local port forward to that server,
-   using the same port locally and remotely, and open
-   `http://127.0.0.1:18080` in the browser. Do not publish this alpha port.
+In an interactive root SSH session run:
 
-The optional switches are independent:
-- `--bbr` selects BBR if the kernel supports it. It does not change qdisc
-  settings or overwrite an existing Connect Hub RE sysctl drop-in.
-- `--swap-gib 1` creates a persistent 1 GiB swap file only when no swap is
-  already active and there is sufficient disk space.
-- `--fail2ban` enables protection for **SSH**, not the web console. An active
-  existing SSH jail is retained. The installer does not change SSH itself.
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/sanderstripa/connect-hub-re/main/install.sh)
+```
 
-Remove any of these flags if you want to test without changing that host-wide
-setting. `--package PATH` also accepts an operator-supplied .deb with the
-matching `--sha256`. `--url` is reserved for an official checksum-pinned
-GitHub release asset; no public test or production release is created by CI.
+No GitHub account, token or manual archive is needed. The launcher verifies
+its pinned source and the guided installer, builds in a temporary unprivileged
+workspace, and records the exact source in the installed package. The wizard
+offers BBR, swap and SSH Fail2ban independently, configures the HTTPS endpoint,
+and prints the address and generated administrator credentials once.
 
-If the setup stops, read `journalctl -u connect-hub-re`. The installer never
-overwrites an existing RE database or starts the old panel's services. It
-keeps files created before a failure for inspection. To stop the new test
-panel, use `systemctl disable --now connect-hub-re`; this does not remove its
-data or undo separately approved host-wide options. Package removal is not part of this test installer. Upgrades use the separate procedure below.
+Allow 3 GiB of temporary disk space. For supported roots of trust and port
+requirements, read the guided HTTPS section below. The package and checksum
+are also distributed via the repository's stable release.
 
-## Upgrade a running test instance
+The installer never overwrites an existing RE database or starts the previous
+panel. Host-wide options are explicitly selected. If setup stops, use
+`journalctl -u connect-hub-re` and the installer diagnostics; existing data is
+not deleted. To stop RE, use `systemctl disable --now connect-hub-re`.
+Updates use the separate controller or local procedure below.
+
+## Upgrade an installed RE instance
 
 Upgrades support only the managed Debian 13 amd64 RE service, including the guided HTTPS setup, and the currently verified compatible SQLite schema. They are intentionally separate from
 the first-install command. Download the new package and the exact installed
-package from their verified workflow runs. Keep their two published SHA-256
+package from their verified releases or retained private package archive. Keep their SHA-256
 values. The previous package is required for rollback even if the new
 package's startup checks fail. The original test build used
 [workflow run 50900100446](https://github.com/sanderstripa/connect-hub-re/actions/runs/50900100446).
@@ -91,8 +75,9 @@ recovery transactions only after verifying a restorable backup; retain the
 current package and the required rollback records. The old database remains in
 the private service data directory. This is automatic rollback for failures
 observed during the update, not crash-proof rollback after host power loss
-or a manual downgrade of changes made later. This does not yet
-download or publish a release or provide a web-privileged update action.
+or a manual downgrade of changes made later. The authenticated update center can check and apply an exact newer stable release
+through this same root-owned updater after explicit approval. It validates
+the release checksum and metadata, and does not perform automatic updates.
 
 ## Guided installation and direct HTTPS
 
@@ -120,7 +105,7 @@ wizard temporarily uses a self-signed certificate and displays its SHA-256
 fingerprint. This is not a production certificate or a public protocol mode.
 The guided HTTPS upgrade is exercised with the existing isolated certificate and unchanged frontend. Real-domain public certificate lifecycle still requires an authorized deployment and independent acceptance.
 
-The top-level launcher builds locally without redistributing the binary or changing the project license.
+The top-level launcher installs the exact pinned 1.0.0 source build. The release package contains its source revision and SHA-256 checksum.
 
 ### First WebSocket connection over trusted HTTPS
 
@@ -132,6 +117,4 @@ before copying its private link. Create both profiles before starting if you
 want to use VLESS and Trojan at the same time. Import each link only in a
 client that verifies TLS.
 
-The self-signed demo does **not** make this path available. Public issuance
-and renewal, other public protocols, and the Windows installation path are
-separate acceptance checks. See the [release gates](release-acceptance.md).
+The self-signed demo does **not** make this path available. Public production issuance and renewal still depend on the actual authorized host; documented managed protocol modes have separate acceptance checks. See the [release gates](release-acceptance.md).

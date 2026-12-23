@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Connect Hub RE: one command, guided test install, no account or binary release.
+# Connect Hub RE 1.0.0: one command, guided installation, no account or token.
 set -Eeuo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -105,7 +105,7 @@ cd source
 cargo build --locked --release -p connect-hub-server
 (cd crates/web && trunk build --locked --release)
 bash packaging/debian/build.sh "$CARGO_TARGET_DIR/release/connect-hub" crates/web/dist \
-    "0.1.0~alpha1+local.git${source_rev:0:12}" "$HOME/out"
+    "1.0.0" "$HOME/out"
 BUILD
 
 # The privileged caller never opens an unprivileged builder path directly.

@@ -1,6 +1,7 @@
 """Exercise the actual guided installer and its generated HTTPS credentials."""
 import hashlib
 import http.cookiejar
+import io
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ from contextlib import closing
 import ssl
 import stat
 import subprocess
+import tarfile
 import time
 import urllib.request
 import urllib.error
@@ -141,9 +143,14 @@ if bootstrap:
     version = subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", "connect-hub-re"],text=True).strip()
     archived_version = subprocess.check_output(["dpkg-deb", "-f", archive, "Version"],text=True).strip()
     pinned = re.search(r"^source_rev=([a-f0-9]{40})$", Path(bootstrap).read_text(), re.MULTILINE)
-    assert pinned and version == archived_version and version.endswith("+local.git"+pinned[1][:12])
+    assert pinned and version == archived_version == "1.0.0"
+    assert Path("/usr/share/connect-hub-re/BUILD_SOURCE").read_text().strip() == pinned[1]
+    recorded = subprocess.check_output(
+        ["dpkg-deb", "--fsys-tarfile", str(archive)])
+    with tarfile.open(fileobj=io.BytesIO(recorded), mode="r:") as package_tar:
+        assert package_tar.extractfile("./usr/share/connect-hub-re/BUILD_SOURCE").read().decode().strip() == pinned[1]
     assert subprocess.run(["runuser", "-u", "connect-hub-re", "--", "test", "-r", str(archive)]).returncode != 0
-    print("Guided Debian bootstrap: exact installed package retained in private root archive")
+    print("Guided Debian bootstrap: exact 1.0.0 package and pinned source retained in private root archive")
 
 # Inspect the actual local TLS leaf, not a file that might be stale. The
 # self-signed demo is deliberately not trusted by the system CA store.

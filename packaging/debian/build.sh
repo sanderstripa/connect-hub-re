@@ -10,6 +10,13 @@ root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
 install -d "$root/DEBIAN" "$root/usr/lib/connect-hub-re" "$root/usr/share/connect-hub-re/web" "$root/usr/lib/systemd/system"
 install -m 0755 "$bin" "$root/usr/lib/connect-hub-re/connect-hub"
+# Record the immutable checked-out source independently of the package version.
+# The stable package must identify its exact source; historical fixtures may
+# use separate versions when exercising upgrade and rollback.
+source_rev=$(git -C "$script_dir" rev-parse HEAD)
+[[ $source_rev =~ ^[0-9a-f]{40}$ ]] || exit 65
+printf '%s\n' "$source_rev" >"$root/usr/share/connect-hub-re/BUILD_SOURCE"
+chmod 0644 "$root/usr/share/connect-hub-re/BUILD_SOURCE"
 install -m 0644 "$script_dir/connect-hub-re.service" "$root/usr/lib/systemd/system/connect-hub-re.service"
 install -m 0644 "$script_dir/connect-hub-re-https.service" "$root/usr/lib/systemd/system/connect-hub-re-https.service"
 install -m 0644 "$script_dir/connect-hub-re-backup.service" "$root/usr/lib/systemd/system/connect-hub-re-backup.service"
@@ -44,7 +51,7 @@ Maintainer: Connect Hub RE <noreply@github.com>
 Depends: libc6 (>= 2.39), libgcc-s1, passwd, systemd
 Section: net
 Priority: optional
-Description: Isolated test panel for Connect Hub Rust Edition
+Description: Connect Hub Rust Edition server control panel
  Does not overwrite the original Connect Hub package, services or storage.
 CONTROL
 mkdir -p -- "$output"

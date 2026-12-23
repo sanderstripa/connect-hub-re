@@ -393,7 +393,7 @@ async fn main() -> anyhow::Result<()> {
         } => {
             anyhow::ensure!(
                 bind.ip().is_loopback(),
-                "this development milestone accepts only loopback bind addresses; use an authenticated TLS reverse proxy for remote access"
+                "the control plane accepts only loopback bind addresses; use an authenticated TLS reverse proxy for remote access"
             );
             anyhow::ensure!(
                 api_only || ui_dir.join("index.html").is_file(),
