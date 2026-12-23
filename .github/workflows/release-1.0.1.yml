@@ -1,0 +1,124 @@
+name: Publish verified Linux installer 1.0.1
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-1.0.1.yml'
+permissions: {}
+concurrency:
+  group: connect-hub-re-release-1.0.1
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'sanderstripa/connect-hub-re' && github.event.before == '4ff1c918f7026e7c8fb856218751bf466e0d7d24'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: sanderstripa/connect-hub-re
+      TARGET: e003532bc56758f5c61e0692560ad0d3de494803
+    steps:
+      - name: Verify the exact successful product and installer acceptance runs
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          verify_run() {
+            local run="$1" sha="$2"
+            gh run view "$run" -R "$REPO" --json headSha,status,conclusion |
+              jq -e --arg sha "$sha" '.headSha == $sha and .status == "completed" and .conclusion == "success"'
+          }
+          verify_run 51249075678 b58fe983a4d67ae32f5401f72ea4789dec265ff7
+          verify_run 51249075708 b58fe983a4d67ae32f5401f72ea4789dec265ff7
+          verify_run 51252599801 4ff1c918f7026e7c8fb856218751bf466e0d7d24
+          check_artifact() {
+            local id="$1" name="$2" run="$3" sha="$4" digest="$5"
+            gh api "repos/$REPO/actions/artifacts/$id" |
+              jq -e --arg name "$name" --argjson run "$run" --arg sha "$sha" --arg digest "sha256:$digest"                 '.name == $name and .expired == false and .workflow_run.id == $run and .workflow_run.head_sha == $sha and .digest == $digest'
+          }
+          check_artifact 17629585670 connect-hub-re-debian13-amd64 51249075678 b58fe983a4d67ae32f5401f72ea4789dec265ff7 c1380e18469c0350d93b39f0e76ec0c85647cdd8d21a345683fac9ce35d5d142
+          check_artifact 17628744088 connect-hub-re-1.0.1-verified-installer 51252599801 4ff1c918f7026e7c8fb856218751bf466e0d7d24 d2c1e5c4ce7d61e61a2fe8255bbc08fd1972097989d4853924fedd2197c7cb71
+          gh api "repos/$REPO/git/ref/heads/main" | jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha'
+          gh api "repos/$REPO/git/commits/$GITHUB_SHA" | jq -e --arg target "$TARGET" '.parents | length == 1 and .[0].sha == $target'
+      - name: Verify exact installables and tested root launcher
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p debian installer release-assets
+          gh run download 51249075678 -R "$REPO" --name connect-hub-re-debian13-amd64 --dir debian
+          gh run download 51252599801 -R "$REPO" --name connect-hub-re-1.0.1-verified-installer --dir installer
+          printf '%s  %s\n' 0bbb5e531f84d98b9fda9b0267500255c1c18f830c1d4865ac191a73dd696f14 debian/connect-hub-re_amd64.deb | sha256sum --strict -c -
+          (
+            cd installer
+            printf '%s  %s\n'               b4c4f0ac2aa5d8b24b28064ea5a26e55f47925a4ff289bcfeedbb2db33f415b6 install.sh               0d322e473349b4fbbb5f47f2ae1f75722760e8353b5df7cde80cfc4f66104614 install-guided.sh |
+              diff -u SHA256SUMS -
+            sha256sum --strict -c SHA256SUMS
+          )
+          test "$(dpkg-deb -f debian/connect-hub-re_amd64.deb Package)" = connect-hub-re
+          test "$(dpkg-deb -f debian/connect-hub-re_amd64.deb Version)" = 1.0.1
+          test "$(dpkg-deb -f debian/connect-hub-re_amd64.deb Architecture)" = amd64
+          test "$(dpkg-deb --fsys-tarfile debian/connect-hub-re_amd64.deb | tar -xOf - ./usr/share/connect-hub-re/BUILD_SOURCE)" = b58fe983a4d67ae32f5401f72ea4789dec265ff7
+          gh api "repos/$REPO/contents/install.sh?ref=$TARGET" --jq .content | base64 -d | cmp - installer/install.sh
+          gh api "repos/$REPO/contents/packaging/debian/install.sh?ref=$TARGET" --jq .content | base64 -d | cmp - installer/install-guided.sh
+          install -m 0644 debian/connect-hub-re_amd64.deb installer/install.sh installer/install-guided.sh release-assets/
+          (cd release-assets && sha256sum connect-hub-re_amd64.deb install.sh install-guided.sh > SHA256SUMS)
+      - name: Publish stable Linux patch 1.0.1
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          require_absent() {
+            local path="$1"
+            local error
+            if error=$(gh api "$path" 2>&1); then
+              echo "Refusing to overwrite an existing resource: $path" >&2
+              exit 1
+            fi
+            grep -q 'HTTP 404' <<< "$error"
+          }
+          require_absent "repos/$REPO/git/ref/tags/v1.0.1"
+          require_absent "repos/$REPO/releases/tags/v1.0.1"
+          cat > release-notes.md <<'NOTES'
+          # Connect Hub RE 1.0.1 — Linux installer fix
+
+          This stable patch fixes the static IPv4 HTTPS certificate selection failure and provides a fast, verified one-command installer.
+
+          ## Install on a clean Debian 13 amd64 server
+
+          Run from an interactive root SSH session:
+
+          ```bash
+          bash <(curl -fsSL https://raw.githubusercontent.com/sanderstripa/connect-hub-re/v1.0.1/install.sh)
+          ```
+
+          - Downloads the exact tested prebuilt package (about 5.5 MB); no compilation, token or manual archive.
+          - Shows each preparation and installation stage and real download progress.
+          - Configures HTTPS for the selected address, verifies the generated administrator's actual login and prints the address, login and password.
+          - Optional BBR, swap and SSH Fail2ban are individual choices. No existing instance is overwritten.
+          - The exact fresh installation by IP, with BBR and Fail2ban selected and no swap, was tested end to end.
+
+          For Windows, the [existing 1.0.0 installer](https://github.com/sanderstripa/connect-hub-re/releases/tag/v1.0.0) is unchanged by this Linux patch.
+
+          ## Verification
+
+          [Rust and control plane](https://github.com/sanderstripa/connect-hub-re/actions/runs/51249075708) · [Debian package and HTTPS/IP regression](https://github.com/sanderstripa/connect-hub-re/actions/runs/51249075678) · [Exact one-command installer acceptance](https://github.com/sanderstripa/connect-hub-re/actions/runs/51252599801).
+
+          All release files are the exact verified bytes. See SHA256SUMS for their digests.
+          NOTES
+          gh release create v1.0.1 -R "$REPO" --target "$TARGET"             --title "Connect Hub RE 1.0.1 — Linux installer fix" --notes-file release-notes.md --latest             release-assets/connect-hub-re_amd64.deb             release-assets/install.sh release-assets/install-guided.sh release-assets/SHA256SUMS
+      - name: Verify stable public release and all downloaded assets
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          gh api "repos/$REPO/git/ref/tags/v1.0.1" |
+            jq -e --arg target "$TARGET" '.object.type == "commit" and .object.sha == $target'
+          gh api "repos/$REPO/releases/tags/v1.0.1" |
+            jq -e '.tag_name == "v1.0.1" and .draft == false and .prerelease == false and (.assets | map(.name) | sort) == ["SHA256SUMS","connect-hub-re_amd64.deb","install-guided.sh","install.sh"]'
+          mkdir downloaded
+          gh release download v1.0.1 -R "$REPO" --dir downloaded --pattern '*'
+          diff -u release-assets/SHA256SUMS downloaded/SHA256SUMS
+          (cd downloaded && sha256sum --strict -c SHA256SUMS)
+          gh api "repos/$REPO/releases/latest" | jq -e '.tag_name == "v1.0.1"'
+          echo 'Verified Linux stable release: https://github.com/sanderstripa/connect-hub-re/releases/tag/v1.0.1'
