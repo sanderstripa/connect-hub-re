@@ -224,9 +224,12 @@ def verify_https(distro, username, password):
     installed = wsl(distro, "/usr/bin/dpkg-query", "-W", "-f=${Version}", "connect-hub-re").decode().strip()
     if rows["connect-hub-re"]["installed"] != installed:
         raise RuntimeError("The installed package version was not observed by the maintenance API.")
-    if not installed.endswith("+local.git77cd63ae7d29"):
+    expected_source = "446a8860dc7eb7e24c67636a0c333611a8e292e7"
+    if installed != "1.0.0" or inventory["panel_version"] != installed:
+        raise RuntimeError("The native launcher installed an unexpected package or panel version.")
+    if wsl(distro, "cat", "/usr/share/connect-hub-re/BUILD_SOURCE").decode().strip() != expected_source:
         raise RuntimeError("The native launcher installed an unexpected package source.")
-    print("Windows-installed Debian: repeated host history and exact installed package version verified.")
+    print("Windows-installed Debian: repeated host history, exact 1.0.0 and pinned source verified.")
 
     recovery = "/var/lib/connect-hub-re-recovery"
     pointer = recovery + "/current-package"
@@ -244,6 +247,11 @@ def verify_https(distro, username, password):
         raise RuntimeError("The retained package does not match the recorded digest.")
     if wsl(distro, "dpkg-deb", "-f", archive, "Version").decode().strip() != installed:
         raise RuntimeError("The retained package is not the installed version.")
+    archive_source = wsl(distro, "sh", "-ec",
+        'dpkg-deb --fsys-tarfile "$1" | tar -xOf - ./usr/share/connect-hub-re/BUILD_SOURCE',
+        "fixture", archive).decode().strip()
+    if archive_source != expected_source:
+        raise RuntimeError("The exact archive does not retain the pinned source.")
     wsl(distro, "sh", "-ec", 'if runuser -u connect-hub-re -- test -r "$1"; then exit 1; fi', "fixture", archive)
     updater = "/usr/lib/connect-hub-re/update.sh"
     wsl(distro, "test", "!", "-L", updater)

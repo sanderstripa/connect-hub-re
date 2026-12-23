@@ -185,7 +185,7 @@ impl Drop for ConsoleCodePages {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args_os().skip(1).eq(["--version"]) {
-        println!("Connect Hub RE Installer (development build)");
+        println!("Connect Hub RE Installer 1.0.0");
         return Ok(());
     }
     if std::env::args_os().len() != 1 || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
@@ -203,7 +203,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if !ssh.is_file() {
         return Err("В Windows не установлен системный компонент «Клиент OpenSSH».".into());
     }
-    println!("CONNECT HUB RE · Установка на Debian 13");
+    println!("CONNECT HUB RE 1.0.0 · Установка на Debian 13");
     let host = read("IP-адрес или домен сервера: ")?;
     let port = read("Порт SSH [22]: ")?;
     let user = read("Пользователь SSH [root]: ")?;

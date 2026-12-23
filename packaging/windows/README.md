@@ -1,16 +1,21 @@
-# Windows installer development
+# Windows installer 1.0.0
 
-The Rust launcher is a console executable. It passes through the same guided
-Debian 13 installer over Windows OpenSSH instead of implementing a second
-installation procedure. It uses the system OpenSSH client, verifies the
-bootstrap against a pinned revision and digest, requires SSH host key
-verification and does not prompt for, capture or save the SSH password.
-The account must be able to run the installer as root directly or with sudo.
+Download `Connect-Hub-RE-Installer.exe` from the official
+[Connect Hub RE releases](https://github.com/sanderstripa/connect-hub-re/releases)
+and run it in an interactive Windows terminal. It installs the panel on a
+Debian 13 amd64 server, not on Windows itself. Windows OpenSSH Client must
+be installed; the remote account must be root or have the necessary sudo
+access. Enter the server address, SSH port and account, check the host key
+fingerprint against the server provider, and confirm the installation.
 
-This is not a distributable release. The verification workflow compiles the
-native launcher and also attempts a full installation into a fresh Debian 13
-WSL2 guest. The latter job requires working nested virtualization on the Windows
-runner. It uses a fresh SSH identity, trusts only a host key read directly from
-the guest and verifies the resulting HTTPS login with the guest's fixture
-certificate. It does not publish an executable or test a production network or
-public certificate. A compiler-only pass is not the Windows release gate.
+The native Rust launcher uses Windows OpenSSH to run the same checksum-pinned
+Linux wizard. OpenSSH prompts for any SSH credentials; the launcher never
+captures, stores or passes passwords as command arguments. The wizard prints
+the new panel HTTPS address and generated administrator credentials.
+
+The Windows verification workflow builds the executable, tests the exact
+binary in an authenticated SSH installation into a fresh Debian 13 WSL2 guest,
+checks the actual installed 1.0.0 package and pinned source, and verifies HTTPS
+login using the guest fixture certificate. Only that tested executable and
+its SHA-256 checksum are uploaded for the stable release. Public certificate
+issuance and reachability depend on the target server's actual setup.

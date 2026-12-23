@@ -42,8 +42,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustc --edition=2024 -D warnings -O packaging/windows/installer.rs -o $installer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $installer --version
-          exit $LASTEXITCODE
+          $version = & $installer --version
+          if ($LASTEXITCODE -ne 0 -or $version -cne 'Connect Hub RE Installer 1.0.0') { throw 'Unexpected installer version.' }
+          Write-Host $version
   debian-fixture:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -110,8 +111,30 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install --only-binary=:all: --require-hashes -r packaging/windows/test-requirements.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = & $installer --version
+          if ($LASTEXITCODE -ne 0 -or $version -cne 'Connect Hub RE Installer 1.0.0') { throw 'Unexpected installer version.' }
+          $before = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           python packaging/windows/wsl-smoke.py $env:CHRE_GUEST $installer
-          exit $LASTEXITCODE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $after = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($before -cne $after) { throw 'The verified installer bytes changed.' }
+          $out = Join-Path $env:RUNNER_TEMP 'release-windows'
+          New-Item -ItemType Directory -Path $out | Out-Null
+          Copy-Item $installer (Join-Path $out 'Connect-Hub-RE-Installer.exe')
+          [IO.File]::WriteAllText((Join-Path $out 'SHA256SUMS'), "$after  Connect-Hub-RE-Installer.exe`n", [Text.Encoding]::ASCII)
+          if ((Get-FileHash (Join-Path $out 'Connect-Hub-RE-Installer.exe') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $after) {
+            throw 'The artifact copy changed the verified installer.'
+          }
+          Write-Host "Verified Windows installer 1.0.0 SHA-256: $after"
+      - name: Upload the exact tested Windows installer 1.0.0
+        uses: actions/upload-artifact@v4
+        with:
+          name: connect-hub-re-windows-amd64
+          path: |
+            ${{ runner.temp }}/release-windows/Connect-Hub-RE-Installer.exe
+            ${{ runner.temp }}/release-windows/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
       - name: Remove the disposable guest
         if: always()
         shell: pwsh

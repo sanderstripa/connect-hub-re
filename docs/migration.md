@@ -27,7 +27,7 @@ Functional baseline: Connect Hub 1.3.1. Independent RE release: 1.0.0. This docu
 | Migration | Native RE SQLite backup and restore, private read-only inventory, verified offline RE SQLite-to-PostgreSQL transfer with retained IDs, node records and subscription groups | Fresh RE database is the installation default; legacy product import is intentionally outside this release's scope |
 | Web UI | Initial login, dashboard and configuration workspace | Full route and feature parity, current visual design, localization, both themes, responsive layouts, browser validation |
 | Linux installer and service | Debian 13 amd64 no-token bootstrap, guided menus with generated credentials, isolated fresh install, and managed loopback/HTTPS same-schema and schema 2 to 9 upgrade acceptance fixture with retained configuration and startup rollback | Production host acceptance including opt-in BBR, swap and Fail2ban; larger schema migration cases; arm64 |
-| Windows installer | Native Rust GUI passed end-to-end installation from Windows into disposable Debian 13, with SSH host verification and trusted HTTPS login | Production host testing and installable release; Windows-driven update/uninstall acceptance |
+| Windows installer | Native Rust console installer, end-to-end installation from Windows into disposable Debian 13 with SSH host verification and trusted HTTPS login; final 1.0.0 acceptance checks exact package source and executable | Production host testing and installable release; Windows-driven update/uninstall acceptance |
 
 ## Data migration policy
 

@@ -29,6 +29,15 @@ for HTTPS requirements, local recovery and controlled upgrades. The panel
 itself remains loopback-bound; the managed HTTPS frontend supplies access.
 Use a trusted certificate for published connections.
 
+## Install from Windows (x64)
+
+Download `Connect-Hub-RE-Installer.exe` from
+[Releases](https://github.com/sanderstripa/connect-hub-re/releases), run it,
+enter the Debian server's SSH address and account and confirm the wizard.
+The executable uses Windows OpenSSH and the same exact pinned 1.0.0 Linux
+installer. It does not store SSH credentials.
+See [Windows installation](packaging/windows/README.md).
+
 ## Features
 
 - Dashboard with live system metrics, connections and clients, native profile
