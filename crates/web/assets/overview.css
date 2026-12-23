@@ -2,7 +2,7 @@
 .overview {--ov-gap:16px;--ov-pad:20px;display:flex;flex-direction:column;gap:var(--ov-gap);min-width:0}
 .shell:has(.overview) .workspace{padding-top:5px}
 @media(min-width:769px){
- .shell:has(.overview) .hub-header{grid-template-columns:1fr 280px 1fr;padding:6px 16px;border:0;border-radius:20px}
+ .shell:has(.overview) .hub-header{grid-template-columns:1fr 280px 1fr;padding:9px 16px;border:0;border-radius:20px}
  .shell:has(.overview) .hub-brand{font-size:24px}
  .shell:has(.overview) .hub-tabs{padding:4px;gap:0}
  .shell:has(.overview) .hub-tabs button{padding:7px 12px}
@@ -139,3 +139,5 @@
 .overview .ov-history-tabs{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:6px}.overview .ov-history-tabs button{border:0;background:transparent;padding:7px 10px}.overview .ov-history-tabs button.active{background:var(--selected)}.overview .ov-history-plot{margin:8px 8px 16px;padding:16px 18px 18px;border-radius:14px;background:linear-gradient(180deg,var(--raised),transparent);border:1px solid var(--line)}.overview .ov-history-plot h3{margin:0 0 12px;font-size:14px;font-weight:600}.overview .ov-history-graph svg{width:100%;height:auto}.overview .ov-history-legend{display:flex;justify-content:center;gap:14px}.overview .ov-history-legend span{font-size:12px}.overview .ov-modal h1{display:none}
 .overview .ov-log-download{display:inline-flex;align-items:center;color:var(--nav-text);background:var(--nav-active);padding:8px 11px;border-radius:11px;text-decoration:none}
 .overview .ov-history-tabs button .ov-icon{display:none}.overview .ov-log-download{gap:6px}.overview .ov-log-download .ov-icon{width:16px;height:16px}@media(max-width:768px){.overview .ov-history-tabs button .ov-icon{display:inline-block;width:17px;height:17px}.overview .ov-history-tabs button span{display:none}}
+
+@media(min-width:1440px){.overview .ov-wide-foot>div:last-child .ov-foot-value{font-size:16px;white-space:nowrap}}

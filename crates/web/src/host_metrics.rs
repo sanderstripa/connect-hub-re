@@ -147,6 +147,7 @@ fn VitalTile(metric:Metric,metrics:RwSignal<Option<HostMetrics>>,history:RwSigna
 enum Widget { Resource(Metric), Keys, Security, Traffic }
 impl Widget {
     const DEFAULT:[Self;7]=[Self::Resource(Metric::Cpu),Self::Resource(Metric::Memory),Self::Keys,Self::Security,Self::Resource(Metric::Swap),Self::Resource(Metric::Disk),Self::Traffic];
+    const MOBILE_DEFAULT:[Self;7]=[Self::Resource(Metric::Cpu),Self::Resource(Metric::Memory),Self::Resource(Metric::Swap),Self::Resource(Metric::Disk),Self::Keys,Self::Security,Self::Traffic];
     fn key(self)->&'static str { match self{Self::Resource(m)=>m.key(),Self::Keys=>"keys",Self::Security=>"security",Self::Traffic=>"traffic"} }
 }
 fn saved_value(key:&str)->Option<String>{
@@ -178,6 +179,12 @@ pub(crate) fn HostMetricsCard(page:RwSignal<&'static str>,settings_section:RwSig
     let busy=RwSignal::new(false);
     let error=RwSignal::new(false);
     let order=RwSignal::new(stored_order());
+    let small_screen=||web_sys::window().and_then(|w|w.inner_width().ok()).and_then(|v|v.as_f64()).unwrap_or_default()<=1100.0;
+    let compact=RwSignal::new(small_screen());
+    let layout_listener=leptos::leptos_dom::helpers::window_event_listener(leptos::ev::resize,move|_|compact.set(small_screen()));
+    on_cleanup(move||layout_listener.remove());
+    let default_for_display=move||if compact.get_untracked(){Widget::MOBILE_DEFAULT.to_vec()}else{Widget::DEFAULT.to_vec()};
+    let displayed=move||{let saved=order.get();if saved==Widget::DEFAULT&&compact.get(){Widget::MOBILE_DEFAULT.to_vec()}else{saved}};
     let draft=RwSignal::new(stored_order());
     let editing=RwSignal::new(false);
     let hidden=RwSignal::new(saved_value("connect-hub-dashboard-security-hidden").as_deref()==Some("true"));
@@ -241,16 +248,16 @@ pub(crate) fn HostMetricsCard(page:RwSignal<&'static str>,settings_section:RwSig
         <section class="overview-vitals" aria-label="Системные ресурсы">
             <div class="ov-layout-toolbar"><hr/>
                 {move||if editing.get(){view!{
-                    <button type="button" on:click=move|_|{draft.set(Widget::DEFAULT.to_vec());draft_hidden.set(false)}>"Сбросить"</button><button type="button" on:click=move|_|{order.set(draft.get_untracked());hidden.set(draft_hidden.get_untracked());store_order(&order.get_untracked(),hidden.get_untracked());editing.set(false)}>"Сохранить"</button>
+                    <button type="button" on:click=move|_|{draft.set(default_for_display());draft_hidden.set(false)}>"Сбросить"</button><button type="button" on:click=move|_|{let value=draft.get_untracked();order.set(if value==Widget::MOBILE_DEFAULT{Widget::DEFAULT.to_vec()}else{value});hidden.set(draft_hidden.get_untracked());store_order(&order.get_untracked(),hidden.get_untracked());editing.set(false)}>"Сохранить"</button>
                     <button type="button" on:click=move|_|editing.set(false)>"Отмена"</button>
-                }.into_any()}else{view!{<button type="button" on:click=move|_|{draft.set(order.get_untracked());draft_hidden.set(hidden.get_untracked());editing.set(true)}><crate::icons::Icon name="edit"/>"Изменить"</button>}.into_any()}}
+                }.into_any()}else{view!{<button type="button" on:click=move|_|{draft.set(displayed());draft_hidden.set(hidden.get_untracked());editing.set(true)}><crate::icons::Icon name="edit"/>"Изменить"</button>}.into_any()}}
             </div>
             <Show when=move||error.get()><p role="status" class="error">"Не удалось обновить показатели." <button type="button" on:click=move|_|refresh()>"Повторить"</button></p></Show>
             <div class="ov-dashboard-grid" data-editing=move||editing.get().to_string()>
                 {move||{
                     let edit=editing.get();
                     let hide=if edit{draft_hidden.get()}else{hidden.get()};
-                    (if edit{draft.get()}else{order.get()}).into_iter().filter(|w|edit||!hide||*w!=Widget::Security).map(|widget|{
+                    (if edit{draft.get()}else{displayed()}).into_iter().filter(|w|edit||!hide||*w!=Widget::Security).map(|widget|{
                         view!{<div class="ov-widget" data-slot=widget.key() data-dragging=move||dragging.get().is_some_and(|(w,_)|w==widget).to_string() data-target=move||(target.get()==Some(widget)&&!dragging.get().is_some_and(|(w,_)|w==widget)).to_string()>
                             {match widget{
                                 Widget::Resource(metric)=>view!{<VitalTile metric metrics history range/>}.into_any(),

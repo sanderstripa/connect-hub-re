@@ -344,7 +344,8 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         sleep(Duration::from_millis(650)).await;
         browser.screenshot("overview-reference-size.png").await;
         browser.request("POST","/window/rect",Some(json!({"width":390,"height":844}))).await.unwrap();
-        let geometry=browser.request("POST","/execute/sync",Some(json!({"script":"const tiles=[...document.querySelectorAll('.ov-dashboard-grid .ov-tile')];const [a,b,c,d]=tiles.map(e=>e.getBoundingClientRect());return tiles.length===4 && a.top===b.top && c.top===d.top && a.left===c.left && b.left===d.left && b.left>a.left && c.top>a.top && document.documentElement.scrollWidth<=window.innerWidth && getComputedStyle(document.querySelector('.hub-header')).gridTemplateRows.split(' ').length===2;","args":[]}))).await.unwrap();
+        sleep(Duration::from_millis(650)).await;
+        let geometry=browser.request("POST","/execute/sync",Some(json!({"script":"const tiles=[...document.querySelectorAll('.ov-dashboard-grid .ov-tile')];const [a,b,c,d]=tiles.map(e=>e.getBoundingClientRect());return [...document.querySelectorAll('.ov-dashboard-grid > .ov-widget')].map(e=>e.dataset.slot).join(',')==='cpu,memory,swap,disk,keys,security,traffic' && tiles.length===4 && a.top===b.top && c.top===d.top && a.left===c.left && b.left===d.left && b.left>a.left && c.top>a.top && document.documentElement.scrollWidth<=window.innerWidth && getComputedStyle(document.querySelector('.hub-header')).gridTemplateRows.split(' ').length===2;","args":[]}))).await.unwrap();
         assert_eq!(geometry,true);
         browser.screenshot("overview-mobile.png").await;
         browser.click("xpath","//button[contains(.,'Изменить') and ancestor::div[contains(@class,'ov-layout-toolbar')]]").await;

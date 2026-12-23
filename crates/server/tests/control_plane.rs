@@ -854,7 +854,7 @@ async fn host_metrics_require_session_and_return_only_aggregate_observations() {
     let response = call(&app, "GET", endpoint, Some(&cookie), None, None).await;
     assert_eq!(response.status(), StatusCode::OK);
     let data: Value = body(response).await;
-    let expected = ["sampled_at","cpu_busy_percent","cpu_busy_tenths","memory","swap","load_average","logical_cpus","physical_cores","cpu_mhz","network_rx_bytes","network_tx_bytes","root_filesystem","uptime_seconds","panel_rss_bytes","panel_threads"];
+    let expected = ["sampled_at","cpu_busy_percent","cpu_busy_tenths","memory","swap","load_average","logical_cpus","physical_cores","cpu_mhz","network_rx_bytes","network_tx_bytes","network_rx_packets","network_tx_packets","tcp_connections","udp_connections","disk_read_bytes","disk_write_bytes","online_keys","host_ipv4","host_ipv6","root_filesystem","root_filesystem_used_bytes","uptime_seconds","panel_rss_bytes","panel_threads"];
     let object=data.as_object().unwrap();
     assert_eq!(object.len(),expected.len());
     assert!(expected.into_iter().all(|key|object.contains_key(key)));
@@ -862,6 +862,8 @@ async fn host_metrics_require_session_and_return_only_aggregate_observations() {
     assert!(metrics.sampled_at > 0);
     assert!(metrics.cpu_busy_percent.is_none_or(|value| value <= 100));
     assert!(metrics.cpu_busy_tenths.is_none_or(|value| value <= 1000));
+    assert!(metrics.host_ipv4.as_deref().is_none_or(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok()));
+    assert!(metrics.host_ipv6.as_deref().is_none_or(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok()));
     #[cfg(target_os = "linux")]
     {
         let memory = metrics.memory.unwrap();
