@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# First-time installation of the prebuilt, isolated Debian 13 alpha.
+# First-time installation of the verified prebuilt Debian 13 package.
 set -Eeuo pipefail
 umask 077
 name=connect-hub-re
@@ -126,6 +126,7 @@ if ((guided)); then
 
 fi
 
+printf '\n[Установка 1/5] Проверяю пакет и свободные порты...\n'
 work=$(mktemp -d)
 failed() {
     local rc=$?
@@ -194,13 +195,17 @@ mkdir -m 0700 -- "$recovery"
 cache=$(mktemp -d "$recovery/install.XXXXXXXX")
 install -m 0600 -- "$pkg" "$cache/next.deb"
 printf '%s  %s\n' "${checksum,,}" "$cache/next.deb" | sha256sum -c --status || die "не удалось сохранить точный пакет"
+printf '\n[Установка 2/5] Устанавливаю проверенный пакет...\n'
 dpkg -i "$cache/next.deb"
 useradd --system --user-group --home-dir "$state" --no-create-home --shell /usr/sbin/nologin "$name"
 install -d -m 0700 -o "$name" -g "$name" "$state"
 install -d -m 0755 "$config"
 printf 'CONNECT_HUB_BIND=127.0.0.1:%s\nCONNECT_HUB_ORIGIN=%s\n' "$port" "$origin" >"$config/environment"
+printf '\n[Установка 3/5] Создаю отдельную базу и администратора...\n'
 if ((guided)); then
     printf '%s\n' "$password" | runuser -u "$name" -- /usr/lib/connect-hub-re/connect-hub --database "$state/connect-hub.sqlite" create-admin --username "$admin" --password-stdin
+    printf '[Установка 3/5] Настраиваю HTTPS. Установка зависимостей может занять время.\n'
+    printf 'Журнал HTTPS: %s/https-setup.log\n' "$config"
     if ! bash /usr/lib/connect-hub-re/setup-https.sh "$public_host" "$public_port" "$port" "$work" "$acme" >"$config/https-setup.log" 2>&1; then
         die "не настроился HTTPS. Подробности: $config/https-setup.log"
     fi
@@ -208,6 +213,7 @@ else
     printf '\nСоздай пароль новой панели. Пароль старой панели не нужен.\n'
     runuser -u "$name" -- /usr/lib/connect-hub-re/connect-hub --database "$state/connect-hub.sqlite" create-admin --username "$admin" </dev/tty
 fi
+printf '\n[Установка 4/5] Запускаю службы и проверяю реальный доступ к панели...\n'
 systemctl daemon-reload
 systemctl start "$name.service"
 healthy=0
@@ -256,7 +262,9 @@ mv -T -- "$manifest" "$recovery/current-package"
 sync -f "$recovery"
 
 # These are opt-in host-wide settings and are applied only after panel startup.
+printf '\n[Установка 5/5] Применяю выбранные дополнительные настройки...\n'
 if ((bbr)); then
+    printf 'Настраиваю BBR...\n'
     current=$(sysctl -n net.ipv4.tcp_congestion_control)
     if [[ $current != bbr ]]; then
         rule=/etc/sysctl.d/91-connect-hub-re-bbr.conf
@@ -270,6 +278,7 @@ if ((bbr)); then
     printf 'BBR активен.\n'
 fi
 if ((swap)); then
+    printf 'Проверяю подкачку (%s ГиБ)...\n' "$swap"
     if [[ $(swapon --noheadings --show=NAME | wc -l) != 0 ]]; then
         printf 'На сервере уже есть активный swap, оставила его без изменений.\n'
     else
@@ -279,7 +288,7 @@ if ((swap)); then
         free_kib=$(df --output=avail /var/lib | tail -1)
         ((free_kib >= (swap*1024+256)*1024)) || die "недостаточно свободного места для swap"
         staged_swap=$(mktemp /var/lib/.connect-hub-re-swap.XXXXXXXX)
-        if ! dd if=/dev/zero of="$staged_swap" bs=1M count="$((swap*1024))" status=none; then
+        if ! dd if=/dev/zero of="$staged_swap" bs=1M count="$((swap*1024))" status=progress; then
             rm -f -- "$staged_swap"
             die "не удалось создать swap-файл"
         fi
@@ -300,6 +309,7 @@ if ((swap)); then
     fi
 fi
 if ((fail2ban)); then
+    printf 'Настраиваю Fail2ban для SSH...\n'
     managed_ssh_jail=0
     [[ -x /usr/sbin/sshd ]] || die "SSH-сервер не найден; Fail2ban для SSH не настраиваю"
     if command -v fail2ban-client >/dev/null && fail2ban-client status sshd >/dev/null 2>&1; then
