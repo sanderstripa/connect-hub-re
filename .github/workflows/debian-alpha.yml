@@ -761,10 +761,10 @@ jobs:
           # while this verification job prepares the guest. No fixture
           # bypass: wait for the public fixed-version asset, then install it.
           for attempt in {1..30}; do
-            if curl -fsSL --head --max-time 10 https://github.com/sanderstripa/connect-hub-re/releases/download/v1.0.1/connect-hub-re_amd64.deb >/dev/null; then break; fi
+            if curl -fsSL --head --max-time 10 https://github.com/sanderstripa/connect-hub-re/releases/download/v1.0.2/connect-hub-re_amd64.deb >/dev/null; then break; fi
             sleep 4
           done
-          if ! docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_BOOTSTRAP=/bootstrap.sh -e CONNECT_HUB_RE_CI_EXPECTED_VERSION=1.0.1 \
+          if ! docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_BOOTSTRAP=/bootstrap.sh -e CONNECT_HUB_RE_CI_EXPECTED_VERSION=1.0.2 \
             re-bootstrap-test python3 /packaging/guided-smoke.py; then
             exit 1
           fi
