@@ -13,6 +13,11 @@ pub fn status() -> ServerSecurityStatus {
     { unavailable("unavailable") }
 }
 
+pub fn dashboard_logs()->Option<connect_hub_domain::DashboardLogs>{
+    #[cfg(target_os="linux")] { linux::read_dashboard_logs() }
+    #[cfg(not(target_os="linux"))] {None}
+}
+
 #[cfg(target_os = "linux")]
 #[derive(Debug, clap::Subcommand)]
 pub enum GuardAction {
@@ -88,7 +93,7 @@ mod linux {
         let mut totals=[0_u64;3];
         let mut unique:[BTreeSet<IpAddr>;3]=Default::default();
         let mut sources:BTreeMap<IpAddr,(u64,i64)>=BTreeMap::new();
-        let mut lines=0;
+        let mut lines=0;let mut day_chart=vec![0u64;24];let mut previous_day=0u64;let mut last_failure:Option<i64>=None;
         for line in data.lines() {
             lines+=1;
             if lines>JOURNAL_LIMIT {return None;}
@@ -102,6 +107,9 @@ mod linux {
             for (i,duration) in [86400,7*86400,30*86400].into_iter().enumerate() {
                 if age<=duration {totals[i]+=1;unique[i].insert(address);}
             }
+            if age<=86400{let bucket=23-(age.saturating_sub(1)/3600).min(23) as usize;day_chart[bucket]+=1;}
+            else if age<=2*86400{previous_day+=1;}
+            last_failure=Some(last_failure.map_or(at,|old|old.max(at)));
             let value=sources.entry(address).or_insert((0,at));value.0+=1;value.1=value.1.max(at);
         }
         let window=|i:usize|SshFailureWindow {failures:totals[i],unique_addresses:unique[i].len()};
@@ -110,7 +118,8 @@ mod linux {
         }).collect::<Vec<_>>();
         sources.sort_by(|a,b|b.last_seen.cmp(&a.last_seen).then_with(|| a.address.cmp(&b.address)));
         sources.truncate(100);
-        Some(SshJournalSummary{day:window(0),week:window(1),month:window(2),sources,truncated:lines==JOURNAL_LIMIT})
+        Some(SshJournalSummary{day:window(0),week:window(1),month:window(2),sources,truncated:lines==JOURNAL_LIMIT,
+            day_chart:if lines<JOURNAL_LIMIT{day_chart}else{Vec::new()},previous_day_failures:(lines<JOURNAL_LIMIT).then_some(previous_day),last_failure,banned_day:None})
     }
 
     fn stat_field<'a>(text:&'a str, field:&str)->Option<&'a str> {
@@ -162,6 +171,34 @@ mod linux {
         out
     }
 
+    fn ban_address(message:&str)->Option<IpAddr>{
+        let (_,tail)=message.rsplit_once("[sshd] Ban ")?;
+        let mut words=tail.split_ascii_whitespace();let ip=words.next()?.parse().ok()?;
+        words.next().is_none().then_some(ip)
+    }
+    async fn recent_bans()->Option<usize>{
+        // Observe only the configured Fail2ban service. Do not equate current bans with 24h history.
+        let target=command(F2B,&["get","logtarget"],4096,3).await?;
+        if !target.contains("/var/log/fail2ban.log") {
+            let text=command("/usr/bin/journalctl",&["-u","fail2ban.service","--since","24 hours ago","-n","50000","--output=json","--output-fields=MESSAGE","--no-pager","--quiet"],16*1024*1024,10).await?;
+            if text.lines().count()>=JOURNAL_LIMIT{return None;}
+            let ips:BTreeSet<_>=text.lines().filter_map(|line|serde_json::from_str::<serde_json::Value>(line).ok()).filter_map(|v|ban_address(v.get("MESSAGE")?.as_str()?)).collect();
+            // Journal can be empty when Fail2ban is not configured to write to it.
+            return (!text.trim().is_empty()).then_some(ips.len());
+        }
+        let cutoff=command("/usr/bin/date",&["--date=24 hours ago","+%Y-%m-%d %H:%M:%S"],64,3).await?;
+        let cutoff=cutoff.trim();let mut ips=BTreeSet::new();let mut observed=false;
+        for name in ["/var/log/fail2ban.log","/var/log/fail2ban.log.1"]{
+            let Ok(fd)=rustix::fs::open(name,rustix::fs::OFlags::RDONLY|rustix::fs::OFlags::NOFOLLOW|rustix::fs::OFlags::NONBLOCK,rustix::fs::Mode::empty())else{continue};
+            let file=fs::File::from(fd);let meta=file.metadata().ok()?;
+            if !meta.is_file()||meta.uid()!=0||meta.len()>16*1024*1024{return None;}
+            let mut text=String::new();file.take(16*1024*1024+1).read_to_string(&mut text).ok()?;
+            if text.len()>16*1024*1024{return None;}
+            for line in text.lines(){let Some(stamp)=line.get(..19)else{continue};if stamp.as_bytes().iter().filter(|b|b.is_ascii_digit()).count()!=14{continue;}observed=true;if stamp>=cutoff{if let Some(ip)=ban_address(line){ips.insert(ip);}}}
+        }
+        observed.then_some(ips.len())
+    }
+
     fn private_dir()->anyhow::Result<()> {
         let m=fs::symlink_metadata(DIR)?;
         anyhow::ensure!(m.is_dir() && m.uid()==0 && m.mode()&0o777==0o750,"security directory is not the fixed root-owned 0750 runtime directory");
@@ -184,6 +221,39 @@ mod linux {
         (result.state=="measured").then_some(result)
     }
 
+    const DASHBOARD_LOGS:&str="/run/connect-hub-re-security/dashboard-logs.json";
+    fn parse_dashboard_logs(text:&str,at:i64)->Option<connect_hub_domain::DashboardLogs>{
+        let mut lines=Vec::new();
+        for line in text.lines(){
+            let row:serde_json::Value=serde_json::from_str(line).ok()?;
+            if row.get("_SYSTEMD_UNIT").and_then(|v|v.as_str())!=Some("connect-hub-re.service"){continue;}
+            let Some(message)=row.get("MESSAGE").and_then(|v|v.as_str())else{continue};
+            let Some(timestamp)=row.get("__REALTIME_TIMESTAMP").and_then(|v|v.as_str()).and_then(|s|s.parse::<i64>().ok())else{continue};
+            let priority=row.get("PRIORITY").and_then(|v|v.as_str()).and_then(|s|s.parse::<u8>().ok()).unwrap_or(6).min(7);
+            let message=message.chars().filter(|c|!c.is_control()||*c=='\n'||*c=='\t').take(1000).collect();
+            lines.push(connect_hub_domain::DashboardLogLine{at:timestamp/1_000_000,priority,message});
+        }
+        if lines.len()>500{return None;}
+        Some(connect_hub_domain::DashboardLogs{checked_at:at,lines})
+    }
+    pub(super) fn read_dashboard_logs()->Option<connect_hub_domain::DashboardLogs>{
+        private_dir().ok()?;
+        let m=fs::symlink_metadata(DASHBOARD_LOGS).ok()?;
+        if !m.is_file()||m.uid()!=0||m.mode()&0o777!=0o640||m.len()>2*1024*1024{return None;}
+        let fd=rustix::fs::open(DASHBOARD_LOGS,rustix::fs::OFlags::RDONLY|rustix::fs::OFlags::NOFOLLOW,rustix::fs::Mode::empty()).ok()?;
+        let mut data=Vec::new();fs::File::from(fd).take(2*1024*1024+1).read_to_end(&mut data).ok()?;
+        if data.len()>2*1024*1024{return None;}
+        let snapshot:connect_hub_domain::DashboardLogs=serde_json::from_slice(&data).ok()?;
+        if !(0..=180).contains(&crate::now().checked_sub(snapshot.checked_at)?){return None;}
+        Some(snapshot)
+    }
+    async fn collect_dashboard_logs(at:i64)->anyhow::Result<()>{
+        let Some(text)=command("/usr/bin/journalctl",&["-u","connect-hub-re.service","-n","500","--output=json","--output-fields=MESSAGE,PRIORITY,_SYSTEMD_UNIT,__REALTIME_TIMESTAMP","--no-pager","--quiet"],4*1024*1024,5).await else{return Ok(())};
+        let Some(snapshot)=parse_dashboard_logs(&text,at)else{return Ok(())};
+        let bytes=serde_json::to_vec(&snapshot)?;anyhow::ensure!(bytes.len()<=2*1024*1024,"dashboard logs too large");
+        let mut tmp=tempfile::NamedTempFile::new_in(DIR)?;tmp.write_all(&bytes)?;tmp.as_file().set_permissions(fs::Permissions::from_mode(0o640))?;tmp.as_file().sync_all()?;tmp.persist(DASHBOARD_LOGS)?;Ok(())
+    }
+
     pub async fn collect()->anyhow::Result<()> {
         anyhow::ensure!(rustix::process::geteuid().is_root(),"security collection requires root");
         private_dir()?;
@@ -191,7 +261,8 @@ mod linux {
             command("/usr/bin/journalctl",&["-u","ssh.service","--since","30 days ago","-n","50000","--output=json","--output-fields=MESSAGE,_COMM,__REALTIME_TIMESTAMP","--no-pager","--quiet"],32*1024*1024,15),
             query_guard());
         let at=crate::now();
-        let ssh=logs.and_then(|s|summarize(&s,at));
+        let mut ssh=logs.and_then(|s|summarize(&s,at));
+        if let Some(summary)=ssh.as_mut(){summary.banned_day=recent_bans().await;}
         let result=ServerSecurityStatus {state:"measured".into(),checked_at:Some(at),ssh,guard:Some(guard),guard_control_available:false};
         let bytes=serde_json::to_vec(&result)?;
         anyhow::ensure!(bytes.len() as u64<=FILE_LIMIT,"security snapshot too large");
@@ -200,6 +271,8 @@ mod linux {
         tmp.as_file().set_permissions(fs::Permissions::from_mode(0o640))?;
         tmp.as_file().sync_all()?;
         tmp.persist(SNAPSHOT)?;
+        // Auxiliary overview journal must not prevent SSH guard status from being updated.
+        let _=collect_dashboard_logs(at).await;
         Ok(())
     }
 
@@ -431,7 +504,16 @@ mod linux {
             assert_eq!((s.day.failures,s.week.failures,s.month.failures),(1,2,3));
             assert_eq!((s.day.unique_addresses,s.week.unique_addresses,s.month.unique_addresses),(1,2,2));
             assert_eq!(s.sources[0].address,"192.0.2.1");
+            assert_eq!(s.day_chart.len(),24);assert_eq!(s.day_chart[23],1);assert_eq!(s.day_chart.iter().sum::<u64>(),s.day.failures);assert_eq!(s.previous_day_failures,Some(0));assert_eq!(s.last_failure,Some(now-1));
             assert!(!serde_json::to_string(&s).unwrap().contains("invalid user"));
+        }
+        #[test]
+        fn overview_logs_are_fixed_unit_only_and_bans_are_real_addresses(){
+            let row=|unit:&str,msg:&str|serde_json::json!({"_SYSTEMD_UNIT":unit,"MESSAGE":msg,"PRIORITY":"4","__REALTIME_TIMESTAMP":"10000000"}).to_string();
+            let logs=parse_dashboard_logs(&[row("connect-hub-re.service","Panel start"),row("ssh.service","not panel")].join("\n"),12).unwrap();
+            assert_eq!(logs.lines.len(),1);assert_eq!(logs.lines[0].message,"Panel start");assert_eq!(logs.lines[0].priority,4);
+            assert_eq!(ban_address("[sshd] Ban 192.0.2.1"),Some("192.0.2.1".parse().unwrap()));
+            assert!(ban_address("[other] Ban 192.0.2.1").is_none());assert!(ban_address("[sshd] Unban 192.0.2.1").is_none());
         }
         #[test]
         fn strict_fail2ban_status_and_managed_policy() {

@@ -69,10 +69,29 @@ impl Reader {
         if config.get("api").is_some() || config.get("stats").is_some() || config.get("policy").is_some() { return Err(bad()); }
         config["api"] = json!({"tag":"re-private-usage","listen":socket,"services":["StatsService"]});
         config["stats"] = json!({});
-        config["policy"] = json!({"levels":{"0":{"statsUserUplink":true,"statsUserDownlink":true}}});
+        config["policy"] = json!({"levels":{"0":{"statsUserUplink":true,"statsUserDownlink":true,"statsUserOnline":true}}});
         Ok(Self {binary: super::binary(binary)?, directory, identities, generation: Uuid::new_v4().to_string(), slot: Semaphore::new(1)})
     }
 
+    async fn overview_query(&self,command:&'static str)->Result<Vec<u8>,&'static str>{
+        const ERROR:&str="Xray overview statistics unavailable";
+        let _slot=timeout(Duration::from_secs(2),self.slot.acquire()).await.map_err(|_|ERROR)?.map_err(|_|ERROR)?;
+        let socket=self.directory.path().join("stats.sock");
+        #[cfg(unix)] {use std::os::unix::fs::{FileTypeExt,PermissionsExt};if !std::fs::symlink_metadata(&socket).is_ok_and(|m|m.file_type().is_socket())||!std::fs::symlink_metadata(self.directory.path()).is_ok_and(|m|m.is_dir()&&m.permissions().mode()&0o777==0o700){return Err(ERROR);}}
+        #[cfg(not(unix))] return Err(ERROR);
+        timeout(Duration::from_secs(5),async{
+            let mut child=Command::new(&self.binary).args(["api",command,"--timeout=3"]).arg(format!("--server=unix:{}",socket.display())).env_clear().env("PATH","/usr/bin:/bin").env("LC_ALL","C").stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).kill_on_drop(true).spawn().ok()?;
+            let mut output=Vec::new();child.stdout.take()?.take((LIMIT+1) as u64).read_to_end(&mut output).await.ok()?;if output.len()>LIMIT||!child.wait().await.ok()?.success(){return None;}Some(output)
+        }).await.ok().flatten().ok_or(ERROR)
+    }
+    pub(crate) async fn online(&self)->Result<Vec<String>,&'static str>{
+        let output=self.overview_query("statsgetallonlineusers").await?;
+        parse_online(&self.identities,&output).ok_or("Xray online counters invalid")
+    }
+    pub(crate) async fn system_metrics(&self)->Result<connect_hub_domain::DashboardXrayMetrics,&'static str>{
+        let output=self.overview_query("statssys").await?;
+        parse_system(&output).ok_or("Xray system counters invalid")
+    }
     pub(crate) async fn read(&self, started_at: i64) -> Result<XrayUsage, &'static str> {
         const ERROR: &str = "Xray byte counters are unavailable";
         let _slot = self.slot.try_acquire().map_err(|_| "Xray byte counters are being read")?;
@@ -101,6 +120,22 @@ impl Reader {
         let rows = parse(&self.identities, &output).ok_or(ERROR)?;
         Ok(XrayUsage {generation: self.generation.clone(), started_at, sampled_at: crate::now(), clients: rows})
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OnlineResponse {#[serde(default)] users:Vec<String>}
+fn parse_online(identities:&BTreeMap<String,XrayClientUsage>,output:&[u8])->Option<Vec<String>>{
+    let rows:OnlineResponse=serde_json::from_slice(output).ok()?;if rows.users.len()>identities.len(){return None;}
+    let mut ids=HashSet::new();for name in rows.users{let key=name.strip_prefix("user>>>").and_then(|v|v.strip_suffix(">>>online")).unwrap_or(&name);let user=identities.get(key)?;if !ids.insert(user.client_id.clone()){return None;}}
+    let mut result:Vec<_>=ids.into_iter().collect();result.sort();Some(result)
+}
+fn parse_system(output:&[u8])->Option<connect_hub_domain::DashboardXrayMetrics>{
+    let data:Value=serde_json::from_slice(output).ok()?;
+    let n=|name:&str|data.get(name).or_else(||{let mut lower=name.to_string();lower.get_mut(..1)?.make_ascii_lowercase();data.get(&lower)}).map(|v|v.as_u64().or_else(||v.as_str()?.parse().ok())).unwrap_or(Some(0));
+    // Reject unrelated JSON rather than interpret it as a valid zero-filled observation.
+    if !(data.get("Uptime").is_some()||data.get("uptime").is_some()||data.get("Alloc").is_some()||data.get("alloc").is_some()){return None;}
+    Some(connect_hub_domain::DashboardXrayMetrics{sampled_at:crate::now(),alloc:n("Alloc")?,sys:n("Sys")?,live_objects:n("LiveObjects")?,num_gc:n("NumGC")?,pause_total_ns:n("PauseTotalNs")?,goroutines:n("NumGoroutine")?,uptime:n("Uptime")?})
 }
 
 #[derive(Deserialize)]
@@ -173,6 +208,14 @@ mod tests {
         assert_eq!(std::fs::metadata(reader.directory.path()).unwrap().permissions().mode() & 0o777, 0o700);
     }
 
+    #[test]
+    fn overview_online_and_system_counters_are_mapped_without_addresses(){
+        let rows=BTreeMap::from([("opaque".into(),XrayClientUsage{connection_id:"r".into(),client_id:"c".into(),connection_name:"R".into(),client_name:"C".into(),uplink_bytes:None,downlink_bytes:None})]);
+        assert_eq!(parse_online(&rows,br#"{"users":["user>>>opaque>>>online"]}"#),Some(vec!["c".into()]));
+        assert!(parse_online(&rows,br#"{"users":["unknown"]}"#).is_none());
+        let metrics=parse_system(br#"{"Alloc":123,"Sys":456,"LiveObjects":10,"NumGC":3,"PauseTotalNs":4,"NumGoroutine":5,"Uptime":6}"#).unwrap();
+        assert_eq!((metrics.alloc,metrics.sys,metrics.live_objects,metrics.num_gc,metrics.uptime),(123,456,10,3,6));
+    }
     #[test]
     fn only_known_nonnegative_unique_byte_counters_are_accepted() {
         let rows = BTreeMap::from([("opaque".into(), XrayClientUsage{

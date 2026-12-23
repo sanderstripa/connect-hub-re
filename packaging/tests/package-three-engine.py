@@ -103,6 +103,10 @@ def counts():
             if len(x)==len(h)==1 and x[0]["uplink_bytes"] and x[0]["downlink_bytes"] and h[0]["upload_bytes"] and h[0]["download_bytes"]:
                 assert x[0]["client_id"]==saved["xray"]["client_id"] and x[0]["connection_id"]==saved["xray"]["connection_id"]
                 assert h[0]["client_id"]==saved["hy2"]["client_id"] and h[0]["connection_id"]==saved["hy2"]["connection_id"]
+                system=api("/dashboard/xray/metrics")
+                assert system["alloc"]>0 and system["sys"]>=system["alloc"], system
+                online=api("/dashboard/xray/online")
+                assert isinstance(online,list) and all(key==saved["xray"]["client_id"] for key in online), online
                 return [x[0]["uplink_bytes"],x[0]["downlink_bytes"],h[0]["upload_bytes"],h[0]["download_bytes"]]
         except RuntimeError as err:
             if "unexpected /runtime/xray/usage: 409" not in str(err):raise

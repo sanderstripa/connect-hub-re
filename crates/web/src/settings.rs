@@ -253,7 +253,7 @@ fn MigrationCard(section:RwSignal<Option<SettingsSection>>)->impl IntoView{
 }
 
 #[component]
-fn BackupCard()->impl IntoView{
+pub(crate) fn BackupCard()->impl IntoView{
     use connect_hub_domain::ManagedBackupStatus;
     let data=RwSignal::new(None::<ManagedBackupStatus>);
     let busy=RwSignal::new(false);

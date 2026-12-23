@@ -112,6 +112,10 @@ async fn authentication_origin_and_revocation() {
         StatusCode::UNAUTHORIZED
     );
     let cookie = login(&app).await;
+    for path in ["/api/v1/dashboard/logs","/api/v1/dashboard/xray/online","/api/v1/dashboard/xray/metrics","/api/v1/dashboard/xray/history","/api/v1/dashboard/xray/config"]{
+        assert_eq!(call(&app,"GET",path,None,None,None).await.status(),StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(body(call(&app,"GET","/api/v1/dashboard/xray/metrics",Some(&cookie),None,None).await).await,Value::Null);
     assert_eq!(call(&app,"GET","/api/v1/runtime/xray/observed-usage",None,None,None).await.status(),StatusCode::UNAUTHORIZED);
     let observed:Value=body(call(&app,"GET","/api/v1/runtime/xray/observed-usage",Some(&cookie),None,None).await).await;
     assert_eq!(observed,json!([]));

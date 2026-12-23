@@ -25,7 +25,7 @@ def pin(name, pattern):
     assert m, name
     return m[1]
 
-version = pin("release_version", r"1\.0\.[12]")
+version = pin("release_version", r"1\.0\.[123]")
 source = pin("source_rev", "[a-f0-9]{40}")
 guide_rev = pin("guided_rev", "[a-f0-9]{40}")
 package_sha = pin("package_sha", "[a-f0-9]{64}")

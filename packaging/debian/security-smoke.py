@@ -97,6 +97,10 @@ def observe():
 
 before = observe()
 assert before["guard"]["state"] == "active", before
+logs=json.load(opener.open(origin+"/api/v1/dashboard/logs",timeout=5))
+assert logs is not None and logs["checked_at"]>0 and isinstance(logs["lines"],list), logs
+log_snapshot=Path("/run/connect-hub-re-security/dashboard-logs.json")
+assert log_snapshot.stat().st_uid==0 and stat.S_IMODE(log_snapshot.stat().st_mode)==0o640
 assert before["guard"]["max_retry"] == 5, before
 assert before["guard"]["find_time"] == 600, before
 assert before["guard"]["ban_time"] == 600, before
@@ -123,6 +127,9 @@ for _ in range(10):
 else:
     raise AssertionError(("real OpenSSH failure missing", after))
 assert any(row["address"]=="127.0.0.1" for row in after["ssh"]["sources"])
+assert len(after["ssh"]["day_chart"]) == 24
+assert sum(after["ssh"]["day_chart"]) == after["ssh"]["day"]["failures"]
+assert after["ssh"]["last_failure"] > 0
 assert "re-security-fixture" not in json.dumps(after) and "disposable-incorrect-password" not in json.dumps(after)
 print("Installed Debian security: actual failed OpenSSH authentication counted, no raw message or username; private authenticated snapshot")
 

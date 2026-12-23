@@ -296,6 +296,7 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         }
         browser.click("xpath","//summary[normalize-space(.)='Действия администратора Debian 13']").await;
         browser.screenshot("update-center-dark.png").await;
+        browser.click("css selector",".ov-modal button[aria-label=Закрыть]").await;
         browser.click("xpath","//button[normalize-space(.)='Настройки']").await;
         browser.click("css selector","[data-settings-card=security]").await;
         browser.click("xpath", "//button[normalize-space(.)='Проверить сертификат']").await;
@@ -339,6 +340,9 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("css selector","[data-widget=swap]").await;
         browser.element("css selector","[data-host-history=memory]").await;
         browser.screenshot("overview-desktop.png").await;
+        browser.request("POST","/window/rect",Some(json!({"width":2400,"height":1160}))).await.unwrap();
+        sleep(Duration::from_millis(650)).await;
+        browser.screenshot("overview-reference-size.png").await;
         browser.request("POST","/window/rect",Some(json!({"width":390,"height":844}))).await.unwrap();
         let geometry=browser.request("POST","/execute/sync",Some(json!({"script":"const tiles=[...document.querySelectorAll('.ov-dashboard-grid .ov-tile')];const [a,b,c,d]=tiles.map(e=>e.getBoundingClientRect());return tiles.length===4 && a.top===b.top && c.top===d.top && a.left===c.left && b.left===d.left && b.left>a.left && c.top>a.top && document.documentElement.scrollWidth<=window.innerWidth && getComputedStyle(document.querySelector('.hub-header')).gridTemplateRows.split(' ').length===2;","args":[]}))).await.unwrap();
         assert_eq!(geometry,true);
@@ -352,18 +356,21 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("css selector",".ov-dashboard-grid > .ov-widget:first-child[data-slot=cpu]").await;
         browser.click("xpath","//button[normalize-space(.)='Отмена']").await;
         browser.request("POST","/window/rect",Some(json!({"width":1280,"height":900}))).await.unwrap();
-        browser.click("xpath","//button[normalize-space(.)='Управление ядрами']").await;
-        browser.element("xpath","//strong[normalize-space(.)='Исполняемый файл не задан']").await;
+        let desktop=browser.request("POST","/execute/sync",Some(json!({"script":"const w=[...document.querySelectorAll('.ov-dashboard-grid > .ov-widget')]; const r=w.map(e=>e.getBoundingClientRect());return w.map(e=>e.dataset.slot).join(',')==='cpu,memory,keys,security,swap,disk,traffic' && r.slice(0,4).every(x=>Math.abs(x.top-r[0].top)<1) && Math.abs(r[4].top-r[6].top)<1 && Math.abs(r[6].right-r[3].right)<1 && r[6].width>r[0].width*1.9;","args":[]}))).await.unwrap();
+        assert_eq!(desktop,true);
+        browser.element("xpath","//button[normalize-space(.)='Запустить' and @disabled]").await;
         browser.element("css selector", "[data-host-metric=memory]").await;
-        browser.element("css selector", "[data-xray-usage-empty=true]").await;
-        browser.element("xpath", "//p[normalize-space(.)='Нет сохранённых измерений.']").await;
         browser.element("xpath", "//span[@data-host-metric='memory' and normalize-space(.)!='—']").await;
         browser.element("css selector", "[data-host-history=memory] path.history-values[d^=M]").await;
-
-        browser.element("xpath","//h2[normalize-space(.)='Sudoku Core']").await;
-        browser.element("xpath","//h2[normalize-space(.)='MTProto · Telemt']").await;
-        browser.element("xpath","//h2[normalize-space(.)='TUIC Core']").await;
-        browser.element("xpath","//button[normalize-space(.)='Запустить' and @disabled]").await;
+        let chart_width=browser.request("POST","/execute/sync",Some(json!({"script":"const e=document.querySelector('[data-host-history=memory]');return e.getBoundingClientRect().width>e.closest('.ov-tile').getBoundingClientRect().width*.8;","args":[]}))).await.unwrap();assert_eq!(chart_width,true);
+        browser.click("xpath","//button[normalize-space(.)='Журнал']").await;
+        browser.element("css selector",".ov-modal .ov-log-controls").await;
+        browser.click("css selector",".ov-modal button[aria-label=Закрыть]").await;
+        browser.click("xpath","//button[normalize-space(.)='Ещё']").await;
+        browser.click("xpath","//button[normalize-space(.)='Метрики Xray']").await;
+        browser.element("css selector","[data-xray-usage-empty=true]").await;
+        browser.element("xpath","//p[normalize-space(.)='Нет сохранённых измерений.']").await;
+        browser.click("css selector",".ov-modal button[aria-label=Закрыть]").await;
         browser
             .click("xpath", "//button[normalize-space(.)='Подключения']")
             .await;

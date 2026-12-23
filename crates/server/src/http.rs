@@ -142,6 +142,7 @@ impl AppState {
         );
         let secure_cookie = scheme == "https";
         let dummy_hash = auth::hash(uuid::Uuid::new_v4().to_string()).await?;
+        let host_history=crate::host_metrics::History::start(db.clone());
         Ok(Arc::new(Self {
             db,
             origin,
@@ -158,7 +159,7 @@ impl AppState {
             node_heartbeat_attempts: Mutex::new(VecDeque::new()),
             maintenance_slot: Arc::new(Semaphore::new(1)),
             observed_usage_started: std::sync::atomic::AtomicBool::new(false),
-            host_history: crate::host_metrics::History::start(),
+            host_history,
             runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard),mtproto:mtproto::MtprotoRuntime::new(mtproto),tuic:tuic::TuicControl::new(tuic),awg:awg::AwgRuntime::new(awg),hy2:hy2::Hy2Control::new(hy2),wg:awg::AwgRuntime::new_wireguard(wg),forward:forward::ForwardRuntime::new(forward),tunnel:crate::private_tunnel::Runtime::default()}),
         }))
     }
@@ -269,6 +270,11 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/dashboard", get(dashboard))
         .route("/dashboard/host", get(host_metrics))
         .route("/dashboard/host/history", get(host_history))
+        .route("/dashboard/logs", get(dashboard_logs))
+        .route("/dashboard/xray/online",get(dashboard_xray_online))
+        .route("/dashboard/xray/metrics",get(dashboard_xray_metrics))
+        .route("/dashboard/xray/config",get(dashboard_xray_config))
+        .route("/dashboard/xray/history",get(dashboard_xray_history))
         .route("/settings/panel",get(panel_settings_status))
         .route("/settings/backups",get(managed_backups).post(managed_backup_create).layer(DefaultBodyLimit::max(64)))
         .route("/maintenance/components", get(component_inventory))
@@ -497,6 +503,28 @@ async fn host_history(
 ) -> Result<Json<Vec<connect_hub_domain::HostMetrics>>, ApiError> {
     identity(&s, &headers).await?;
     Ok(Json(s.host_history.snapshot(query.minutes.unwrap_or(60)).await))
+}
+
+async fn dashboard_logs(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Option<connect_hub_domain::DashboardLogs>>,ApiError>{
+    identity(&s,&headers).await?;Ok(Json(crate::security::dashboard_logs()))
+}
+
+async fn dashboard_xray_online(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Option<Vec<String>>>,ApiError>{
+    identity(&s,&headers).await?;let Some((generation,reader,_))=s.runtime.lock().await.xray.usage_reader()else{return Ok(Json(None))};
+    let ids=reader.online().await.map_err(|e|ApiError(StatusCode::CONFLICT,e.into()))?;
+    if !s.runtime.lock().await.xray.usage_is_current(&generation){return Err(ApiError(StatusCode::CONFLICT,"Xray generation changed".into()));}Ok(Json(Some(ids)))
+}
+async fn dashboard_xray_metrics(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Option<connect_hub_domain::DashboardXrayMetrics>>,ApiError>{
+    identity(&s,&headers).await?;let Some((generation,reader,_))=s.runtime.lock().await.xray.usage_reader()else{return Ok(Json(None))};
+    let metrics=reader.system_metrics().await.map_err(|e|ApiError(StatusCode::CONFLICT,e.into()))?;
+    if !s.runtime.lock().await.xray.usage_is_current(&generation){return Err(ApiError(StatusCode::CONFLICT,"Xray generation changed".into()));}Ok(Json(Some(metrics)))
+}
+
+async fn dashboard_xray_history(State(s):State<Arc<AppState>>,axum::extract::Query(query):axum::extract::Query<HostHistoryQuery>,headers:HeaderMap)->Result<Json<Vec<connect_hub_domain::DashboardXrayMetrics>>,ApiError>{
+    identity(&s,&headers).await?;let samples=crate::host_metrics::xray_history(&s.db,query.minutes.unwrap_or(2)).await.map_err(|_|ApiError::internal())?;Ok(Json(samples))
+}
+async fn dashboard_xray_config(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<serde_json::Value>,ApiError>{
+    identity(&s,&headers).await?;let config=s.runtime.lock().await.xray.overview_config(&s.db).await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?;Ok(Json(config))
 }
 
 async fn component_inventory(
@@ -1054,13 +1082,18 @@ fn arm_observed_usage(state: &Arc<AppState>) {
     if state.observed_usage_started.swap(true, Ordering::AcqRel) { return; }
     let owner = Arc::downgrade(state);
     tokio::spawn(async move {
+        let mut last_system=0;
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             let Some(s) = owner.upgrade() else { break; };
-            let reader = s.runtime.lock().await.xray.usage_reader();
-            let Some((generation, reader, started_at)) = reader else { continue; };
+            let (reader,other_running,xray_running)={let mut e=s.runtime.lock().await;let other=e.sudoku.running()||e.mtproto.running()||e.tuic.running_or_unknown().await||e.awg.running()||e.wg.running()||e.forward.running()||e.hy2.running_or_unknown().await;(e.xray.usage_reader(),other,e.xray.running())};
+            let Some((generation, reader, started_at)) = reader else {s.host_history.record_online((!other_running&&!xray_running).then_some(0)).await;continue;};
+            if !other_running{let observed=reader.online().await.ok().map(|ids|ids.len() as u64);if s.runtime.lock().await.xray.usage_is_current(&generation){s.host_history.record_online(observed).await;}}else{s.host_history.record_online(None).await;}
             let Ok(sample) = reader.read(started_at).await else { continue; };
             if !s.runtime.lock().await.xray.usage_is_current(&generation) { continue; }
+            if crate::now().saturating_sub(last_system)>=15 {
+                if let Ok(metrics)=reader.system_metrics().await{if s.runtime.lock().await.xray.usage_is_current(&generation){let _=crate::host_metrics::archive_xray(&s.db,&metrics).await;last_system=metrics.sampled_at;}}
+            }
             // Only this task writes the ledger, and each sample is fully committed
             // before the next read. Never compete with process expiry supervision.
             if crate::observed_usage::record(&s.db, &sample).await.is_err() {
@@ -1075,7 +1108,9 @@ async fn runtime_action(State(s): State<Arc<AppState>>, headers: HeaderMap, Json
     let task=tokio::spawn(async move {
         let mut engines = s.runtime.lock().await;
         let arm = matches!(action, RuntimeAction::Start | RuntimeAction::Restart);
-        let status = engines.xray.action(&s.db, action).await?;
+        let result = engines.xray.action(&s.db, action).await;
+        if result.is_ok(){tracing::info!(?action,"Xray overview runtime operation completed");}else{tracing::warn!(?action,"Xray overview runtime operation failed");}
+        let status=result?;
         let watch = arm.then(|| engines.xray.expiry_watch()).flatten();
         drop(engines);
         if let Some(watch) = watch {

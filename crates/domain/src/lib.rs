@@ -279,6 +279,12 @@ pub struct XrayUsage {
     pub clients: Vec<XrayClientUsage>,
 }
 
+/// Live system counters from the actual configured Xray process. No client addresses.
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct DashboardXrayMetrics {
+    pub sampled_at:i64,pub alloc:u64,pub sys:u64,pub live_objects:u64,pub num_gc:u64,pub pause_total_ns:u64,pub goroutines:u64,pub uptime:u64,
+}
+
 /// Persisted observed lower bound; unobserved traffic may be missing.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ObservedXrayUsage {
@@ -796,7 +802,27 @@ pub struct HostMetrics {
     pub network_rx_bytes: Option<u64>,
     #[serde(default)]
     pub network_tx_bytes: Option<u64>,
+    #[serde(default)]
+    pub network_rx_packets: Option<u64>,
+    #[serde(default)]
+    pub network_tx_packets: Option<u64>,
+    #[serde(default)]
+    pub tcp_connections: Option<u64>,
+    #[serde(default)]
+    pub udp_connections: Option<u64>,
+    #[serde(default)]
+    pub disk_read_bytes: Option<u64>,
+    #[serde(default)]
+    pub disk_write_bytes: Option<u64>,
+    #[serde(default)]
+    pub online_keys: Option<u64>,
+    #[serde(default)]
+    pub host_ipv4: Option<String>,
+    #[serde(default)]
+    pub host_ipv6: Option<String>,
     pub root_filesystem: Option<RootFilesystemUsage>,
+    #[serde(default)]
+    pub root_filesystem_used_bytes:Option<u64>,
     pub uptime_seconds: Option<u64>,
     #[serde(default)]
     pub panel_rss_bytes: Option<u64>,
@@ -869,6 +895,12 @@ pub struct HttpsCertificateStatus {
     pub certificate: Option<HttpsLeafCertificate>,
 }
 
+/// Bounded, read-only log entries from the panel's own service journal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DashboardLogLine {pub at:i64,pub priority:u8,pub message:String}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DashboardLogs {pub checked_at:i64,pub lines:Vec<DashboardLogLine>}
+
 /// Measured SSH authentication failures in the local journal (not a network scan).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SshFailureWindow {
@@ -885,6 +917,15 @@ pub struct SshFailureSource {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshJournalSummary {
+    /// Real observed one-hour buckets over the last 24 hours, oldest first.
+    #[serde(default)]
+    pub day_chart: Vec<u64>,
+    #[serde(default)]
+    pub previous_day_failures: Option<u64>,
+    #[serde(default)]
+    pub last_failure: Option<i64>,
+    #[serde(default)]
+    pub banned_day: Option<usize>,
     pub day: SshFailureWindow,
     pub week: SshFailureWindow,
     pub month: SshFailureWindow,

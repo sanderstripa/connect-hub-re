@@ -13,6 +13,7 @@ mod published_vless;
 mod published_export;
 mod host_metrics;
 mod overview_keys;
+mod overview_actions;
 mod maintenance;
 mod updates;
 mod security;
@@ -173,29 +174,8 @@ fn Panel(
 }
 #[component]
 fn Overview(page:RwSignal<&'static str>,settings_section:RwSignal<Option<SettingsSection>>)->impl IntoView {
-    let details=RwSignal::new(false);
-    view!{
-        <div class="overview">
-            <h1 class="sr-only">"Обзор"</h1>
-            <host_metrics::HostMetricsCard page settings_section/>
-            <div class="ov-actions">
-                <button type="button" on:click=move|_|page.set("updates")><Icon name="arrow-up"/> "Обновления"</button>
-                <button type="button" on:click=move|_|{settings_section.set(Some(SettingsSection::Cores));page.set("settings")}><Icon name="tool"/> "Сетевые ядра"</button>
-                <button type="button" on:click=move|_|details.update(|v|*v=!*v)>{move||if details.get(){"Скрыть управление"}else{"Управление ядрами"}}</button>
-            </div>
-            <Show when=move||details.get()>
-                <EngineControl name="Xray Core" endpoint="/runtime/xray" sudoku=false/>
-                <xray_usage::XrayUsageCard/>
-                <EngineControl name="Sudoku Core" endpoint="/runtime/sudoku" sudoku=true/>
-                <EngineControl name="MTProto · Telemt" endpoint="/runtime/mtproto" sudoku=false/>
-                <EngineControl name="Hysteria2 · Shoes" endpoint="/runtime/hy2" sudoku=false/>
-                <EngineControl name="TUIC Core" endpoint="/runtime/tuic" sudoku=false/>
-                <EngineControl name="WireGuard Core" endpoint="/runtime/wg" sudoku=false/>
-                <EngineControl name="DokodemoDoor" endpoint="/runtime/forward" sudoku=false/>
-                <EngineControl name="AmneziaWG Core" endpoint="/runtime/awg" sudoku=false/>
-            </Show>
-        </div>
-    }
+    view!{<div class="overview"><h1 class="sr-only">"Обзор"</h1><overview_actions::OverviewBar/><host_metrics::HostMetricsCard page settings_section/></div>}
+
 }
 #[component]
 fn EngineControl(name: &'static str, endpoint: &'static str, sudoku:bool) -> impl IntoView {

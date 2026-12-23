@@ -394,6 +394,18 @@ impl Runtime {
         self.engine.as_ref().is_some_and(|engine| Arc::ptr_eq(&engine.generation, generation))
     }
 
+    /// Authenticated read-only preview of the same candidate used by Start/Restart.
+    /// Ephemeral statistics socket and opaque per-generation identifiers are not emitted.
+    pub(crate) async fn overview_config(&mut self,db:&Store)->Result<serde_json::Value,String>{
+        let records=xray::stored_records(db).await.map_err(|_|"could not read configuration")?;
+        let now=if self.publication.is_some(){self.publication_now()}else{crate::now()};
+        let records=match &self.publication{Some(deployment)=>deployment.xray_snapshot(&records).map_err(|e|e.to_string())?,None=>std::borrow::Cow::Borrowed(records.as_slice())};
+        let (mut value,_)=match &self.publication{Some(deployment)=>deployment.plan(&records,now),None=>xray::render_local(&records,now).map(|config|(config,None))}.map_err(|e|e.to_string())?;
+        let policy=crate::network_policy::load(db).await.map_err(|_|"could not read Xray routing or DNS policy")?;
+        crate::network_policy::apply_with_peer(&mut value,&policy,self.approved_peer.as_deref()).map_err(str::to_owned)?;
+        Ok(value)
+    }
+
     pub async fn action(
         &mut self,
         db: &Store,

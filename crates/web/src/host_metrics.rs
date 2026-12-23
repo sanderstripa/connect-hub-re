@@ -21,6 +21,7 @@ impl Metric {
     fn value(self,s:&HostMetrics)->Option<f64> {
         if self==Self::Cpu { return s.cpu_busy_tenths.map(|n|f64::from(n)/10.0).or_else(||s.cpu_busy_percent.map(f64::from)).filter(|v|*v<=100.0); }
         let (total,available)=self.capacity(s)?;
+        if self==Self::Disk{if let Some(used)=s.root_filesystem_used_bytes{let usable=used.checked_add(available)?;if usable>0{return Some(100.0*used as f64/usable as f64);}}}
         if total==0 { return (self==Self::Swap).then_some(0.0); }
         Some((total-available) as f64 * 100.0 / total as f64)
     }
@@ -36,7 +37,7 @@ impl Metric {
         }
         let Some((total,available))=self.capacity(s) else {return "—".into()};
         if self==Self::Swap && total==0 {return "Не настроена".into()}
-        format!("{} / {}",bytes(total-available),bytes(total))
+        format!("{} / {}",bytes(if self==Self::Disk{s.root_filesystem_used_bytes.unwrap_or(total-available)}else{total-available}),bytes(total))
     }
 }
 fn bytes(value:u64)->String {
@@ -45,51 +46,59 @@ fn bytes(value:u64)->String {
     else if value>=1<<10 {format!("{:.2} KB",value as f64/(1<<10) as f64)}
     else {format!("{value} B")}
 }
+pub(crate) fn format_speed(v:f64)->String{format!("{}/s",bytes(v.round() as u64))}
 fn time_label(at:i64)->String {
     let date=web_sys::js_sys::Date::new_0();
     date.set_time(at as f64*1000.0);
     format!("{:02}:{:02}",date.get_hours(),date.get_minutes())
 }
 
-#[derive(Default)]
-struct Chart { path:String, area:String, last:Option<(f64,f64)>, average:Option<f64>, peak:Option<f64> }
-fn plot(samples:&[HostMetrics],metric:Metric,minutes:u32,at:i64)->Chart {
+#[derive(Default,Clone,PartialEq)]
+struct Chart { path:String, area:String, points:Vec<(i64,f64,f64,f64)>, average:Option<f64>, peak:Option<f64> }
+fn plot(samples:&[HostMetrics],metric:Metric,minutes:u32,at:i64,width:f64,height:f64)->Chart {
     use std::fmt::Write;
     let cutoff=at.saturating_sub(i64::from(minutes)*60);
+    let actual:Vec<_>=samples.iter().filter(|s|s.sampled_at>=cutoff&&s.sampled_at<=at).filter_map(|s|metric.value(s).map(|v|(s.sampled_at,v))).collect();
     let mut res=Chart::default();
+    let first=actual.first().map(|p|p.0).unwrap_or(at);
+    let last=actual.last().map(|p|p.0).unwrap_or(at);
+    let bottom=height-20.0; let right=width-8.0;
     let mut sum=0.0;
-    let mut count=0usize;
-    let mut previous:Option<(i64,f64)>=None;
-    let mut start=None;
-    // Each observed point has a real timestamp. Break the line across missing data.
-    for s in samples.iter().filter(|s|s.sampled_at>=cutoff&&s.sampled_at<=at) {
-        let Some(v)=metric.value(s) else {
-            if let (Some(first),Some((_,x)))=(start.take(),previous.take()) {
-                let _=write!(res.area,"L{x:.2} 70 L{first:.2} 70 Z ");
-            }
-            continue;
-        };
-        let x=28.0+146.0*(s.sampled_at-cutoff) as f64/(f64::from(minutes)*60.0);
-        let y=70.0-v*0.60;
-        let contiguous=previous.is_some_and(|(t,_)|s.sampled_at>t&&s.sampled_at-t<=12);
-        if !contiguous {
-            if let (Some(first),Some((_,lastx)))=(start.take(),previous.take()) {
-                let _=write!(res.area,"L{lastx:.2} 70 L{first:.2} 70 Z ");
-            }
-            start=Some(x);
-        }
-        let command=if contiguous {'L'}else{'M'};
-        let _=write!(res.path,"{command}{x:.2} {y:.2} ");
-        let _=write!(res.area,"{command}{x:.2} {y:.2} ");
-        previous=Some((s.sampled_at,x));res.last=Some((x,y));
-        sum+=v;count+=1;res.peak=Some(res.peak.map_or(v,|p|p.max(v)));
+    let mut prev=None;let mut start=None;
+    for (time,v) in actual {
+        let x=if last>first {34.0+(time-first) as f64/(last-first) as f64*(right-34.0)}else{right};
+        let y=bottom-v/100.0*(bottom-8.0);
+        let contiguous=prev.is_some_and(|(t,_):(i64,f64)|time>t&&time-t<=12);
+        if !contiguous {if let (Some(begin),Some((_,end)))=(start.take(),prev.take()){let _=write!(res.area,"L{end:.2} {bottom} L{begin:.2} {bottom} Z ");}start=Some(x);}
+        let cmd=if contiguous{'L'}else{'M'};
+        let _=write!(res.path,"{cmd}{x:.2} {y:.2} ");let _=write!(res.area,"{cmd}{x:.2} {y:.2} ");
+        prev=Some((time,x));res.points.push((time,v,x,y));sum+=v;res.peak=Some(res.peak.map_or(v,|p|p.max(v)));
     }
-    if let (Some(first),Some((_,x)))=(start,previous) {
-        let _=write!(res.area,"L{x:.2} 70 L{first:.2} 70 Z ");
-    }
-    if count>0 {res.average=Some(sum/count as f64);}
+    if let (Some(begin),Some((_,end)))=(start,prev){let _=write!(res.area,"L{end:.2} {bottom} L{begin:.2} {bottom} Z ");}
+    if !res.points.is_empty(){res.average=Some(sum/res.points.len() as f64);}
     res
 }
+fn local_width(node:NodeRef<leptos::html::Div>)->RwSignal<f64>{
+    let width=RwSignal::new(260.0);
+    let measure=move||{if let Some(e)=node.get_untracked(){let w=f64::from(e.client_width()).max(80.0);if width.get_untracked()!=w{let _=width.try_set(w);}}};
+    Effect::new(move |_|{let _=node.get();measure();});
+    let listener=leptos::leptos_dom::helpers::window_event_listener(leptos::ev::resize,move|_|measure());
+    on_cleanup(move||listener.remove());
+    if let Ok(handle)=leptos::leptos_dom::helpers::set_interval_with_handle(measure,Duration::from_millis(330)){on_cleanup(move||handle.clear());}
+    width
+}
+fn mobile()->bool{web_sys::window().and_then(|w|w.inner_width().ok()).and_then(|v|v.as_f64()).unwrap_or(1000.0)<=768.0}
+pub(crate) fn display_time(at:i64)->String{let date=web_sys::js_sys::Date::new_0();date.set_time(at as f64*1000.0);format!("{:02}.{:02}.{} · {}",date.get_date(),date.get_month()+1,date.get_full_year(),time_label(at))}
+fn severity(metric:Metric,metrics:Option<HostMetrics>,history:&[HostMetrics])->Option<&'static str>{
+    let s=metrics?;let value=metric.value(&s)?;
+    let (warning,critical)=match metric{Metric::Memory=>(85.,95.),Metric::Swap=>(50.,85.),_=>(80.,95.)};
+    let sustained=|limit|value>=limit&&(metric!=Metric::Cpu||{
+        let cutoff=s.sampled_at-60;
+        history.first().is_some_and(|v|v.sampled_at<=cutoff)&&history.iter().filter(|v|v.sampled_at>=cutoff).all(|v|metric.value(v).is_some_and(|n|n>=limit))
+    });
+    if sustained(critical){Some("critical")}else if sustained(warning){Some("warning")}else{None}
+}
+fn load_severity(m:Option<HostMetrics>,index:usize)->&'static str{let Some((load,cores))=m.and_then(|m|m.load_average.zip(m.logical_cpus)).filter(|(_,c)|*c>0)else{return "unavailable"};let r=load[index] as f64/100.0/cores as f64;if r>1.0{"aboveCapacity"}else if r>=0.85{"nearCapacity"}else if r>=0.7{"elevated"}else if r>0.5{"increasing"}else{"healthy"}}
 
 #[component]
 fn RangeSelect(range:RwSignal<u32>)->impl IntoView {
@@ -102,50 +111,34 @@ fn RangeSelect(range:RwSignal<u32>)->impl IntoView {
 
 #[component]
 fn VitalTile(metric:Metric,metrics:RwSignal<Option<HostMetrics>>,history:RwSignal<Vec<HostMetrics>>,range:RwSignal<u32>)->impl IntoView {
-    let kind=metric.key();
-    let label=metric.label();
+    let kind=metric.key();let label=metric.label();
+    let node=NodeRef::<leptos::html::Div>::new();let width=local_width(node);let active=RwSignal::new(None::<f64>);
+    let chart=Memo::new(move |_|{let samples=history.get();let at=metrics.get().map(|s|s.sampled_at).or_else(||samples.last().map(|s|s.sampled_at)).unwrap_or_default();let height=if mobile(){if metric==Metric::Cpu{66.0}else{78.0}}else{98.0};plot(&samples,metric,range.get(),at,width.get(),height)});
+    let level=move||severity(metric,metrics.get(),&history.get()).unwrap_or("normal");
     view!{
-        <article class="card ov-tile" data-widget=kind aria-label=label>
+        <article class="card ov-tile" data-widget=kind aria-label=label data-severity=level>
             <div class="ov-tile-head"><crate::icons::Icon name=metric.icon()/><span>{label}</span></div>
-            <RangeSelect range/>
-            <div class="ov-tile-value">
-                <span data-host-metric=kind>{move||metrics.get().and_then(|s|metric.value(&s)).map(|v|format!("{v:.1}")).unwrap_or_else(||"—".into())}</span>
-                {move||metrics.get().and_then(|s|metric.value(&s)).map(|_|view!{<small>"%"</small>})}
-            </div>
+            <div class="ov-tile-value"><span data-host-metric=kind>{move||metrics.get().and_then(|s|metric.value(&s)).map(|v|format!("{v:.1}")).unwrap_or_else(||"—".into())}</span>{move||metrics.get().and_then(|s|metric.value(&s)).map(|_|view!{<small>"%"</small>})}</div>
             <div class="ov-tile-detail">{move||metrics.get().map(|s|metric.detail(&s)).unwrap_or_else(||"—".into())}</div>
-            {if metric==Metric::Cpu{Some(view!{
-                <div class="ov-load">
-                    <div class="ov-load-head"><i></i><span>"Средняя нагрузка"</span><span title="Среднее число процессов в очереди за 1, 5 и 15 минут" aria-label="Сведения о нагрузке"><crate::icons::Icon name="info-circle"/></span></div>
-                    <div class="ov-load-values">
-                        {["1 мин","5 мин","15 мин"].into_iter().enumerate().map(|(i,label)|view!{
-                            <dl><dt>{label}</dt><dd>{move||metrics.get().and_then(|s|s.load_average).map(|v|format!("{:.2}",v[i] as f64/100.0)).unwrap_or_else(||"—".into())}</dd></dl>
-                        }).collect_view()}
-                    </div>
-                </div>
-            })}else{None}}
-            {move||{
-                let samples=history.get();
-                let at=metrics.get().map(|s|s.sampled_at).or_else(||samples.last().map(|s|s.sampled_at)).unwrap_or_default();
-                let minutes=range.get();
-                let chart=plot(&samples,metric,minutes,at);
-                let formatted=|v:Option<f64>|v.map(|v|format!("{v:.0}%")).unwrap_or_else(||"—".into());
-                let gradient=format!("resource-fill-{kind}");
-                view!{
-                    <div class="ov-tile-foot"><span>"Среднее " {formatted(chart.average)}</span><span>"Пик " {formatted(chart.peak)}</span></div>
-                    <div class="ov-tile-chart">
-                        <svg viewBox="0 0 180 89" role="img" aria-label=label data-host-history=kind>
-                            <defs><linearGradient id=gradient.clone() x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="currentColor" stop-opacity=".2"/><stop offset="100%" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
-                            {[100,75,50,25,0].into_iter().enumerate().map(|(i,v)|{
-                                let y=10+i*15;view!{<text x="24" y=(y+3).to_string() text-anchor="end">{format!("{v}%")}</text><path class="history-grid" d=format!("M28 {y} H174")/>}
-                            }).collect_view()}
-                            <path fill=format!("url(#{gradient})") d=chart.area/>
-                            <path class="history-values" d=chart.path/>
-                            {chart.last.map(|(x,y)|view!{<circle cx=x.to_string() cy=y.to_string() r="2.8" fill="currentColor"/>})}
-                            {if at>0 {Some(view!{<text x="28" y="85">{time_label(at-i64::from(minutes)*60)}</text><text x="174" y="85" text-anchor="end">{time_label(at)}</text>})}else{None}}
-                        </svg>
-                    </div>
-                }
+            <Show when=move||level()!="normal"><div role="status" class="ov-warning"><crate::icons::Icon name="warning"/>{move||if level()=="critical"{"Критическая загрузка"}else{"Высокая загрузка"}}</div></Show>
+            {if metric==Metric::Cpu{Some(view!{<div class="ov-load"><div class="ov-load-head"><i data-severity=move||load_severity(metrics.get(),0)></i><button type="button" title="Среднее число процессов в очереди за 1, 5 и 15 минут" aria-label="Средняя нагрузка">"Средняя нагрузка "<crate::icons::Icon name="info-circle"/></button></div><div class="ov-load-values">{["1 мин","5 мин","15 мин"].into_iter().enumerate().map(|(i,label)|view!{<dl data-severity=move||load_severity(metrics.get(),i)><dt>{label}</dt><dd>{move||metrics.get().and_then(|s|s.load_average).map(|v|format!("{:.2}",v[i] as f64/100.0)).unwrap_or_else(||"—".into())}</dd></dl>}).collect_view()}</div></div>})}else{None}}
+            <div class="ov-tile-foot">
+              <span>{move||{let c=chart.get();if metric==Metric::Disk&&!mobile(){format!("Свободно {}",metrics.get().and_then(|s|metric.capacity(&s)).map(|(_,a)|bytes(a)).unwrap_or_else(||"—".into()))}else{format!("Среднее {}",c.average.map(|v|if metric==Metric::Swap||metric==Metric::Disk{format!("{v:.1}%")}else{format!("{v:.0}%")}).unwrap_or_else(||"—".into()))}}}</span>
+              <span>{move||{let c=chart.get();if metric==Metric::Disk&&!mobile(){format!("Среднее {}",c.average.map(|v|format!("{v:.1}%")).unwrap_or_else(||"—".into()))}else{format!("Пик {}",c.peak.map(|v|format!("{v:.0}%")).unwrap_or_else(||"—".into()))}}}</span>
+            </div>
+            <div class="ov-range-toolbar"><RangeSelect range/></div>
+            <div class="ov-tile-chart"><div class="resource-chart" node_ref=node on:pointermove=move|e:leptos::ev::PointerEvent|active.set(Some(f64::from(e.offset_x()))) on:pointerdown=move|e:leptos::ev::PointerEvent|active.set(Some(f64::from(e.offset_x()))) on:pointerleave=move|_|active.set(None)>
+            {move||{let c=chart.get();let w=width.get();let h=if mobile(){if metric==Metric::Cpu{66.0}else{78.0}}else{98.0};let bottom=h-20.0;let right=w-8.0;let gradient=format!("resource-fill-{kind}");let selected=active.get().and_then(|x|c.points.iter().min_by(|a,b|(a.2-x).abs().total_cmp(&(b.2-x).abs())).copied());let last=c.points.last().copied();let mut ticks=Vec::new();if let Some(first)=c.points.first(){ticks.push(*first);if c.points.len()>2&&w>210.0{ticks.push(c.points[c.points.len()/2]);}if let Some(last)=last.filter(|v|v.0!=first.0){ticks.push(last);}}
+              view!{<svg width=w.to_string() height=h.to_string() viewBox=format!("0 0 {w} {h}") role="img" aria-label=label data-host-history=kind>
+                  <defs><linearGradient id=gradient.clone() x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="currentColor" stop-opacity=".25"/><stop offset="100%" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
+                  {[100,75,50,25,0].into_iter().map(|v|{let y=bottom-f64::from(v)/100.0*(bottom-8.0);view!{<text x="30" y=y.to_string() text-anchor="end" dominant-baseline="middle">{format!("{v}%")}</text><line x1="34" x2=right.to_string() y1=y.to_string() y2=y.to_string() class="history-grid"/>}}).collect_view()}
+                  {ticks.into_iter().enumerate().map(|(i,p)|view!{<text x=p.2.to_string() y=(h-4.0).to_string() text-anchor=if i==0&&last.is_some_and(|v|v.0!=p.0){"start"}else if last.is_some_and(|v|v.0==p.0){"end"}else{"middle"}>{time_label(p.0)}</text>}).collect_view()}
+                  <path fill=format!("url(#{gradient})") d=c.area/><path class="history-values" d=c.path/>
+                  {last.map(|(_,_,x,y)|view!{<circle cx=x.to_string() cy=y.to_string() r="3" fill="currentColor"/>})}
+                  {selected.map(|(_,_,x,y)|view!{<circle cx=x.to_string() cy=y.to_string() r="4" fill="currentColor" stroke="var(--surface)"/>})}
+              </svg>{selected.map(|(at,v,_,_)|view!{<output class="resource-chart-tooltip">{format!("{} · {v:.1}%",display_time(at))}</output>})}}
             }}
+            </div></div>
         </article>
     }
 }
@@ -153,7 +146,7 @@ fn VitalTile(metric:Metric,metrics:RwSignal<Option<HostMetrics>>,history:RwSigna
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Widget { Resource(Metric), Keys, Security, Traffic }
 impl Widget {
-    const DEFAULT:[Self;7]=[Self::Resource(Metric::Cpu),Self::Resource(Metric::Memory),Self::Resource(Metric::Swap),Self::Resource(Metric::Disk),Self::Keys,Self::Security,Self::Traffic];
+    const DEFAULT:[Self;7]=[Self::Resource(Metric::Cpu),Self::Resource(Metric::Memory),Self::Keys,Self::Security,Self::Resource(Metric::Swap),Self::Resource(Metric::Disk),Self::Traffic];
     fn key(self)->&'static str { match self{Self::Resource(m)=>m.key(),Self::Keys=>"keys",Self::Security=>"security",Self::Traffic=>"traffic"} }
 }
 fn saved_value(key:&str)->Option<String>{
@@ -161,7 +154,10 @@ fn saved_value(key:&str)->Option<String>{
 }
 fn stored_order()->Vec<Widget>{
     let Some(raw)=saved_value("connect-hub-dashboard-layout-v1") else{return Widget::DEFAULT.to_vec()};
-    let result:Vec<_>=serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default().into_iter()
+    let raw_ids=serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default();
+    // Existing 1.0.2 default was not the original layout. Migrate only that exact default, preserving user reorderings.
+    if raw_ids==["cpu","memory","swap","disk","keys","security","traffic"]{return Widget::DEFAULT.to_vec()}
+    let result:Vec<_>=raw_ids.into_iter()
         .filter_map(|v|Widget::DEFAULT.into_iter().find(|m|m.key()==v)).collect();
     if result.len()==7&&Widget::DEFAULT.iter().all(|m|result.contains(m))&&result.last()==Some(&Widget::Traffic){result}else{Widget::DEFAULT.to_vec()}
 }
@@ -224,6 +220,7 @@ pub(crate) fn HostMetricsCard(page:RwSignal<&'static str>,settings_section:RwSig
         on_cleanup(move||handle.clear());
     }
     let dragging=RwSignal::new(None::<(Widget,i32)>);
+    let target=RwSignal::new(None::<Widget>);
     let swap_tile=Callback::new(move|(source,target):(Widget,Widget)|{
         if source==Widget::Traffic||target==Widget::Traffic{return;}
         draft.update(|items|{
@@ -254,7 +251,7 @@ pub(crate) fn HostMetricsCard(page:RwSignal<&'static str>,settings_section:RwSig
                     let edit=editing.get();
                     let hide=if edit{draft_hidden.get()}else{hidden.get()};
                     (if edit{draft.get()}else{order.get()}).into_iter().filter(|w|edit||!hide||*w!=Widget::Security).map(|widget|{
-                        view!{<div class="ov-widget" data-slot=widget.key() data-dragging=move||dragging.get().is_some_and(|(w,_)|w==widget).to_string()>
+                        view!{<div class="ov-widget" data-slot=widget.key() data-dragging=move||dragging.get().is_some_and(|(w,_)|w==widget).to_string() data-target=move||(target.get()==Some(widget)&&!dragging.get().is_some_and(|(w,_)|w==widget)).to_string()>
                             {match widget{
                                 Widget::Resource(metric)=>view!{<VitalTile metric metrics history range/>}.into_any(),
                                 Widget::Keys=>view!{<crate::overview_keys::ActiveKeys page/>}.into_any(),
@@ -270,13 +267,18 @@ pub(crate) fn HostMetricsCard(page:RwSignal<&'static str>,settings_section:RwSig
                                             let target=event_target::<web_sys::HtmlElement>(&e);
                                             if target.set_pointer_capture(e.pointer_id()).is_ok(){dragging.set(Some((widget,e.pointer_id())));}
                                         }
+                                        on:pointermove=move|e:leptos::ev::PointerEvent|{
+                                            if dragging.get_untracked()!=Some((widget,e.pointer_id())){return;}
+                                            let hit=leptos::leptos_dom::helpers::document().element_from_point(e.client_x() as f32,e.client_y() as f32).and_then(|el|el.closest("[data-slot]").ok().flatten()).and_then(|el|el.get_attribute("data-slot")).and_then(|key|Widget::DEFAULT.into_iter().find(|w|w.key()==key));
+                                            target.set(hit.filter(|w|*w!=Widget::Traffic));
+                                        }
                                         on:pointerup=move|e:leptos::ev::PointerEvent|{
                                             if dragging.get_untracked()!=Some((widget,e.pointer_id())){return;}
-                                            dragging.set(None);
+                                            dragging.set(None);target.set(None);
                                             let element=leptos::leptos_dom::helpers::document().element_from_point(e.client_x() as f32,e.client_y() as f32).and_then(|el|el.closest("[data-slot]").ok().flatten());
                                             if let Some(target)=element.and_then(|el|el.get_attribute("data-slot")).and_then(|key|Widget::DEFAULT.into_iter().find(|w|w.key()==key)){swap_tile.run((widget,target));}
                                         }
-                                        on:pointercancel=move|_|dragging.set(None)
+                                        on:pointercancel=move|_|{dragging.set(None);target.set(None);}
                                         on:keydown=move|e:leptos::ev::KeyboardEvent|{
                                             let columns=if web_sys::window().and_then(|w|w.inner_width().ok()).and_then(|v|v.as_f64()).unwrap_or_default()>1100.0{4}else{2};
                                             let delta=match e.key().as_str(){"ArrowLeft"=>-1,"ArrowRight"=>1,"ArrowUp"=>-columns,"ArrowDown"=>columns,_=>0};
@@ -284,7 +286,7 @@ pub(crate) fn HostMetricsCard(page:RwSignal<&'static str>,settings_section:RwSig
                                         }
                                     ><crate::icons::Icon name="holder"/></button>
                                 })}
-                                {(widget==Widget::Security).then(||view!{<button type="button" on:click=move|_|draft_hidden.update(|v|*v=!*v)>{if hide {view!{<crate::icons::Icon name="eye"/>"Показать"}.into_any()} else {view!{<crate::icons::Icon name="eye-invisible"/>"Скрыть"}.into_any()}}</button>})}
+                                {(widget==Widget::Security).then(||view!{<button type="button" class="ov-visibility" aria-label=if hide{"Показать безопасность"}else{"Скрыть безопасность"} on:click=move|_|draft_hidden.update(|v|*v=!*v)>{if hide {view!{<crate::icons::Icon name="eye"/>}.into_any()} else {view!{<crate::icons::Icon name="eye-invisible"/>}.into_any()}}</button>})}
                             </div>})}
                         </div>}
                     }).collect_view()
@@ -305,39 +307,47 @@ fn speed_points(samples:&[HostMetrics],rx:bool)->Vec<(i64,f64)>{
 }
 #[component]
 fn NetworkSummary(history:RwSignal<Vec<HostMetrics>>,range:RwSignal<u32>)->impl IntoView{
-    view!{<section class="card ov-network" aria-label="Общая скорость">
-        <div class="ov-keys-head"><h2>"Общая скорость"</h2><RangeSelect range/></div>
-        {move||{
-            let samples=history.get();
-            let rx=speed_points(&samples,true);let tx=speed_points(&samples,false);
-            let format=|points:&[(i64,f64)]|points.last().map(|(_,v)|format!("{}/s",bytes(*v as u64))).unwrap_or_else(||"—".into());
-            let max=rx.iter().chain(tx.iter()).map(|(_,v)|*v).fold(1.0,f64::max);
-            let last=samples.last().map(|s|s.sampled_at).unwrap_or_default();
-            let span=i64::from(range.get())*60;
-            let to_path=|points:&[(i64,f64)]|{
-                use std::fmt::Write;
-                let mut path=String::new();let mut prev=None;
-                for (time,value) in points.iter().filter(|(time,_)|*time>=last-span&&*time<=last){
-                    let x=5.0+390.0*(*time-last+span) as f64/span as f64;
-                    let y=92.0-82.0*value/max;
-                    let cmd=if prev.is_some_and(|p:i64|*time-p<=12){'L'}else{'M'};
-                    let _=write!(path,"{cmd}{x:.2} {y:.2} ");prev=Some(*time);
-                }path
-            };
-            view!{<div class="ov-network-values"><div><small>"Скачивание"</small><strong>{format(&rx)}</strong></div><div><small>"Загрузка"</small><strong>{format(&tx)}</strong></div></div>
-                <svg class="ov-traffic-chart" viewBox="0 0 400 100" role="img" aria-label="График скорости сети"><path class="history-grid" d="M5 10 H395 M5 31 H395 M5 52 H395 M5 73 H395 M5 94 H395"/><path class="history-values" d=to_path(&rx)/><path class="history-values traffic-up" d=to_path(&tx)/></svg>
-                <p class="muted">"Суммарные счётчики сетевых интерфейсов, кроме loopback."</p>}
+    let node=NodeRef::<leptos::html::Div>::new();let width=local_width(node);let active=RwSignal::new(None::<f64>);
+    view!{<section class="card ov-network" aria-label="Общая скорость передачи трафика">
+      {move||{
+        let samples=history.get();let last=samples.last().map(|s|s.sampled_at).unwrap_or_default();let cutoff=last-i64::from(range.get())*60;
+        let mut rx=speed_points(&samples,true);let mut tx=speed_points(&samples,false);rx.retain(|p|p.0>=cutoff);tx.retain(|p|p.0>=cutoff);
+        let speed=|value:Option<f64>|value.map(|v|format!("{}/s",bytes(v.round() as u64))).unwrap_or_else(||"—".into());
+        let mean=|p:&[(i64,f64)]|(!p.is_empty()).then(||p.iter().map(|(_,v)|v).sum::<f64>()/p.len() as f64);
+        let peak=|p:&[(i64,f64)]|p.iter().map(|(_,v)|*v).reduce(f64::max);
+        let up=speed(tx.last().map(|p|p.1));let down=speed(rx.last().map(|p|p.1));
+        let total_up=samples.last().and_then(|s|s.network_tx_bytes).map(bytes).unwrap_or_else(||"—".into());let total_down=samples.last().and_then(|s|s.network_rx_bytes).map(bytes).unwrap_or_else(||"—".into());
+        let avg_up=speed(mean(&tx));let avg_down=speed(mean(&rx));let peak_down=speed(peak(&rx));
+        view!{<div class="ov-wide-head"><div><div class="ov-kicker">"Общая скорость передачи трафика"</div><div class="ov-sub">"Всего по интерфейсу · пик "{peak_down}</div></div><div class="ov-wide-legend"><div class="ov-legend-label"><crate::icons::Icon name="arrow-up"/>"Загрузка"<span class="ov-legend-num">{up}</span></div><div class="ov-legend-label"><crate::icons::Icon name="arrow-down"/>"Скачивание"<span class="ov-legend-num">{down}</span></div></div></div>
+        <div class="ov-range-toolbar"><RangeSelect range/></div>
+        <div class="ov-wide-chart"><div class="resource-chart ov-traffic-chart" node_ref=node>
+        {move||{let w=width.get();let h=if mobile(){140.0}else{157.0};let left=60.0;let right=w-12.0;let bottom=h-23.0;let max=peak(&rx).unwrap_or(0.0).max(peak(&tx).unwrap_or(0.0)).max(1.0)*1.06;
+            let first=rx.first().map(|p|p.0).into_iter().chain(tx.first().map(|p|p.0)).min().unwrap_or(last);
+            let x=|t:i64|if last>first{left+(t-first) as f64/(last-first) as f64*(right-left)}else{right};let y=|v:f64|bottom-v/max*(bottom-8.0);
+            let to_path=|p:&[(i64,f64)]|{use std::fmt::Write;let mut path=String::new();let mut prev=None;for &(t,v) in p{let cmd=if prev.is_some_and(|p:i64|t-p<=12){'L'}else{'M'};let _=write!(path,"{cmd}{:.2} {:.2} ",x(t),y(v));prev=Some(t);}path};
+            let picked=active.get().and_then(|offset|rx.iter().chain(tx.iter()).min_by(|a,b|(x(a.0)-offset).abs().total_cmp(&(x(b.0)-offset).abs())).map(|p|p.0));
+            let label=|p:&[(i64,f64)]|speed(picked.and_then(|k|p.iter().find(|pt|pt.0==k)).map(|pt|pt.1));
+            view!{<svg width=w.to_string() height=h.to_string() viewBox=format!("0 0 {w} {h}") role="img" aria-label="График скорости сети" on:pointermove=move|e:leptos::ev::PointerEvent|active.set(Some(f64::from(e.offset_x()))) on:pointerdown=move|e:leptos::ev::PointerEvent|active.set(Some(f64::from(e.offset_x()))) on:pointerleave=move|_|active.set(None)>
+                {(0..=4).map(|i|{let v=max*f64::from(i)/4.0;let yy=y(v);view!{<text x=(left-5.).to_string() y=yy.to_string() dominant-baseline="middle" text-anchor="end">{speed(Some(v))}</text><line x1=left.to_string() x2=right.to_string() y1=yy.to_string() y2=yy.to_string() class="history-grid"/>}}).collect_view()}
+                {(first<last).then(||[first,first+(last-first)/2,last].into_iter().enumerate().map(|(i,t)|view!{<text x=x(t).to_string() y=(h-5.0).to_string() text-anchor=if i==0{"start"}else if i==2{"end"}else{"middle"}>{time_label(t)}</text>}).collect_view())}
+                <path class="history-values traffic-down" d=to_path(&rx)/><path class="history-values traffic-up" d=to_path(&tx)/>
+                {rx.last().map(|p|view!{<circle cx=x(p.0).to_string() cy=y(p.1).to_string() r="3" fill="var(--lime)"/>})}
+                {if last>0{Some(view!{<text x=right.to_string() y="8" text-anchor="end" class="traffic-now">"СЕЙЧАС"</text>})}else{None}}
+                {picked.map(|p|view!{<line x1=x(p).to_string() x2=x(p).to_string() y1="8" y2=bottom.to_string() class="history-grid"/>})}
+            </svg>{picked.map(|p|view!{<output class="resource-chart-tooltip">{format!("{} · ↑ {} · ↓ {}",time_label(p),label(&tx),label(&rx))}</output>})}}
         }}
+        </div></div><div class="ov-wide-foot"><div><div class="ov-kicker">"Отправлено"</div><div class="ov-foot-value">{total_up}</div></div><span class="ov-foot-sep"></span><div><div class="ov-kicker">"Получено"</div><div class="ov-foot-value">{total_down}</div></div><span class="ov-foot-sep"></span><div><div class="ov-kicker">"Среднее за период"</div><div class="ov-foot-value"><span class="ov-foot-part">"↑ "{avg_up}</span>" "<span class="ov-foot-part">"↓ "{avg_down}</span></div></div></div>}
+      }}
     </section>}
 }
 
 
 fn uptime(seconds:Option<u64>)->String{
     let Some(s)=seconds else{return "—".into()};
-    if s>=86400{format!("{} д. {} ч.",s/86400,(s/3600)%24)}
-    else if s>=3600{format!("{} ч. {} мин.",s/3600,(s/60)%60)}
-    else if s>=60{format!("{} мин.",s/60)}
-    else{format!("{s} с.")}
+    if s>=86400{format!("{}d {}h",s/86400,(s/3600)%24)}
+    else if s>=3600{format!("{}h {}m",s/3600,(s/60)%60)}
+    else if s>=60{format!("{}m",s/60)}
+    else{format!("{s}s")}
 }
 #[component]
 fn SystemStrip(metrics:RwSignal<Option<HostMetrics>>)->impl IntoView{
@@ -357,17 +367,18 @@ fn SystemStrip(metrics:RwSignal<Option<HostMetrics>>)->impl IntoView{
         let seconds=engine.get().and_then(|r|r.started_at).zip(now).and_then(|(start,end)|u64::try_from(end-start).ok());
         uptime(seconds)
     };
-    let address=web_sys::window().and_then(|w|w.location().hostname().ok()).unwrap_or_default();
+    let sudoku_details=RwSignal::new(false);
     view!{<section class="card ov-system-strip">
         <div><h3><crate::icons::Icon name="clock-circle"/>"Время работы"</h3><div class="ov-strip-values">
             <div><small>"Xray"</small><strong>{move||runtime_uptime(xray)}</strong></div>
-            <div><small>"Sudoku"</small><strong>{move||runtime_uptime(sudoku)}</strong></div>
+            <div><small><button type="button" class="ov-sudoku-link" on:click=move|_|sudoku_details.set(true)>"Sudoku"</button></small><strong>{move||runtime_uptime(sudoku)}</strong></div>
             <div><small>"OS"</small><strong>{move||uptime(metrics.get().and_then(|s|s.uptime_seconds))}</strong></div>
         </div></div>
         <div><h3><crate::icons::Icon name="database"/>"Панель"</h3><div class="ov-strip-values">
             <div><small>"Память"</small><strong>{move||metrics.get().and_then(|s|s.panel_rss_bytes).map(bytes).unwrap_or_else(||"—".into())}</strong></div>
             <div><small>"Потоки"</small><strong>{move||metrics.get().and_then(|s|s.panel_threads).map(|n|n.to_string()).unwrap_or_else(||"—".into())}</strong></div>
         </div></div>
-        <div><h3><crate::icons::Icon name="global"/>"Адрес панели"</h3><button type="button" class="dashed" on:click=move|_|ip_visible.update(|v|*v=!*v)>{move||if ip_visible.get(){view!{<crate::icons::Icon name="eye"/>{address.clone()}}.into_any()}else{view!{<crate::icons::Icon name="eye-invisible"/>"Показать адрес"}.into_any()}}</button></div>
+        <div><h3><crate::icons::Icon name="global"/>"IP-адреса сервера"<button type="button" class="ov-ip-toggle" aria-label="Показать или скрыть IP-адрес" on:click=move|_|ip_visible.update(|v|*v=!*v)>{move||if ip_visible.get(){view!{<crate::icons::Icon name="eye"/>}.into_any()}else{view!{<crate::icons::Icon name="eye-invisible"/>}.into_any()}}</button></h3><div class="ov-strip-ip" class:ip-hidden=move||!ip_visible.get()><div>{move||metrics.get().and_then(|m|m.host_ipv4).unwrap_or_else(||"—".into())}</div><div class="ov-ip-v6">{move||metrics.get().and_then(|m|m.host_ipv6).unwrap_or_else(||"—".into())}</div></div></div>
+    <Show when=move||sudoku_details.get()><div class="overlay ov-modal-overlay"><section class="card modal ov-modal" role="dialog" aria-modal="true" aria-label="Мониторинг Sudoku"><div class="section-heading"><h2>"Мониторинг Sudoku"</h2><button on:click=move|_|sudoku_details.set(false)>"Закрыть"</button></div><crate::SudokuTraffic/></section></div></Show>
     </section>}
 }

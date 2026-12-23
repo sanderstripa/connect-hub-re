@@ -6,34 +6,77 @@ use tokio::sync::Mutex;
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
 const WINDOW_SECONDS: i64 = 12 * 3600;
 const MAX_SAMPLES: usize = 8641;
+const ARCHIVE_SECONDS:i64=7*86400;
+const ARCHIVE_LIMIT:i64=10081;
 
 #[derive(Default)]
 pub(crate) struct History {
     samples: Mutex<VecDeque<HostMetrics>>,
+    archive:Option<crate::data::Store>,
+    online:Mutex<Option<(i64,u64)>>,
 }
 
 impl History {
-    pub(crate) fn start() -> Arc<Self> {
-        let history = Arc::new(Self::default());
+    pub(crate) fn start(store:crate::data::Store) -> Arc<Self> {
+        let history = Arc::new(Self{samples:Mutex::new(VecDeque::new()),archive:Some(store),online:Mutex::new(None)});
         let weak = Arc::downgrade(&history);
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(SAMPLE_INTERVAL);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last_bucket=None;
             loop {
                 interval.tick().await;
                 let Some(history) = weak.upgrade() else { break };
-                let sample = collect().await;
+                let mut sample = collect().await;
+                sample.online_keys=history.online.lock().await.filter(|(at,_)|sample.sampled_at.saturating_sub(*at)<=20).map(|(_,n)|n);
+                let bucket=sample.sampled_at.div_euclid(60);
+                if last_bucket!=Some(bucket){
+                    if let Some(db)=history.archive.as_ref(){if let Err(_)=archive_sample(db,&sample).await{tracing::warn!("Overview history archive unavailable");}else{last_bucket=Some(bucket);}}
+                }
                 push_sample(&mut *history.samples.lock().await, sample);
             }
         });
         history
     }
 
+    pub(crate) async fn record_online(&self,value:Option<u64>){*self.online.lock().await=value.map(|n|(crate::now(),n));}
+
     pub(crate) async fn snapshot(&self, minutes: u32) -> Vec<HostMetrics> {
-        let samples = self.samples.lock().await;
-        let cutoff = samples.back().map(|s| s.sampled_at.saturating_sub(i64::from(minutes.clamp(1, 720)) * 60)).unwrap_or_default();
-        samples.iter().filter(|s| s.sampled_at >= cutoff).cloned().collect()
+        let live={let samples=self.samples.lock().await;let latest=samples.back().map(|s|s.sampled_at).unwrap_or_else(crate::now);let cutoff=latest.saturating_sub(i64::from(minutes.clamp(1,10080))*60);samples.iter().filter(|s|s.sampled_at>=cutoff).cloned().collect::<Vec<_>>()};
+        let last=live.last().map(|s|s.sampled_at).unwrap_or_else(crate::now);
+        let cutoff=last.saturating_sub(i64::from(minutes.clamp(1,10080))*60);
+        let first=live.first().map(|s|s.sampled_at).unwrap_or(last);
+        // Avoid repeated database reads while the high-resolution in-process window covers the request.
+        if first<=cutoff+5{return live;}
+        let mut old=if let Some(db)=self.archive.as_ref(){archive_history(db,cutoff,first).await.unwrap_or_default()}else{Vec::new()};
+        old.extend(live);old
+
     }
+}
+
+async fn archive_sample(db:&crate::data::Store,sample:&HostMetrics)->anyhow::Result<()>{
+    // Store one observed sample per minute, not synthetic minute averages. Seven-day archive remains bounded.
+    let mut copy=sample.clone();copy.host_ipv4=None;copy.host_ipv6=None;
+    let payload=serde_json::to_string(&copy)?;let at=copy.sampled_at;let cutoff=at.saturating_sub(ARCHIVE_SECONDS);
+    crate::data::with_pool!(db,|pool|sqlx::query("INSERT INTO overview_host_history(sampled_at,sample) VALUES($1,$2) ON CONFLICT(sampled_at) DO NOTHING").bind(at).bind(payload).execute(pool).await.map(|_|()))?;
+    crate::data::with_pool!(db,|pool|sqlx::query("DELETE FROM overview_host_history WHERE sampled_at < $1 OR sampled_at > $2").bind(cutoff).bind(at).execute(pool).await.map(|_|()))?;
+    // A restart in the same minute may append a second real sample. Explicit row cap normalizes this.
+    crate::data::with_pool!(db,|pool|sqlx::query("DELETE FROM overview_host_history WHERE sampled_at NOT IN (SELECT sampled_at FROM overview_host_history ORDER BY sampled_at DESC LIMIT $1)").bind(ARCHIVE_LIMIT).execute(pool).await.map(|_|()))?;Ok(())
+}
+async fn archive_history(db:&crate::data::Store,cutoff:i64,before:i64)->anyhow::Result<Vec<HostMetrics>>{
+    let rows:Vec<(i64,String)>=crate::data::with_pool!(db,|pool|sqlx::query_as("SELECT sampled_at,sample FROM overview_host_history WHERE sampled_at >= $1 AND sampled_at < $2 ORDER BY sampled_at LIMIT $3").bind(cutoff).bind(before).bind(ARCHIVE_LIMIT).fetch_all(pool).await)?;
+    Ok(rows.into_iter().filter_map(|(at,s)|serde_json::from_str::<HostMetrics>(&s).ok().filter(|v|v.sampled_at==at)).collect())
+}
+
+pub(crate) async fn archive_xray(db:&crate::data::Store,sample:&connect_hub_domain::DashboardXrayMetrics)->anyhow::Result<()>{
+    let payload=serde_json::to_string(sample)?;let at=sample.sampled_at;let cutoff=at.saturating_sub(ARCHIVE_SECONDS);
+    crate::data::with_pool!(db,|pool|sqlx::query("INSERT INTO overview_xray_history(sampled_at,sample) VALUES($1,$2) ON CONFLICT(sampled_at) DO NOTHING").bind(at).bind(payload).execute(pool).await.map(|_|()))?;
+    crate::data::with_pool!(db,|pool|sqlx::query("DELETE FROM overview_xray_history WHERE sampled_at < $1 OR sampled_at > $2").bind(cutoff).bind(at).execute(pool).await.map(|_|()))?;Ok(())
+}
+pub(crate) async fn xray_history(db:&crate::data::Store,minutes:u32)->anyhow::Result<Vec<connect_hub_domain::DashboardXrayMetrics>>{
+    let cutoff=crate::now().saturating_sub(i64::from(minutes.clamp(1,10080))*60);
+    let rows:Vec<(i64,String)>=crate::data::with_pool!(db,|pool|sqlx::query_as("SELECT sampled_at,sample FROM overview_xray_history WHERE sampled_at >= $1 ORDER BY sampled_at LIMIT 40321").bind(cutoff).fetch_all(pool).await)?;
+    Ok(rows.into_iter().filter_map(|(at,s)|serde_json::from_str::<connect_hub_domain::DashboardXrayMetrics>(&s).ok().filter(|v|v.sampled_at==at)).collect())
 }
 
 fn push_sample(history: &mut VecDeque<HostMetrics>, sample: HostMetrics) {
@@ -60,7 +103,7 @@ mod history_tests {
     use super::*;
     fn sample(at: i64) -> HostMetrics {
         HostMetrics {sampled_at: at, cpu_busy_percent: Some(0), cpu_busy_tenths:Some(0), memory: None,
-            root_filesystem: None, uptime_seconds: None, swap: None, load_average: None, logical_cpus: None, physical_cores: None, cpu_mhz: None, network_rx_bytes: None, network_tx_bytes: None, panel_rss_bytes:None, panel_threads:None}
+            root_filesystem: None,root_filesystem_used_bytes:None, uptime_seconds: None, swap: None, load_average: None, logical_cpus: None, physical_cores: None, cpu_mhz: None, network_rx_bytes: None, network_tx_bytes: None, panel_rss_bytes:None, panel_threads:None,network_rx_packets:None,network_tx_packets:None,tcp_connections:None,udp_connections:None,disk_read_bytes:None,disk_write_bytes:None,online_keys:None,host_ipv4:None,host_ipv6:None}
     }
     #[test]
     fn bounded_history_has_no_fabricated_timestamps_and_handles_clock_changes() {
@@ -77,6 +120,13 @@ mod history_tests {
         push_sample(&mut history, sample(59000));
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].sampled_at, 59000);
+    }
+    #[tokio::test]
+    async fn archive_keeps_real_samples_after_new_history_instance(){
+        let dir=tempfile::tempdir().unwrap();let db=crate::data::open(&dir.path().join("overview.sqlite")).await.unwrap();
+        let now=crate::now();let a=sample(now-3600);archive_sample(&db,&a).await.unwrap();
+        let history=History{samples:Mutex::new(VecDeque::from([sample(now)])),archive:Some(db),online:Mutex::new(None)};
+        let data=history.snapshot(120).await;assert_eq!(data.iter().map(|v|v.sampled_at).collect::<Vec<_>>(),vec![now-3600,now]);
     }
     #[tokio::test]
     async fn ranges_return_only_real_points_from_requested_window(){
@@ -173,8 +223,8 @@ mod linux {
         Some(values)
     }
 
-    fn network(text: &str) -> Option<(u64, u64)> {
-        let mut result = (0u64, 0u64);
+    fn network(text: &str) -> Option<(u64, u64,u64,u64)> {
+        let mut result = (0u64, 0u64,0u64,0u64);
         let mut seen = false;
         for line in text.lines().skip(2) {
             let (iface, values) = line.split_once(':')?;
@@ -184,11 +234,29 @@ mod linux {
             let tx: u64 = fields.get(8)?.parse().ok()?;
             result.0 = result.0.checked_add(rx)?;
             result.1 = result.1.checked_add(tx)?;
+            result.2=result.2.checked_add(fields.get(1)?.parse().ok()?)?;
+            result.3=result.3.checked_add(fields.get(9)?.parse().ok()?)?;
             seen = true;
         }
         seen.then_some(result)
     }
 
+    fn socket_counts(text:&str)->(Option<u64>,Option<u64>){
+        let value=|kind:&str|text.lines().find(|line|line.starts_with(kind)).and_then(|line|{let mut fields=line.split_ascii_whitespace();fields.next()?;while let Some(key)=fields.next(){let n=fields.next()?;if key=="inuse"{return n.parse::<u64>().ok();}}None});
+        (value("TCP:"),value("UDP:"))
+    }
+    fn disk_io(text:&str)->Option<(u64,u64)>{
+        // Count root block device only. Avoid duplicate parent/partition totals and invented metrics.
+        let meta=std::fs::metadata("/").ok()?;use std::os::unix::fs::MetadataExt;
+        let dev=meta.dev();let major=((dev>>8)&0xfff)|((dev>>32)&0xfffff000);let minor=(dev&0xff)|((dev>>12)&0xffffff00);
+        let line=text.lines().find(|line|{let mut fields=line.split_ascii_whitespace();fields.next().and_then(|n|n.parse::<u64>().ok())==Some(major)&&fields.next().and_then(|n|n.parse::<u64>().ok())==Some(minor)})?;
+        let fields:Vec<_>=line.split_ascii_whitespace().collect();Some((fields.get(5)?.parse::<u64>().ok()?.checked_mul(512)?,fields.get(9)?.parse::<u64>().ok()?.checked_mul(512)?))
+    }
+    fn server_addresses()->(Option<String>,Option<String>){
+        // A UDP connect only resolves the local route; no datagram is sent and no external IP service is contacted.
+        let local=|bind:&str,peer:&str|std::net::UdpSocket::bind(bind).ok().and_then(|sock|{sock.connect(peer).ok()?;let ip=sock.local_addr().ok()?.ip();(!ip.is_loopback()&&!ip.is_unspecified()).then(||ip.to_string())});
+        (local("0.0.0.0:0","192.0.2.1:9"),local("[::]:0","[2001:db8::1]:9"))
+    }
     fn cpu_details(text: &str) -> (Option<u32>, Option<u32>, Option<u32>) {
         let mut logical=0u32;
         let mut freq=None;
@@ -231,7 +299,7 @@ mod linux {
         seconds.parse().ok()
     }
 
-    fn root_filesystem() -> Option<RootFilesystemUsage> {
+    fn root_filesystem() -> Option<(RootFilesystemUsage,u64)> {
         let stats = rustix::fs::statvfs("/").ok()?;
         let block_bytes = if stats.f_frsize == 0 {
             stats.f_bsize
@@ -244,10 +312,8 @@ mod linux {
         if total_bytes == 0 || available_bytes > total_bytes {
             return None;
         }
-        Some(RootFilesystemUsage {
-            total_bytes,
-            available_bytes,
-        })
+        let used_bytes=total_bytes.checked_sub(stats.f_bfree.checked_mul(block_bytes)?)?;
+        Some((RootFilesystemUsage {total_bytes,available_bytes},used_bytes))
     }
 
     pub(super) async fn collect() -> HostMetrics {
@@ -256,7 +322,7 @@ mod linux {
         if before.is_some() {
             tokio::time::sleep(SAMPLE).await;
         }
-        let (after, meminfo, uptime_seconds, root_filesystem, load_average, cpu_info, network, panel) =
+        let (after, meminfo, uptime_seconds, root_filesystem, load_average, cpu_info, network, panel, sockets, disk_io, addresses) =
             tokio::task::spawn_blocking(move || (
                 before.and_then(|_| read_cpu()),
                 read(Path::new("/proc/meminfo"), MAX_MEMORY_FILE),
@@ -266,6 +332,9 @@ mod linux {
                 read(Path::new("/proc/cpuinfo"), 512 * 1024).map(|text| cpu_details(&text)).unwrap_or_default(),
                 read(Path::new("/proc/net/dev"), 128 * 1024).and_then(|text| network(&text)),
                 read(Path::new("/proc/self/status"), 64 * 1024).map(|text|panel_process(&text)).unwrap_or_default(),
+                read(Path::new("/proc/net/sockstat"),8192).map(|text|socket_counts(&text)).unwrap_or_default(),
+                read(Path::new("/proc/diskstats"),128*1024).and_then(|text|disk_io(&text)),
+                server_addresses(),
             )).await.unwrap_or_default();
         HostMetrics {
             sampled_at: crate::now(),
@@ -279,7 +348,9 @@ mod linux {
             cpu_mhz: cpu_info.2,
             network_rx_bytes: network.map(|n| n.0),
             network_tx_bytes: network.map(|n| n.1),
-            root_filesystem,
+            network_rx_packets:network.map(|n|n.2),network_tx_packets:network.map(|n|n.3),
+            tcp_connections:sockets.0,udp_connections:sockets.1,disk_read_bytes:disk_io.map(|v|v.0),disk_write_bytes:disk_io.map(|v|v.1),online_keys:None,host_ipv4:addresses.0,host_ipv6:addresses.1,
+            root_filesystem:root_filesystem.map(|v|v.0),root_filesystem_used_bytes:root_filesystem.map(|v|v.1),
             uptime_seconds, panel_rss_bytes:panel.0, panel_threads:panel.1,
         }
     }
@@ -310,7 +381,7 @@ mod linux {
             assert_eq!(usage("SwapTotal: 0 kB\nSwapFree: 0 kB", "SwapTotal:", "SwapFree:", true).unwrap().total_bytes, 0);
             assert_eq!(load("0.04 0.03 1.50 1/100 200"), Some([4,3,150]));
             assert!(load("NaN 0 0").is_none());
-            assert_eq!(network("head\nhead\n lo: 99 0 0 0 0 0 0 0 90\n eth0: 10 0 0 0 0 0 0 0 20"),Some((10,20)));
+            assert_eq!(network("head\nhead\n lo: 99 0 0 0 0 0 0 0 90 0 0 0 0 0 0 0\n eth0: 10 2 0 0 0 0 0 0 20 3 0 0 0 0 0 0"),Some((10,20,2,3)));
             assert_eq!(cpu_details("processor : 0\ncpu MHz : 1999.8\nprocessor : 1"),(Some(2),None,Some(2000)));
             assert_eq!(panel_process("VmRSS: 512 kB\nThreads: 4"),(Some(524288),Some(4)));
             assert_eq!(uptime("12.x 24.0"), None);
@@ -332,7 +403,8 @@ pub(crate) async fn collect() -> HostMetrics {
             memory: None,
             swap: None, load_average: None, logical_cpus: None, physical_cores: None,
             cpu_mhz: None, network_rx_bytes: None, network_tx_bytes: None,
-            root_filesystem: None,
+            network_rx_packets:None,network_tx_packets:None,tcp_connections:None,udp_connections:None,disk_read_bytes:None,disk_write_bytes:None,online_keys:None,host_ipv4:None,host_ipv6:None,
+            root_filesystem: None,root_filesystem_used_bytes:None,
             uptime_seconds: None, panel_rss_bytes:None, panel_threads:None,
         }
     }
