@@ -272,3 +272,12 @@ html:has(.overview){scrollbar-gutter:stable}
 .login .primary{min-height:43px;padding:10px;border-radius:999px}
 .app:not(.dark)[data-palette="concept-3"]:has(.login){background:radial-gradient(ellipse at 32% 15%,#e6e7ec,#dadde3 68%,#cfd2d9)}
 .app:not(.dark)[data-palette="concept-3"] .login{background:linear-gradient(145deg,#fafafc,#f0f0f3 72%,#e9eaf0);box-shadow:0 25px 45px -20px #35384555,0 4px 8px #36394413,inset 0 1px 0 white}
+
+/* Keep the menu inside smaller desktop viewports and keep update rows at their intrinsic height. */
+.overview .ov-more-menu{right:calc(-1 * clamp(0px,(100vw - 1700px)/2,114px));max-width:calc(100vw - 24px)}
+@media(max-width:768px){.overview .ov-more-menu{right:0}}
+.overview .ov-modal[data-overview-dialog="updates"]{overflow:hidden}
+.overview .ov-modal[data-overview-dialog="updates"]>.section-heading{flex-shrink:0}
+.overview .ov-update-scroll{min-height:0;overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column;gap:10px;scrollbar-width:thin;padding-right:2px}
+.overview .ov-update-scroll>*{flex-shrink:0}
+.overview .resource-chart .resource-history-area{fill:currentColor;fill-opacity:.00895;stroke:none}

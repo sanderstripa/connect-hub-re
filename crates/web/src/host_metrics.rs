@@ -89,6 +89,46 @@ fn plot(samples:&[HostMetrics],metric:Metric,minutes:u32,at:i64,width:f64,height
     if !res.points.is_empty(){res.average=Some(sum/res.points.len() as f64);}
     res
 }
+// Paint the real area with cumulative clipped translucent layers. This avoids
+// fragment paint-server failures when the WASM app uses hash routing and still
+// makes the same 0.25 -> 0 vertical fade as the original SVG gradient.
+fn gradient_layers(points:&[(i64,f64,f64,f64)],bottom:f64,gap:i64)->Vec<String>{
+    use std::fmt::Write;
+    let top=points.iter().map(|p|p.3).fold(bottom,f64::min);
+    if bottom-top<0.01{return Vec::new()}
+    let mut groups:Vec<Vec<(f64,f64)>>=Vec::new();
+    let mut previous=None;
+    for &(t,_,x,y) in points {
+        if previous.is_none_or(|old|t-old>gap){groups.push(Vec::new());}
+        if let Some(g)=groups.last_mut(){g.push((x,y));}
+        previous=Some(t);
+    }
+    let polygons:Vec<_>=groups.into_iter().filter(|g|g.len()>1).map(|mut g|{
+        let first=g[0].0;let last=g.last().unwrap().0;
+        g.extend([(last,bottom),(first,bottom)]);g
+    }).collect();
+    (1..=32).rev().filter_map(|index|{
+        let limit=top+(bottom-top)*f64::from(index)/32.0;
+        let mut path=String::new();
+        for poly in &polygons{
+            let mut clipped=Vec::new();let mut from=*poly.last().unwrap();
+            for &to in poly{
+                let inside_from=from.1<=limit;let inside_to=to.1<=limit;
+                if inside_from!=inside_to{
+                    let t=(limit-from.1)/(to.1-from.1);
+                    clipped.push((from.0+(to.0-from.0)*t,limit));
+                }
+                if inside_to{clipped.push(to);}
+                from=to;
+            }
+            if clipped.len()>2{
+                for (i,(x,y)) in clipped.into_iter().enumerate(){let _=write!(path,"{}{:0.3} {:0.3} ",if i==0{'M'}else{'L'},x,y);}
+                path.push_str("Z ");
+            }
+        }
+        (!path.is_empty()).then_some(path)
+    }).collect()
+}
 fn local_width(node:NodeRef<leptos::html::Div>)->RwSignal<f64>{
     let width=RwSignal::new(260.0);
     let measure=move||{if let Some(e)=node.get_untracked(){let w=f64::from(e.client_width()).max(80.0);if width.get_untracked()!=w{let _=width.try_set(w);}}};
@@ -139,12 +179,12 @@ fn VitalTile(metric:Metric,metrics:RwSignal<Option<HostMetrics>>,history:RwSigna
             </div>
             <div class="ov-range-toolbar"><RangeSelect range/></div>
             <div class="ov-tile-chart"><div class="resource-chart" node_ref=node on:pointermove=move|e:leptos::ev::PointerEvent|active.set(Some(f64::from(e.offset_x()))) on:pointerdown=move|e:leptos::ev::PointerEvent|active.set(Some(f64::from(e.offset_x()))) on:pointerleave=move|_|active.set(None)>
-            {move||{let c=chart.get();let w=width.get();let h=if mobile(){if metric==Metric::Cpu{66.0}else{78.0}}else{98.0};let bottom=h-20.0;let right=w-8.0;let gradient=format!("resource-fill-{kind}");let fill=format!("url(#{gradient})");let selected=active.get().and_then(|x|c.points.iter().min_by(|a,b|(a.2-x).abs().total_cmp(&(b.2-x).abs())).copied());let last=c.points.last().copied();let mut ticks=Vec::new();if let Some(first)=c.points.first(){ticks.push(*first);if c.points.len()>2&&w>210.0{ticks.push(c.points[c.points.len()/2]);}if let Some(last)=last.filter(|v|v.0!=first.0){ticks.push(last);}}
+            {move||{let c=chart.get();let w=width.get();let h=if mobile(){if metric==Metric::Cpu{66.0}else{78.0}}else{98.0};let bottom=h-20.0;let right=w-8.0;let layers=gradient_layers(&c.points,bottom,chart_gap(range.get()));let selected=active.get().and_then(|x|c.points.iter().min_by(|a,b|(a.2-x).abs().total_cmp(&(b.2-x).abs())).copied());let last=c.points.last().copied();let mut ticks=Vec::new();if let Some(first)=c.points.first(){ticks.push(*first);if c.points.len()>2&&w>210.0{ticks.push(c.points[c.points.len()/2]);}if let Some(last)=last.filter(|v|v.0!=first.0){ticks.push(last);}}
               view!{<svg width=w.to_string() height=h.to_string() viewBox=format!("0 0 {w} {h}") role="img" aria-label=last.map(|(_,v,_,_)|format!("{label}: {v:.1}%")).unwrap_or_else(||format!("{label}: —")) data-host-history=kind>
-                  <defs><linearGradient id=gradient.clone() x1="0%" x2="0%" y1="0%" y2="100%"><stop class="resource-fill-top" offset="0%" stop-opacity="0.25"/><stop class="resource-fill-bottom" offset="100%" stop-opacity="0"/></linearGradient></defs>
+                  
                   {[100,75,50,25,0].into_iter().map(|v|{let y=bottom-f64::from(v)/100.0*(bottom-8.0);view!{<text x="30" y=y.to_string() text-anchor="end" dominant-baseline="middle">{format!("{v}%")}</text><line x1="34" x2=right.to_string() y1=y.to_string() y2=y.to_string() class="history-grid"/>}}).collect_view()}
                   {ticks.into_iter().enumerate().map(|(i,p)|view!{<text x=p.2.to_string() y=(h-4.0).to_string() text-anchor=if i==0&&last.is_some_and(|v|v.0!=p.0){"start"}else if last.is_some_and(|v|v.0==p.0){"end"}else{"middle"}>{time_label(p.0)}</text>}).collect_view()}
-                  <path class="resource-history-area" style:fill=fill d=c.area/><path class="history-values" d=c.path/>
+                  {layers.into_iter().map(|d|view!{<path class="resource-history-area" fill="currentColor" fill-opacity="0.00895" d=d/>}).collect_view()}<path class="history-values" d=c.path/>
                   {last.map(|(_,_,x,y)|view!{<circle cx=x.to_string() cy=y.to_string() r="3" class="resource-latest" fill="currentColor"/>})}
                   {selected.map(|(_,_,x,y)|view!{<circle cx=x.to_string() cy=y.to_string() r="4" fill="currentColor" stroke="var(--surface)"/>})}
               </svg>{selected.map(|(at,v,_,_)|view!{<output class="resource-chart-tooltip">{format!("{} · {v:.1}%",display_time(at))}</output>})}}

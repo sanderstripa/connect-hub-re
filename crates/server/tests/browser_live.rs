@@ -295,6 +295,7 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
             browser.element("xpath",&format!("//code[normalize-space(.)='/usr/lib/connect-hub-re/connect-hub os-maintenance {action}']")).await;
         }
         browser.click("xpath","//summary[normalize-space(.)='Действия администратора Debian 13']").await;
+        let all_rows=browser.request("POST","/execute/sync",Some(json!({"script":"const scroll=document.querySelector('.ov-update-scroll');const cards=[...scroll.querySelectorAll('.update-category')];const fit=cards.every(e=>e.scrollHeight<=e.clientHeight+1);return cards.length===4&&fit&&scroll.scrollHeight>scroll.clientHeight;","args":[]}))).await.unwrap();assert_eq!(all_rows,true);
         browser.screenshot("update-center-dark.png").await;
         browser.click("css selector",".ov-modal button[aria-label=Закрыть]").await;
         browser.click("xpath","//button[normalize-space(.)='Настройки']").await;
@@ -346,6 +347,7 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         let exact=browser.request("POST","/execute/sync",Some(json!({"script":"const r=document.querySelector('[data-slot=cpu]').getBoundingClientRect(), h=document.querySelector('.hub-header').getBoundingClientRect();return Math.abs(r.width-400)<3&&Math.abs(r.height-384)<3&&Math.abs(h.height-58)<1&&Math.abs(r.left-h.left)<1;","args":[]}))).await.unwrap();assert_eq!(exact,true);
         browser.click("css selector","button[aria-label='Переключить тему']").await;
         browser.element("css selector","main.app:not(.dark)").await;
+        sleep(Duration::from_millis(450)).await;
         browser.screenshot("overview-light-reference-size.png").await;
         let light=browser.request("POST","/execute/sync",Some(json!({"script":"const app=document.querySelector('.app');const card=document.querySelector('.ov-tile');return getComputedStyle(app).backgroundImage.includes('radial-gradient')&&getComputedStyle(card).backgroundImage.includes('linear-gradient')&&getComputedStyle(card).boxShadow!=='none';","args":[]}))).await.unwrap();assert_eq!(light,true);
         browser.click("css selector","button[aria-label='Переключить тему']").await;
@@ -371,7 +373,7 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("css selector", "[data-host-metric=memory]").await;
         browser.element("xpath", "//span[@data-host-metric='memory' and normalize-space(.)!='—']").await;
         browser.element("css selector", "[data-host-history=memory] path.history-values[d^=M]").await;
-        let painted=browser.request("POST","/execute/sync",Some(json!({"script":"const svg=document.querySelector('[data-host-history=disk]');const pct=Number(document.querySelector('[data-host-metric=disk]').textContent);const marker=svg.querySelector('.resource-latest'),area=svg.querySelector('.resource-history-area');const height=svg.viewBox.baseVal.height;const y=Number(marker.getAttribute('cy'));const fill=getComputedStyle(area).fill;const gradient=svg.querySelector('linearGradient');return pct>0&&Math.abs(y-((height-20)-pct/100*(height-28)))<0.1&&fill.includes(gradient.id)&&Number(getComputedStyle(gradient.firstElementChild).stopOpacity)>.2&&area.getAttribute('d').includes('Z');","args":[]}))).await.unwrap();assert_eq!(painted,true);
+        let painted=browser.request("POST","/execute/sync",Some(json!({"script":"const svg=document.querySelector('[data-host-history=disk]');const pct=Number(document.querySelector('[data-host-metric=disk]').textContent);const marker=svg.querySelector('.resource-latest'),area=svg.querySelector('.resource-history-area');const height=svg.viewBox.baseVal.height;const y=Number(marker.getAttribute('cy'));const layers=[...svg.querySelectorAll('.resource-history-area')];return pct>0&&Math.abs(y-((height-20)-pct/100*(height-28)))<0.1&&layers.length>=20&&layers.every(p=>Number(getComputedStyle(p).fillOpacity)>0&&p.getAttribute('d').includes('Z'))&&area.getBBox().height>0;","args":[]}))).await.unwrap();assert_eq!(painted,true);
         let chart_width=browser.request("POST","/execute/sync",Some(json!({"script":"const e=document.querySelector('[data-host-history=memory]');return e.getBoundingClientRect().width>e.closest('.ov-tile').getBoundingClientRect().width*.8;","args":[]}))).await.unwrap();assert_eq!(chart_width,true);
         browser.click("xpath","//button[normalize-space(.)='Журнал']").await;
         browser.element("css selector",".ov-modal .ov-log-toolbar").await;
@@ -381,6 +383,7 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.click("css selector",".ov-modal button[aria-label=Закрыть]").await;
         browser.click("xpath","//button[normalize-space(.)='Ещё']").await;
         browser.element("css selector",".ov-more-menu [role=separator]").await;
+        let menu_fit=browser.request("POST","/execute/sync",Some(json!({"script":"const r=document.querySelector('.ov-more-menu').getBoundingClientRect();return r.right<=document.documentElement.clientWidth&&r.left>=0&&document.documentElement.scrollWidth<=window.innerWidth;","args":[]}))).await.unwrap();assert_eq!(menu_fit,true);
         browser.screenshot("overview-more.png").await;
         browser.click("css selector",".overview .ov-tile-head").await;
         let closed=browser.request("POST","/execute/sync",Some(json!({"script":"return !document.querySelector('.ov-more-menu');","args":[]}))).await.unwrap();assert_eq!(closed,true);
@@ -388,6 +391,7 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.click("css selector","button[aria-label=Поиск]").await;
         browser.element("css selector",".cp-modal input").await;
         let palette=browser.request("POST","/execute/sync",Some(json!({"script":"const e=document.querySelector('.cp-modal');return e.getBoundingClientRect().left>window.innerWidth/2-80&&document.activeElement===e.querySelector('input')&&!document.querySelector('.ov-more-menu');","args":[]}))).await.unwrap();assert_eq!(palette,true);
+        sleep(Duration::from_millis(250)).await;
         browser.screenshot("overview-search.png").await;
         let search_input=browser.element("css selector",".cp-modal input").await;
         browser.request("POST",&format!("/element/{search_input}/value"),Some(json!({"text":"\u{e015}"}))).await.unwrap();
