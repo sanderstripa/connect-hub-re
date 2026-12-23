@@ -1,0 +1,142 @@
+name: Publish verified Overview restoration 1.0.3
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-1.0.3.yml'
+permissions: {}
+concurrency:
+  group: connect-hub-re-release-1.0.3
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'sanderstripa/connect-hub-re' && github.event.before == 'a162f4f44f4375c69ad20bd1119ce48fbc3b6c65'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: sanderstripa/connect-hub-re
+      CANDIDATE: a162f4f44f4375c69ad20bd1119ce48fbc3b6c65
+      DEBIAN_RUN: '51317036772'
+      RUST_RUN: '51317036697'
+      GUIDE_SHA: 0d322e473349b4fbbb5f47f2ae1f75722760e8353b5df7cde80cfc4f66104614
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wait for exact candidate's full Rust and Debian verification
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          for run in "$DEBIAN_RUN" "$RUST_RUN"; do
+            for wait in {1..100}; do
+              state=$(gh run view "$run" -R "$REPO" --json headSha,status,conclusion)
+              jq -e --arg sha "$CANDIDATE" '.headSha == $sha' <<< "$state"
+              if jq -e '.status == "completed"' <<< "$state" >/dev/null; then
+                jq -e '.conclusion == "success"' <<< "$state"
+                break
+              fi
+              test "$wait" != 100
+              sleep 15
+            done
+          done
+      - name: Download exact successful build and verify authenticated artifact bytes
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p candidate verified
+          list=$(gh api "repos/$REPO/actions/runs/$DEBIAN_RUN/artifacts")
+          item=$(jq -e --arg name connect-hub-re-debian13-amd64 '[.artifacts[]|select(.name==$name and .expired==false)]|select(length==1)|.[0]' <<< "$list")
+          id=$(jq -r .id <<< "$item")
+          meta=$(gh api "repos/$REPO/actions/artifacts/$id")
+          jq -e --argjson run "$DEBIAN_RUN" --arg sha "$CANDIDATE" '.expired==false and .workflow_run.id==$run and .workflow_run.head_sha==$sha and (.digest|test("^sha256:[a-f0-9]{64}$"))' <<< "$meta"
+          digest=$(jq -r '.digest|sub("^sha256:";"")' <<< "$meta")
+          gh api "repos/$REPO/actions/artifacts/$id/zip" > candidate.zip
+          printf '%s  %s\n' "$digest" candidate.zip | sha256sum --strict -c -
+          unzip -t candidate.zip
+          test "$(unzip -Z1 candidate.zip | LC_ALL=C sort | tr '\n' ' ')" = "SHA256SUMS connect-hub-re_amd64.deb install-guided.sh "
+          unzip -j candidate.zip -d candidate
+          (cd candidate && sha256sum --strict -c SHA256SUMS)
+          package_sha=$(sha256sum candidate/connect-hub-re_amd64.deb | cut -d' ' -f1)
+          echo "PACKAGE_SHA=$package_sha" >> "$GITHUB_ENV"
+          printf '%s  %s\n' "$GUIDE_SHA" candidate/install-guided.sh | sha256sum --strict -c -
+          cmp candidate/install-guided.sh packaging/debian/install.sh
+          test "$(dpkg-deb -f candidate/connect-hub-re_amd64.deb Package)" = connect-hub-re
+          test "$(dpkg-deb -f candidate/connect-hub-re_amd64.deb Version)" = 1.0.3
+          test "$(dpkg-deb -f candidate/connect-hub-re_amd64.deb Architecture)" = amd64
+          test "$(dpkg-deb --fsys-tarfile candidate/connect-hub-re_amd64.deb | tar -xOf - ./usr/share/connect-hub-re/BUILD_SOURCE)" = "$CANDIDATE"
+          sed "s/__PACKAGE_SHA__/$package_sha/" packaging/debian/install-1.0.3.template > verified/install.sh
+          test "$(sed -n 's/^source_rev=//p' verified/install.sh)" = "$CANDIDATE"
+          test "$(sed -n 's/^guided_rev=//p' verified/install.sh)" = "$CANDIDATE"
+          test "$(sed -n 's/^package_sha=//p' verified/install.sh)" = "$package_sha"
+          bash -n verified/install.sh
+          cp candidate/install-guided.sh verified/install-guided.sh
+          echo "Verified artifact $id ZIP sha256 $digest, exact package sha256 $package_sha"
+      - name: Verify the exact pinned installer on a clean Debian 13 host
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          docker build -t chre-release-bootstrap-fixture - <<'DOCKER'
+          FROM debian:13-slim
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 systemd-sysv libgcc-s1 passwd iproute2 curl util-linux openssl caddy ca-certificates openssh-server fail2ban python3-systemd iptables nftables kmod && rm -rf /var/lib/apt/lists/*
+          DOCKER
+          box=chre-release-bootstrap-1-0-3
+          docker run -d --name "$box" --privileged --cgroupns=private --network none --tmpfs /run --tmpfs /run/lock -v "$PWD/candidate:/fixture:ro" -v "$PWD/packaging/debian:/packaging:ro" -v "$PWD/verified/install.sh:/bootstrap.sh:ro" chre-release-bootstrap-fixture /sbin/init
+          trap 'docker logs "$box" || true; docker rm -f "$box" || true' EXIT
+          for i in {1..20}; do
+            docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /packaging/release-bootstrap-smoke.py
+      - name: Publish stable 1.0.3 only after all gates
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          # Never replace any release, branch or existing tag. Abandon if user work changed main.
+          gh api "repos/$REPO/git/ref/heads/main" | jq -e --arg sha "$GITHUB_SHA" '.object.sha==$sha'
+          gh api "repos/$REPO/releases/latest" | jq -e '.tag_name=="v1.0.2"'
+          require_absent() {
+            local message
+            if message=$(gh api "$1" 2>&1); then echo "Refusing to overwrite $1" >&2; exit 1; fi
+            grep -q 'HTTP 404' <<< "$message"
+          }
+          require_absent "repos/$REPO/git/ref/tags/v1.0.3"
+          require_absent "repos/$REPO/releases/tags/v1.0.3"
+          mkdir release-assets
+          install -m 0644 candidate/connect-hub-re_amd64.deb verified/install.sh verified/install-guided.sh release-assets/
+          (cd release-assets && sha256sum connect-hub-re_amd64.deb install.sh install-guided.sh > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+          install -m 0644 verified/install.sh install.sh
+          install -m 0644 verified/install.sh packaging/debian/install-1.0.3.sh
+          sed -i -e 's/Development build 1\.0\.3/Version 1.0.3/' -e 's/The published stable Linux launcher downloads the verified 1\.0\.2 Debian package/The current Linux launcher downloads the verified 1.0.3 Debian package/' README.md
+          sed -i 's/Independent RE release: 1\.0\.2 (interface and icon restoration)/Independent RE release: 1.0.3 (overview restoration)/' docs/migration.md
+          cmp install.sh release-assets/install.sh
+          git config user.name "Connect Hub Release"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add install.sh packaging/debian/install-1.0.3.sh README.md docs/migration.md
+          git commit -m "Publish exact verified 1.0.3 installer and stable documentation"
+          target=$(git rev-parse HEAD)
+          git push origin HEAD:main
+          gh api "repos/$REPO/git/ref/heads/main" | jq -e --arg sha "$target" '.object.sha==$sha'
+          cat > notes.md <<'NOTES'
+          # Connect Hub RE 1.0.3 — Overview restoration
+
+          Restores the Overview dashboard from Connect Hub 1.3.1 in native Rust/WASM: responsive resource cards, interactive host and traffic graphs, active-key and SSH summaries, history, editable layout, and scoped actions. Other page layouts remain unchanged. Actual desktop and mobile screenshots were checked, and real resource and Xray telemetry was verified.
+
+          Existing 1.0.2: use the panel Update Center to check and install the new package. Exact 1.0.2 upgrade, database migration and rollback were tested.
+
+          For a clean Debian 13 amd64 server, use the verified one-command installer:
+          ```bash
+          bash <(curl -fsSL https://raw.githubusercontent.com/sanderstripa/connect-hub-re/v1.0.3/install.sh)
+          ```
+
+          This Linux panel release does not replace the previous Windows installer. Verification and supported scope are documented in the repository. Legacy functionality not yet implemented is not claimed to be present.
+          NOTES
+          gh release create v1.0.3 -R "$REPO" --target "$target" --title "Connect Hub RE 1.0.3 — Overview restoration" --notes-file notes.md --latest release-assets/connect-hub-re_amd64.deb release-assets/install.sh release-assets/install-guided.sh release-assets/SHA256SUMS
+          gh api "repos/$REPO/git/ref/tags/v1.0.3" | jq -e --arg sha "$target" '.object.type=="commit" and .object.sha==$sha'
+          gh api "repos/$REPO/releases/latest" | jq -e '.tag_name=="v1.0.3" and .draft==false and .prerelease==false'
+          mkdir downloaded
+          gh release download v1.0.3 -R "$REPO" --dir downloaded --pattern '*'
+          diff -u release-assets/SHA256SUMS downloaded/SHA256SUMS
+          (cd downloaded && sha256sum --strict -c SHA256SUMS)
+          echo "Verified public release https://github.com/sanderstripa/connect-hub-re/releases/tag/v1.0.3"
