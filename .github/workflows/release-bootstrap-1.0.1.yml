@@ -1,0 +1,77 @@
+name: Complete prebuilt installer 1.0.1 acceptance
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-bootstrap-1.0.1.yml'
+      - 'packaging/debian/install-1.0.1.sh'
+      - 'packaging/debian/release-bootstrap-smoke.py'
+      - 'packaging/debian/guided-smoke.py'
+      - 'packaging/debian/install.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fresh-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the exact tested candidate package
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51249075678
+          name: connect-hub-re-debian13-amd64
+          path: candidate
+      - name: Verify the fixed package and guide pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          gh run view 51249075678 --json headSha,status,conclusion | jq -e '.headSha == "b58fe983a4d67ae32f5401f72ea4789dec265ff7" and .status == "completed" and .conclusion == "success"'
+          launcher=packaging/debian/install-1.0.1.sh
+          pkgsha=$(sed -n 's/^package_sha=//p' "$launcher")
+          guidesha=$(sed -n 's/^guided_sha=//p' "$launcher")
+          [[ $pkgsha =~ ^[0-9a-f]{64}$ && $guidesha =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$pkgsha" candidate/connect-hub-re_amd64.deb | sha256sum --check
+          cp packaging/debian/install.sh candidate/install-guided.sh
+          printf '%s  %s\n' "$guidesha" candidate/install-guided.sh | sha256sum --check
+          bash -n "$launcher" candidate/install-guided.sh
+      - name: Prepare disposable Debian 13 with systemd and SSH packages
+        run: |
+          docker build -t chre-release-bootstrap-fixture - <<'DOCKER'
+          FROM debian:13-slim
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            python3 systemd-sysv libgcc-s1 passwd iproute2 curl util-linux openssl caddy ca-certificates \
+            openssh-server fail2ban python3-systemd iptables nftables kmod \
+            && rm -rf /var/lib/apt/lists/*
+          DOCKER
+      - name: Install via exact release launcher and verify credentials, HTTPS and chosen options
+        run: |
+          box=chre-release-bootstrap-1-0-1
+          docker run -d --name "$box" --privileged --cgroupns=private --network none \
+            --tmpfs /run --tmpfs /run/lock \
+            -v "$PWD/candidate:/fixture:ro" \
+            -v "$PWD/packaging/debian:/packaging:ro" \
+            -v "$PWD/packaging/debian/install-1.0.1.sh:/bootstrap.sh:ro" \
+            chre-release-bootstrap-fixture /sbin/init
+          trap 'docker logs "$box" || true; docker rm -f "$box" || true' EXIT
+          for i in {1..20}; do
+            docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /packaging/release-bootstrap-smoke.py
+      - name: Save exact tested installer scripts and checksums
+        run: |
+          mkdir -p verified
+          install -m 0644 packaging/debian/install-1.0.1.sh verified/install.sh
+          install -m 0644 packaging/debian/install.sh verified/install-guided.sh
+          (cd verified && sha256sum install.sh install-guided.sh > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: connect-hub-re-1.0.1-verified-installer
+          path: verified/
+          if-no-files-found: error
+          retention-days: 30
