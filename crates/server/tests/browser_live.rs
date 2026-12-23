@@ -129,6 +129,10 @@ impl Browser {
     }
     async fn click(&self, using: &str, value: &str) {
         let id = self.element(using, value).await;
+        // The real fixed/sticky panel header occupies the top of the viewport.
+        // Scroll the actual control into a visible center position, then perform
+        // a real WebDriver click (never a JavaScript click).
+        self.request("POST","/execute/sync",Some(json!({"script":"arguments[0].scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});","args":[{"element-6066-11e4-a52e-4f735466cecf":id.clone()}]}))).await.unwrap();
         self.request("POST", &format!("/element/{id}/click"), Some(json!({})))
             .await
             .unwrap();
@@ -327,6 +331,11 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         println!("Browser settings: 12 compact cards, search, single navigation and all sections, persistent palette/light/dark and mobile layout verified");
         browser.click("xpath", "//button[normalize-space(.)='Обзор']").await;
         browser.element("css selector","[data-widget=cpu]").await;
+        let icons=browser.request("POST","/execute/sync",Some(json!({"script":"return [...document.querySelectorAll('.hub-header svg[data-original-icon]')].map(e=>e.getAttribute('data-original-icon'));","args":[]}))).await.unwrap();
+        assert_eq!(icons,json!(["dashboard","link","search","setting","sun","github","logout"]));
+        for (resource,icon) in [("cpu","dashboard"),("memory","database"),("swap","swap"),("disk","hdd")]{
+            browser.element("css selector",&format!("[data-widget={resource}] svg[data-original-icon={icon}]")).await;
+        }
         browser.element("css selector","[data-widget=swap]").await;
         browser.element("css selector","[data-host-history=memory]").await;
         browser.screenshot("overview-desktop.png").await;

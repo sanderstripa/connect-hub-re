@@ -26,15 +26,25 @@ fn label(state:&str,fresh:bool)->&'static str{
         _=>"Не проверено",
     }
 }
+fn state_icon(state:&str,fresh:bool)->&'static str {
+    match state {
+        "running"=>"loading",
+        "available"|"update_available"|"failed"|"partial"|"error"=>"exclamation-circle",
+        "current"|"verified"|"succeeded"|"installed_newer"=>"check-circle",
+        "cache_equal" if fresh=>"check-circle",
+        _=>"clock-circle",
+    }
+}
 #[component]
 fn UpdateRow(row:ComponentVersion,fresh:bool)->impl IntoView{
     let status=label(&row.state,fresh);
+    let glyph=state_icon(&row.state,fresh);
     let managed=matches!(row.id.as_str(),"xray"|"caddy-managed"|"hysteria2"|"tuic"|"sudoku"|"mtproto"|"wg"|"awg"|"forward"|"acme");
     let source=if row.state=="bundled"{"Обновляется вместе с содержащей этот компонент сборкой."}else if managed{"Устанавливается только отдельно проверенная поддерживаемая сборка. Произвольные версии не устанавливаются автоматически."}
         else{"Обновляется средствами APT в составе проверенного плана ОС; отдельный механизм установки не дублируется."};
     view!{
         <details class="update-row" data-component=row.id>
-            <summary><span><strong>{row.label}</strong><small>{row.installed.clone().map(|v|format!("Установлено: {v}")).unwrap_or("Версия не определена".into())}</small></span><span class="update-state">{status}</span></summary>
+            <summary><span><strong>{row.label}</strong><small>{row.installed.clone().map(|v|format!("Установлено: {v}")).unwrap_or("Версия не определена".into())}</small></span><span class="update-state"><crate::icons::Icon name=glyph/>{status}</span></summary>
             <div class="update-details">
                 <p>{source}</p>
                 {row.candidate.map(|v|view!{<p>{if managed{"Поддерживаемая версия: "}else{"Кандидат APT: "}}<strong>{v}</strong></p>})}
@@ -135,7 +145,7 @@ pub(crate) fn UpdateCenter()->impl IntoView{
         <h1>"Обновления"</h1>
         <section class="card status update-overview">
             <div class="section-heading">
-                <button type="button" class="primary" data-update-check="true" disabled=move||busy.get()||inventory_busy.get()||running() on:click=check>"Проверить всё"</button>
+                <button type="button" class="primary" data-update-check="true" disabled=move||busy.get()||inventory_busy.get()||running() on:click=check><crate::icons::Icon name="reload"/>"Проверить всё"</button>
                 <span class="muted">"Последняя проверка: "{move||data.get().map(|s|if s.control_available{s.checked_at}else{s.checked_at.or_else(||last_local.get())}).flatten().map(time_text).unwrap_or("Не выполнялась".into())}</span>
             </div>
             <p class="error" role="alert">{move||error.get()}</p>
@@ -153,7 +163,8 @@ pub(crate) fn UpdateCenter()->impl IntoView{
                         "requested"=>"Запрос перезагрузки принят; завершение не подтверждено.".into(),
                         _=>job.message,
                     };
-                    view!{<div class="update-job" data-update-job=job.state role="status"><strong>{status}</strong><p class="muted">{message}</p></div>}
+                    let glyph=state_icon(&job.state,false);
+                    view!{<div class="update-job" data-update-job=job.state role="status"><strong><crate::icons::Icon name=glyph/>{status}</strong><p class="muted">{message}</p></div>}
                 })}
             })}
         </section>
@@ -162,7 +173,7 @@ pub(crate) fn UpdateCenter()->impl IntoView{
             <h2>"Панель управления"</h2>
             <details class="update-row" data-component="connect-hub-re">
                 <summary><span><strong>"Connect Hub RE"</strong><small>{move||data.get().and_then(|s|s.release.installed).or_else(||local.get().map(|v|v.panel_version)).map(|v|format!("Установлено: {v}")).unwrap_or("Версия не определена".into())}</small></span>
-                    <span class="update-state">{move||data.get().map(|s|label(&s.release.state,false)).unwrap_or("Не проверено")}</span></summary>
+                    <span class="update-state">{move||{let state=data.get().map(|s|s.release.state).unwrap_or_default();let glyph=state_icon(&state,false);view!{<crate::icons::Icon name=glyph/>{label(&state,false)}}}}</span></summary>
                 <div class="update-details">
                     <p class="muted">"Проверяется только последняя стабильная версия независимого репозитория Connect Hub RE с контрольной суммой пакета. После обновления панели войдите снова."</p>
                     {move||data.get().and_then(|s|s.release.available).map(|v|view!{<p>"Опубликованная версия: " <strong>{v}</strong></p>})}

@@ -9,7 +9,7 @@ enum Metric { Cpu, Memory, Swap, Disk }
 impl Metric {
     fn key(self)->&'static str { match self { Self::Cpu=>"cpu",Self::Memory=>"memory",Self::Swap=>"swap",Self::Disk=>"disk" } }
     fn label(self)->&'static str { match self { Self::Cpu=>"ЦП",Self::Memory=>"Память",Self::Swap=>"Подкачка",Self::Disk=>"Диск" } }
-    fn icon(self)->&'static str { match self {Self::Cpu=>"M4 19a9 9 0 1 1 16 0z M12 12l4-4 M5 12h1 M12 5v1 M18 12h1",Self::Memory=>"M4 3h16v6H4z M4 10h16v6H4z M4 17h16v4H4z M7 6h1 M7 13h1 M7 19h1",Self::Swap=>"M3 8h18 M3 8l5-5 M21 16H3 M21 16l-5 5",Self::Disk=>"M4 3h16v6H4z M4 10h16v6H4z M4 17h16v4H4z M7 6h1 M7 13h1 M7 19h1"} }
+    fn icon(self)->&'static str { match self { Self::Cpu=>"dashboard",Self::Memory=>"database",Self::Swap=>"swap",Self::Disk=>"hdd" } }
     fn capacity(self,s:&HostMetrics)->Option<(u64,u64)> {
         match self {
             Self::Memory=>s.memory.map(|m|(m.total_bytes,m.available_bytes)),
@@ -106,7 +106,7 @@ fn VitalTile(metric:Metric,metrics:RwSignal<Option<HostMetrics>>,history:RwSigna
     let label=metric.label();
     view!{
         <article class="card ov-tile" data-widget=kind aria-label=label>
-            <div class="ov-tile-head"><svg class="ov-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=metric.icon()/></svg><span>{label}</span></div>
+            <div class="ov-tile-head"><crate::icons::Icon name=metric.icon()/><span>{label}</span></div>
             <RangeSelect range/>
             <div class="ov-tile-value">
                 <span data-host-metric=kind>{move||metrics.get().and_then(|s|metric.value(&s)).map(|v|format!("{v:.1}")).unwrap_or_else(||"—".into())}</span>
@@ -115,7 +115,7 @@ fn VitalTile(metric:Metric,metrics:RwSignal<Option<HostMetrics>>,history:RwSigna
             <div class="ov-tile-detail">{move||metrics.get().map(|s|metric.detail(&s)).unwrap_or_else(||"—".into())}</div>
             {if metric==Metric::Cpu{Some(view!{
                 <div class="ov-load">
-                    <div class="ov-load-head"><i></i><span>"Средняя нагрузка"</span><span title="Среднее число процессов в очереди за 1, 5 и 15 минут" aria-label="Сведения о нагрузке">"ⓘ"</span></div>
+                    <div class="ov-load-head"><i></i><span>"Средняя нагрузка"</span><span title="Среднее число процессов в очереди за 1, 5 и 15 минут" aria-label="Сведения о нагрузке"><crate::icons::Icon name="info-circle"/></span></div>
                     <div class="ov-load-values">
                         {["1 мин","5 мин","15 мин"].into_iter().enumerate().map(|(i,label)|view!{
                             <dl><dt>{label}</dt><dd>{move||metrics.get().and_then(|s|s.load_average).map(|v|format!("{:.2}",v[i] as f64/100.0)).unwrap_or_else(||"—".into())}</dd></dl>
@@ -246,7 +246,7 @@ pub(crate) fn HostMetricsCard(page:RwSignal<&'static str>,settings_section:RwSig
                 {move||if editing.get(){view!{
                     <button type="button" on:click=move|_|{draft.set(Widget::DEFAULT.to_vec());draft_hidden.set(false)}>"Сбросить"</button><button type="button" on:click=move|_|{order.set(draft.get_untracked());hidden.set(draft_hidden.get_untracked());store_order(&order.get_untracked(),hidden.get_untracked());editing.set(false)}>"Сохранить"</button>
                     <button type="button" on:click=move|_|editing.set(false)>"Отмена"</button>
-                }.into_any()}else{view!{<button type="button" on:click=move|_|{draft.set(order.get_untracked());draft_hidden.set(hidden.get_untracked());editing.set(true)}><svg class="ov-icon" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.7" aria-hidden="true"><path d="M4 17l-1 4 4-1L20 7l-4-4z M14 5l5 5 M4 22h17"/></svg>"Изменить"</button>}.into_any()}}
+                }.into_any()}else{view!{<button type="button" on:click=move|_|{draft.set(order.get_untracked());draft_hidden.set(hidden.get_untracked());editing.set(true)}><crate::icons::Icon name="edit"/>"Изменить"</button>}.into_any()}}
             </div>
             <Show when=move||error.get()><p role="status" class="error">"Не удалось обновить показатели." <button type="button" on:click=move|_|refresh()>"Повторить"</button></p></Show>
             <div class="ov-dashboard-grid" data-editing=move||editing.get().to_string()>
@@ -282,9 +282,9 @@ pub(crate) fn HostMetricsCard(page:RwSignal<&'static str>,settings_section:RwSig
                                             let delta=match e.key().as_str(){"ArrowLeft"=>-1,"ArrowRight"=>1,"ArrowUp"=>-columns,"ArrowDown"=>columns,_=>0};
                                             if delta!=0{e.prevent_default();move_tile.run((widget,delta));}
                                         }
-                                    >"⠿"</button>
+                                    ><crate::icons::Icon name="holder"/></button>
                                 })}
-                                {(widget==Widget::Security).then(||view!{<button type="button" on:click=move|_|draft_hidden.update(|v|*v=!*v)>{if hide{"Показать"}else{"Скрыть"}}</button>})}
+                                {(widget==Widget::Security).then(||view!{<button type="button" on:click=move|_|draft_hidden.update(|v|*v=!*v)>{if hide {view!{<crate::icons::Icon name="eye"/>"Показать"}.into_any()} else {view!{<crate::icons::Icon name="eye-invisible"/>"Скрыть"}.into_any()}}</button>})}
                             </div>})}
                         </div>}
                     }).collect_view()
@@ -359,15 +359,15 @@ fn SystemStrip(metrics:RwSignal<Option<HostMetrics>>)->impl IntoView{
     };
     let address=web_sys::window().and_then(|w|w.location().hostname().ok()).unwrap_or_default();
     view!{<section class="card ov-system-strip">
-        <div><h3>"Время работы"</h3><div class="ov-strip-values">
+        <div><h3><crate::icons::Icon name="clock-circle"/>"Время работы"</h3><div class="ov-strip-values">
             <div><small>"Xray"</small><strong>{move||runtime_uptime(xray)}</strong></div>
             <div><small>"Sudoku"</small><strong>{move||runtime_uptime(sudoku)}</strong></div>
             <div><small>"OS"</small><strong>{move||uptime(metrics.get().and_then(|s|s.uptime_seconds))}</strong></div>
         </div></div>
-        <div><h3>"Панель"</h3><div class="ov-strip-values">
+        <div><h3><crate::icons::Icon name="database"/>"Панель"</h3><div class="ov-strip-values">
             <div><small>"Память"</small><strong>{move||metrics.get().and_then(|s|s.panel_rss_bytes).map(bytes).unwrap_or_else(||"—".into())}</strong></div>
             <div><small>"Потоки"</small><strong>{move||metrics.get().and_then(|s|s.panel_threads).map(|n|n.to_string()).unwrap_or_else(||"—".into())}</strong></div>
         </div></div>
-        <div><h3>"Адрес панели"</h3><button type="button" class="dashed" on:click=move|_|ip_visible.update(|v|*v=!*v)>{move||if ip_visible.get(){address.clone()}else{"Показать адрес".into()}}</button></div>
+        <div><h3><crate::icons::Icon name="global"/>"Адрес панели"</h3><button type="button" class="dashed" on:click=move|_|ip_visible.update(|v|*v=!*v)>{move||if ip_visible.get(){view!{<crate::icons::Icon name="eye-invisible"/>{address.clone()}}.into_any()}else{view!{<crate::icons::Icon name="eye"/>"Показать адрес"}.into_any()}}</button></div>
     </section>}
 }

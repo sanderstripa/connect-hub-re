@@ -142,7 +142,7 @@ pub(crate) fn SecuritySummary(page:RwSignal<&'static str>,settings_section:RwSig
     refresh();
     if let Ok(handle)=leptos::leptos_dom::helpers::set_interval_with_handle(refresh,Duration::from_secs(60)){on_cleanup(move||handle.clear());}
     view!{<section class="card ov-security">
-        <div class="ov-keys-head"><h2>"Безопасность"</h2><button class="dashed" on:click=move|_|{settings_section.set(Some(SettingsSection::Security));page.set("settings")}>"Подробнее"</button></div>
+        <div class="ov-keys-head"><h2><crate::icons::Icon name="safety"/>"Безопасность"</h2><button class="dashed" on:click=move|_|{settings_section.set(Some(SettingsSection::Security));page.set("settings")}>"Подробнее"</button></div>
         {move||data.get().map(|v|view!{
             <p class="muted">{match v.state.as_str(){"measured"=>"Данные SSH обновлены","stale"=>"Данные SSH устарели",_=>"Мониторинг недоступен"}}</p>
             <div class="ov-security-values">

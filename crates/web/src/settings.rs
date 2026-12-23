@@ -53,18 +53,18 @@ type Section=SettingsSection;
 #[derive(Clone,Copy)]
 struct Entry { section:Section,id:&'static str,title:&'static str,description:&'static str,keywords:&'static str,icon:&'static str }
 const ENTRIES:[Entry;12]=[
-    Entry{section:Section::Panel,id:"panel",title:"Панель",description:"Основные параметры",keywords:"адрес порт url версия панель https сессия storage",icon:"M3 5h18v14H3z M3 9h18 M7 7h.01 M10 7h.01"},
-    Entry{section:Section::Appearance,id:"appearance",title:"Оформление",description:"Темы и интерфейс",keywords:"светлая тёмная темная тема цвет pantone палитра dark light",icon:"M12 3a9 9 0 1 0 9 9c0-2-2-3-4-3h-2c-2 0-3-1-3-3z M7 12h.01 M9 7h.01 M12 16h.01"},
-    Entry{section:Section::Account,id:"account",title:"Учётная запись",description:"Данные и доступ",keywords:"логин пароль вход учетная запись user password session сессии",icon:"M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M4 21v-2a8 8 0 0 1 16 0v2"},
-    Entry{section:Section::Security,id:"security",title:"Безопасность",description:"Защита сервера",keywords:"ssh fail2ban ban unban ip защита блокировка firewall tls сертификат https maxretry findtime bantime incremental попытки ошибки интервалы",icon:"M12 22c5-3 8-7 8-14l-8-4-8 4c0 7 3 11 8 14z M8 12l3 3 5-6"},
-    Entry{section:Section::Migration,id:"migration",title:"Миграция",description:"Перенос данных RE",keywords:"sqlite postgres postgresql перенос копия восстановить база restore backup",icon:"M4 7h16 M16 3l4 4-4 4 M20 17H4 M8 13l-4 4 4 4"},
-    Entry{section:Section::Network,id:"network",title:"Сеть",description:"Узлы, туннели, DNS и маршруты",keywords:"geoip geosite geodata dns сеть узел маршрут туннель mTLS routing прямой reject peer resolver ipv4 ipv6 маршрутизация",icon:"M12 4v5 M5 20v-6h14v6 M12 9v5 M5 20h.01 M19 20h.01 M12 4h.01"},
-    Entry{section:Section::Cores,id:"cores",title:"Сетевые ядра",description:"Xray, Sudoku и подключения",keywords:"xray sudoku core vless vmess trojan hysteria tuic mtproto ws grpc",icon:"M6 6h12v12H6z M9 9h6v6H9z M9 2v4 M15 2v4 M9 18v4 M15 18v4 M2 9h4 M2 15h4 M18 9h4 M18 15h4"},
-    Entry{section:Section::Subscriptions,id:"subscriptions",title:"Подписка",description:"Группы, ссылки и экспорт",keywords:"подписка подписки qr base64 ссылка экспорт группы clients subscription url token ключ доступ выбор клиенты",icon:"M9 15l6-6 M8 16l-2 2a3 3 0 0 1-4-4l4-4a3 3 0 0 1 4 0 M16 8l2-2a3 3 0 0 1 4 4l-4 4a3 3 0 0 1-4 0"},
-    Entry{section:Section::Integrations,id:"integrations",title:"Интеграции",description:"API и доступ сервисов",keywords:"api token heartbeat pairing api http json интеграции доступ",icon:"M8 3v6 M16 3v6 M5 9h14v3a7 7 0 0 1-14 0z M12 19v3"},
-    Entry{section:Section::Maintenance,id:"maintenance",title:"Обслуживание",description:"Резервные копии и обслуживание ОС",keywords:"backup копия архив апдейт обновление apt диск os версия восстановление таймер sqlite пакет безопасность обновления зависимости",icon:"M14 7l3 3 5-5a6 6 0 0 1-8 8L6 21a2 2 0 0 1-3-3l8-8a6 6 0 0 1 8-8z"},
-    Entry{section:Section::Labs,id:"labs",title:"Connect Labs",description:"Изолированные экспериментальные режимы",keywords:"labs эксперимент wireguard amneziawg dokodemo лаборатория",icon:"M9 3h6 M10 3v7L4 20a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1L14 10V3 M7 16h10"},
-    Entry{section:Section::About,id:"about",title:"О Connect Hub",description:"Информация о панели",keywords:"версия rust github репозиторий информация about",icon:"M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20 M12 11v6 M12 7h.01"},
+    Entry{section:Section::Panel,id:"panel",title:"Панель",description:"Основные параметры",keywords:"адрес порт url версия панель https сессия storage",icon:"setting"},
+    Entry{section:Section::Appearance,id:"appearance",title:"Оформление",description:"Темы и интерфейс",keywords:"светлая тёмная темная тема цвет pantone палитра dark light",icon:"bg-colors"},
+    Entry{section:Section::Account,id:"account",title:"Учётная запись",description:"Данные и доступ",keywords:"логин пароль вход учетная запись user password session сессии",icon:"user"},
+    Entry{section:Section::Security,id:"security",title:"Безопасность",description:"Защита сервера",keywords:"ssh fail2ban ban unban ip защита блокировка firewall tls сертификат https maxretry findtime bantime incremental попытки ошибки интервалы",icon:"safety"},
+    Entry{section:Section::Migration,id:"migration",title:"Миграция",description:"Перенос данных RE",keywords:"sqlite postgres postgresql перенос копия восстановить база restore backup",icon:"setting"},
+    Entry{section:Section::Network,id:"network",title:"Сеть",description:"Узлы, туннели, DNS и маршруты",keywords:"geoip geosite geodata dns сеть узел маршрут туннель mTLS routing прямой reject peer resolver ipv4 ipv6 маршрутизация",icon:"thunderbolt"},
+    Entry{section:Section::Cores,id:"cores",title:"Сетевые ядра",description:"Xray, Sudoku и подключения",keywords:"xray sudoku core vless vmess trojan hysteria tuic mtproto ws grpc",icon:"tool"},
+    Entry{section:Section::Subscriptions,id:"subscriptions",title:"Подписка",description:"Группы, ссылки и экспорт",keywords:"подписка подписки qr base64 ссылка экспорт группы clients subscription url token ключ доступ выбор клиенты",icon:"cloud-server"},
+    Entry{section:Section::Integrations,id:"integrations",title:"Интеграции",description:"API и доступ сервисов",keywords:"api token heartbeat pairing api http json интеграции доступ",icon:"api"},
+    Entry{section:Section::Maintenance,id:"maintenance",title:"Обслуживание",description:"Резервные копии и обслуживание ОС",keywords:"backup копия архив апдейт обновление apt диск os версия восстановление таймер sqlite пакет безопасность обновления зависимости",icon:"tool"},
+    Entry{section:Section::Labs,id:"labs",title:"Connect Labs",description:"Изолированные экспериментальные режимы",keywords:"labs эксперимент wireguard amneziawg dokodemo лаборатория",icon:"experiment"},
+    Entry{section:Section::About,id:"about",title:"О Connect Hub",description:"Информация о панели",keywords:"версия rust github репозиторий информация about",icon:"cloud-server"},
 ];
 fn entry(section:Section)->Entry{ENTRIES.iter().find(|e|e.section==section).copied().expect("fixed section")}
 fn matches(entry:Entry,query:&str)->bool{
@@ -79,11 +79,6 @@ pub(crate) fn section_id(section:SettingsSection)->&'static str{entry(section).i
 pub(crate) fn parse_section(id:&str)->Option<SettingsSection>{ENTRIES.iter().find(|e|e.id==id).map(|e|e.section)}
 pub(crate) fn search_sections(query:&str)->Vec<(SettingsSection,&'static str,&'static str)> {
     ENTRIES.into_iter().filter(|e|matches(*e,query)).map(|e|(e.section,e.title,e.description)).collect()
-}
-#[component]
-fn SectionIcon(path:&'static str)->impl IntoView{
-    view!{<svg class="settings-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-        stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=path/></svg>}
 }
 #[component]
 pub(crate) fn Settings(
@@ -103,7 +98,7 @@ pub(crate) fn Settings(
                 <div class="settings-shell" data-settings-section=selected.id>
                     <aside class="settings-navigation" aria-label="Разделы настроек">
                         <button class="settings-back" type="button" on:click=move|_|{query.set(String::new());section.set(None)}>
-                            <span aria-hidden="true">"‹"</span>"Все настройки"
+                            <crate::icons::Icon name="arrow-left" class="settings-icon"/>"Все настройки"
                         </button>
                         <nav class="settings-nav-list">
                             {ENTRIES.into_iter().map(|item|view!{
@@ -111,7 +106,7 @@ pub(crate) fn Settings(
                                     aria-current=move||if section.get()==Some(item.section){"page"}else{"false"}
                                     class:active=move||section.get()==Some(item.section)
                                     on:click=move|_|section.set(Some(item.section))>
-                                    <SectionIcon path=item.icon/><span>{item.title}</span>
+                                    <crate::icons::Icon name=item.icon class="settings-icon"/><span>{item.title}</span>
                                 </button>
                             }).collect_view()}
                         </nav>
@@ -157,9 +152,9 @@ pub(crate) fn Settings(
                         {move||ENTRIES.into_iter().filter(|item|matches(*item,&query.get())).map(|item|view!{
                             <button type="button" class="settings-tile" data-settings-card=item.id
                                 on:click=move|_|section.set(Some(item.section))>
-                                <span class="settings-tile-icon"><SectionIcon path=item.icon/></span>
+                                <span class="settings-tile-icon"><crate::icons::Icon name=item.icon class="settings-icon"/></span>
                                 <span class="settings-tile-copy"><strong>{item.title}</strong><small>{item.description}</small></span>
-                                <span class="settings-chevron" aria-hidden="true">"›"</span>
+                                <crate::icons::Icon name="right" class="settings-chevron"/>
                             </button>
                         }).collect_view()}
                     </div>
