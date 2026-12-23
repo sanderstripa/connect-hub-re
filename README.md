@@ -15,10 +15,11 @@ From an interactive root SSH session, run:
 bash <(curl -fsSL https://raw.githubusercontent.com/sanderstripa/connect-hub-re/main/install.sh)
 ```
 
-The installer builds the exact pinned source in a temporary unprivileged
-workspace and opens the guided installation menu. It needs no GitHub account,
-access token or manually downloaded archive. Allow 3 GiB of temporary disk
-space. BBR, swap and SSH Fail2ban are independent optional choices.
+The current Linux launcher downloads the verified 1.0.0 Debian package
+and checks its exact SHA-256, version, architecture and source revision before
+opening the guided installation menu. It displays each preparation and installation
+stage with real download progress. No server compilation, GitHub account,
+access token or manually downloaded archive is required. BBR, swap and SSH Fail2ban are independent optional choices.
 The wizard creates a **fresh database** and prints the HTTPS address,
 administrator login and generated password once.
 
@@ -34,8 +35,8 @@ Use a trusted certificate for published connections.
 Download `Connect-Hub-RE-Installer.exe` from
 [Releases](https://github.com/sanderstripa/connect-hub-re/releases), run it,
 enter the Debian server's SSH address and account and confirm the wizard.
-The executable uses Windows OpenSSH and the same exact pinned 1.0.0 Linux
-installer. It does not store SSH credentials.
+The released Windows executable uses Windows OpenSSH and the original
+checksum-pinned 1.0.0 guided bootstrap. It does not store SSH credentials.
 See [Windows installation](packaging/windows/README.md).
 
 ## Features

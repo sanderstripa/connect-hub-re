@@ -62,7 +62,7 @@ try:
     if publication:
         prompts.append(("Получать и продлевать", b"n"))
     for label, reply in prompts:
-        until = time.monotonic() + (900 if bootstrap and label == "Включить BBR" else 30)
+        until = time.monotonic() + (240 if bootstrap and label == "Включить BBR" else 30)
         while label.encode() not in transcript:
             if time.monotonic() > until:
                 raise RuntimeError(f"prompt {label} not reached")
@@ -118,9 +118,14 @@ assert json.load(opener.open(origin + "/api/v1/auth/session", timeout=5))["usern
 print("Guided Debian install: menus, generated credentials, verified HTTPS, real login and preserved older instance")
 
 if bootstrap:
-    # The pinned bootstrap builds a local package, rather than installing
-    # the workflow's separate artifact. Verify its retained exact archive
-    # directly against the installed package version, not the CI artifact.
+    # The bootstrap installs the published, fixed, previously verified release.
+    # Confirm the real progress and retained archive against its hardcoded pins.
+    for number in range(1, 6):
+        assert f"[Подготовка {number}/5]" in decoded
+        assert f"[Установка {number}/5]" in decoded
+    assert "Компиляция не нужна." in decoded
+    assert not list(Path('/var/tmp').glob('connect-hub-re-build.*'))
+    assert not any(line.startswith('re-build-') for line in Path('/etc/passwd').read_text().splitlines())
     recovery = Path("/var/lib/connect-hub-re-recovery")
     manifest = recovery / "current-package"
     updater = Path("/usr/lib/connect-hub-re/update.sh")
@@ -143,14 +148,16 @@ if bootstrap:
     version = subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", "connect-hub-re"],text=True).strip()
     archived_version = subprocess.check_output(["dpkg-deb", "-f", archive, "Version"],text=True).strip()
     pinned = re.search(r"^source_rev=([a-f0-9]{40})$", Path(bootstrap).read_text(), re.MULTILINE)
-    assert pinned and version == archived_version == "1.0.0"
+    package_pin = re.search(r"^package_sha=([a-f0-9]{64})$", Path(bootstrap).read_text(), re.MULTILINE)
+    assert pinned and package_pin and version == archived_version == "1.0.0"
+    assert digest == package_pin[1]
     assert Path("/usr/share/connect-hub-re/BUILD_SOURCE").read_text().strip() == pinned[1]
     recorded = subprocess.check_output(
         ["dpkg-deb", "--fsys-tarfile", str(archive)])
     with tarfile.open(fileobj=io.BytesIO(recorded), mode="r:") as package_tar:
         assert package_tar.extractfile("./usr/share/connect-hub-re/BUILD_SOURCE").read().decode().strip() == pinned[1]
     assert subprocess.run(["runuser", "-u", "connect-hub-re", "--", "test", "-r", str(archive)]).returncode != 0
-    print("Guided Debian bootstrap: exact 1.0.0 package and pinned source retained in private root archive")
+    print("Guided Debian bootstrap: prebuilt 1.0.0, all ten visible stages, exact released package retained in private root archive; no compilation")
 
 # Inspect the actual local TLS leaf, not a file that might be stale. The
 # self-signed demo is deliberately not trusted by the system CA store.

@@ -734,6 +734,5 @@ jobs:
           done
           if ! docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_BOOTSTRAP=/bootstrap.sh \
             re-bootstrap-test python3 /packaging/guided-smoke.py; then
-            docker exec re-bootstrap-test sh -c 'for f in /var/tmp/connect-hub-re-build-log.*; do [ ! -f "$f" ] || tail -70 "$f"; done'
             exit 1
           fi

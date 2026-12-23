@@ -11,13 +11,14 @@ In an interactive root SSH session run:
 bash <(curl -fsSL https://raw.githubusercontent.com/sanderstripa/connect-hub-re/main/install.sh)
 ```
 
-No GitHub account, token or manual archive is needed. The launcher verifies
-its pinned source and the guided installer, builds in a temporary unprivileged
-workspace, and records the exact source in the installed package. The wizard
+No GitHub account, token or manual archive is needed. The current Linux launcher downloads the exact verified stable Debian
+package and checksum-pinned guided installer, validates both, and displays
+actual download progress and installation steps. It does not compile software
+on the server. The wizard
 offers BBR, swap and SSH Fail2ban independently, configures the HTTPS endpoint,
 and prints the address and generated administrator credentials once.
 
-Allow 3 GiB of temporary disk space. For supported roots of trust and port
+For supported roots of trust and port
 requirements, read the guided HTTPS section below. The package and checksum
 are also distributed via the repository's stable release.
 
@@ -81,14 +82,14 @@ the release checksum and metadata, and does not perform automatic updates.
 
 ## Guided installation and direct HTTPS
 
-Use the one-command launcher on Debian 13 amd64 from an interactive root SSH session. It needs no GitHub account or token. It retrieves pinned source and tool versions from HTTPS with checksums, builds in a temporary unprivileged workspace, removes the temporary account and build files, then starts the menu. Allow 3 GiB of temporary disk space. The Rust toolchain is not installed system-wide. Required Debian packages are installed only if missing.
+Use the current one-command launcher on Debian 13 amd64 from an interactive root SSH session. It needs no GitHub account or token. It downloads the exact released package with its pinned checksum, verifies the source revision and starts the menu. It requires no Rust toolchain, compiler or temporary source build. Required Debian packages are installed only if missing. The progress labels distinguish preparation, real download, checksum verification, setup, HTTPS and optional host features.
 
 The guided mode presents only
 BBR, swap and Fail2ban for SSH as optional host features, then asks for the
 panel's public IPv4/domain and a free HTTPS port (18443 by default). It makes
 a fresh SQLite database and prints the address and randomly generated
 administrator credentials once, over the operator's SSH session. There is no
-token, no published package required, and no manual compilation.
+token or manual compilation.
 
 The Rust panel remains bound to loopback. On a domain the guided installer
 offers Caddy-managed Let's Encrypt issuance and renewal using HTTP-01.
@@ -105,7 +106,7 @@ wizard temporarily uses a self-signed certificate and displays its SHA-256
 fingerprint. This is not a production certificate or a public protocol mode.
 The guided HTTPS upgrade is exercised with the existing isolated certificate and unchanged frontend. Real-domain public certificate lifecycle still requires an authorized deployment and independent acceptance.
 
-The top-level launcher installs the exact pinned 1.0.0 source build. The release package contains its source revision and SHA-256 checksum.
+The current Linux launcher installs the exact released prebuilt 1.0.0 package. The immutable v1.0.0 tag retains the original verified source-building installer. The current launcher is in main; the stable release assets remain unchanged.
 
 ### First WebSocket connection over trusted HTTPS
 
