@@ -84,6 +84,10 @@ except urllib.error.HTTPError as error:
 
 
 def observe():
+    # The production timer runs once per minute. This deliberately accelerated
+    # fixture must respect systemd\u2019s default five starts per ten seconds,
+    # including the timer\u2019s first activation; do not reset or relax its budget.
+    time.sleep(3)
     subprocess.check_call(["systemctl", "start", service])
     result = json.load(opener.open(origin+"/api/v1/security/status", timeout=5))
     assert result["state"] == "measured", result
