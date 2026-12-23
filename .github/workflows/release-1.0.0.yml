@@ -1,0 +1,138 @@
+name: Publish verified Connect Hub RE 1.0.0
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-1.0.0.yml'
+
+permissions: {}
+concurrency:
+  group: connect-hub-re-release-1.0.0
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'sanderstripa/connect-hub-re' && github.event.before == '3e6fc2b4d71109c51ac4375c790d078886a12b7d'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: sanderstripa/connect-hub-re
+      TARGET: 3e6fc2b4d71109c51ac4375c790d078886a12b7d
+    steps:
+      - name: Verify the exact successful build and acceptance runs
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          verify_run() {
+            local run="$1" sha="$2"
+            gh run view "$run" -R "$REPO" --json headSha,status,conclusion |
+              jq -e --arg sha "$sha" '.headSha == $sha and .status == "completed" and .conclusion == "success"'
+          }
+          verify_run 51236361654 66714a1166b088d879e3989705ae15e8f89fce99
+          verify_run 51236361593 66714a1166b088d879e3989705ae15e8f89fce99
+          verify_run 51239960405 "$TARGET"
+          verify_run 51239960487 "$TARGET"
+          check_artifact() {
+            local id="$1" name="$2" run="$3" sha="$4" digest="$5"
+            gh api "repos/$REPO/actions/artifacts/$id" |
+              jq -e --arg name "$name" --argjson run "$run" --arg sha "$sha" --arg digest "sha256:$digest"                 '.name == $name and .expired == false and .workflow_run.id == $run and .workflow_run.head_sha == $sha and .digest == $digest'
+          }
+          check_artifact 17622489249 connect-hub-re-debian13-amd64 51236361654 66714a1166b088d879e3989705ae15e8f89fce99 d1536be7de237c977f98ea2f52af9c9da38b05cd24fa4238d5be1816471ec65b
+          check_artifact 17624183815 connect-hub-re-windows-amd64 51239960405 "$TARGET" 1fd7ed54f34280efc091e849bac0c9e3aed6d29b08d1b1b00ca15bc47932a4f7
+          gh api "repos/$REPO/git/ref/heads/main" | jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha'
+          gh api "repos/$REPO/git/commits/$GITHUB_SHA" | jq -e --arg target "$TARGET" '.parents | length == 1 and .[0].sha == $target'
+      - name: Download only the verified Debian and Windows installables
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p debian windows release-assets
+          gh run download 51236361654 -R "$REPO" --name connect-hub-re-debian13-amd64 --dir debian
+          gh run download 51239960405 -R "$REPO" --name connect-hub-re-windows-amd64 --dir windows
+          (
+            cd debian
+            printf '%s  %s\n'               21ae136577146890832d797aefee1606a8893fdebbf00f3cb1057ff34fb8a5fe connect-hub-re_amd64.deb               083f16dead14792bd818a3c95db680769142860282520914cec90559a15d4a28 install-guided.sh |
+              diff -u SHA256SUMS -
+            sha256sum --strict -c SHA256SUMS
+            test "$(dpkg-deb -f connect-hub-re_amd64.deb Package)" = connect-hub-re
+            test "$(dpkg-deb -f connect-hub-re_amd64.deb Version)" = 1.0.0
+            test "$(dpkg-deb -f connect-hub-re_amd64.deb Architecture)" = amd64
+            test "$(dpkg-deb --fsys-tarfile connect-hub-re_amd64.deb | tar -xOf - ./usr/share/connect-hub-re/BUILD_SOURCE)" = 66714a1166b088d879e3989705ae15e8f89fce99
+          )
+          (
+            cd windows
+            printf '%s  %s\n' c5de980ab1358a9be1da130d6911ba5c9e3b2a2349b51fb83f811dac864626b0 Connect-Hub-RE-Installer.exe |
+              diff -u SHA256SUMS -
+            sha256sum --strict -c SHA256SUMS
+            file Connect-Hub-RE-Installer.exe | grep -F 'PE32+' | grep -F 'x86-64'
+          )
+          install -m 0644 debian/connect-hub-re_amd64.deb debian/install-guided.sh windows/Connect-Hub-RE-Installer.exe release-assets/
+          (cd release-assets && sha256sum connect-hub-re_amd64.deb Connect-Hub-RE-Installer.exe install-guided.sh > SHA256SUMS)
+      - name: Publish stable 1.0.0 on the verified source commit
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          # Refuse to replace an existing tag or release, and fail closed on
+          # any error other than a confirmed not-found response.
+          require_absent() {
+            local path="$1"
+            local error
+            if error=$(gh api "$path" 2>&1); then
+              echo "Refusing to overwrite an existing resource: $path" >&2
+              exit 1
+            fi
+            grep -q 'HTTP 404' <<< "$error"
+          }
+          require_absent "repos/$REPO/git/ref/tags/v1.0.0"
+          require_absent "repos/$REPO/releases/tags/v1.0.0"
+          cat > release-notes.md <<'NOTES'
+          # Connect Hub RE 1.0.0
+
+          First stable independent Rust Edition, with a fresh database and separate services.
+
+          ## Install on Debian 13 (amd64)
+
+          Run in an interactive root SSH session:
+
+          ```bash
+          bash <(curl -fsSL https://raw.githubusercontent.com/sanderstripa/connect-hub-re/v1.0.0/install.sh)
+          ```
+
+          No GitHub token or manual archive. The guided wizard offers BBR, swap and SSH Fail2ban, then prints the panel HTTPS address and generated administrator credentials.
+
+          ## Install from Windows (x64)
+
+          Download and run **Connect-Hub-RE-Installer.exe** in an interactive Windows terminal. It uses the system OpenSSH client to run the same pinned Debian installer on the selected server, with host identity verification and no saved SSH passwords.
+
+          ## Included
+
+          Independent Rust control plane and Rust/WASM interface, connections and native profiles, node health and scoped controls, authenticated tunnels, routing/DNS/GeoData, 12-category settings and appearance, SSH security, managed backups and the unified update center. The release includes the verified Debian package, Windows installer, guided package installer and SHA-256 manifest.
+
+          See the [migration matrix](https://github.com/sanderstripa/connect-hub-re/blob/v1.0.0/docs/migration.md) and [release acceptance](https://github.com/sanderstripa/connect-hub-re/blob/v1.0.0/docs/release-acceptance.md) for the verified protocol modes and deployment boundaries.
+
+          ## Verification
+
+          - [Rust CI](https://github.com/sanderstripa/connect-hub-re/actions/runs/51239960487)
+          - [Debian 13 installation and lifecycle](https://github.com/sanderstripa/connect-hub-re/actions/runs/51236361654)
+          - [Windows to Debian installation](https://github.com/sanderstripa/connect-hub-re/actions/runs/51239960405)
+
+          The assets are the exact tested installables, not the disposable test packages or WSL image.
+          NOTES
+          gh release create v1.0.0 -R "$REPO" --target "$TARGET"             --title "Connect Hub RE 1.0.0" --notes-file release-notes.md --latest             release-assets/connect-hub-re_amd64.deb             release-assets/Connect-Hub-RE-Installer.exe             release-assets/install-guided.sh             release-assets/SHA256SUMS
+      - name: Verify published release tag, assets and SHA-256
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          gh api "repos/$REPO/git/ref/tags/v1.0.0" |
+            jq -e --arg target "$TARGET" '.object.type == "commit" and .object.sha == $target'
+          gh api "repos/$REPO/releases/tags/v1.0.0" |
+            jq -e '.tag_name == "v1.0.0" and .draft == false and .prerelease == false and (.assets | map(.name) | sort) == ["Connect-Hub-RE-Installer.exe","SHA256SUMS","connect-hub-re_amd64.deb","install-guided.sh"]'
+          mkdir downloaded
+          gh release download v1.0.0 -R "$REPO" --dir downloaded --pattern '*'
+          diff -u release-assets/SHA256SUMS downloaded/SHA256SUMS
+          (cd downloaded && sha256sum --strict -c SHA256SUMS)
+          gh api "repos/$REPO/releases/latest" | jq -e '.tag_name == "v1.0.0"'
+          echo 'Verified public stable release: https://github.com/sanderstripa/connect-hub-re/releases/tag/v1.0.0'
