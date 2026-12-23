@@ -47,6 +47,10 @@ pid, fd = pty.fork()
 if pid == 0:
     os.execvp("bash", command)
 host = os.getenv("CONNECT_HUB_RE_CI_HOST", "127.0.0.1")
+complete_fixture = os.getenv("CONNECT_HUB_RE_CI_COMPLETE_INSTALL") == "1"
+expected_version = os.getenv("CONNECT_HUB_RE_CI_EXPECTED_VERSION", "1.0.0")
+if complete_fixture:
+    assert bootstrap and host == "192.0.2.10" and expected_version == "1.0.1"
 publication = os.getenv("CONNECT_HUB_RE_CI_PUBLICATION") == "1"
 grpc_fixture = os.getenv("CONNECT_HUB_RE_CI_GRPC") == "1"
 coexist_fixture = os.getenv("CONNECT_HUB_RE_CI_COEXIST") == "1"
@@ -56,7 +60,8 @@ transcript = b""
 status = None
 try:
     prompts = [
-        ("Включить BBR", b"n"), ("Подкачка в ГиБ", b"0"), ("Установить Fail2ban", b"n"),
+        ("Включить BBR", b"y" if complete_fixture else b"n"), ("Подкачка в ГиБ", b"0"),
+        ("Установить Fail2ban", b"y" if complete_fixture else b"n"),
         ("Публичный IPv4 или домен", host.encode()), ("Порт HTTPS панели", b"18443"),
     ]
     if publication:
@@ -73,7 +78,7 @@ try:
                     text = re.sub(r"Пароль: [^\s]+", "Пароль: [redacted]", transcript.decode(errors="replace"))
                     raise RuntimeError(f"installer left before {label}: {text[-4000:]}") from error
         os.write(fd, reply + b"\n")
-    until = time.monotonic() + 65
+    until = time.monotonic() + (120 if complete_fixture else 65)
     while time.monotonic() < until:
         result = os.waitpid(pid, os.WNOHANG)
         if result[0]:
@@ -149,7 +154,7 @@ if bootstrap:
     archived_version = subprocess.check_output(["dpkg-deb", "-f", archive, "Version"],text=True).strip()
     pinned = re.search(r"^source_rev=([a-f0-9]{40})$", Path(bootstrap).read_text(), re.MULTILINE)
     package_pin = re.search(r"^package_sha=([a-f0-9]{64})$", Path(bootstrap).read_text(), re.MULTILINE)
-    assert pinned and package_pin and version == archived_version == "1.0.0"
+    assert pinned and package_pin and version == archived_version == expected_version
     assert digest == package_pin[1]
     assert Path("/usr/share/connect-hub-re/BUILD_SOURCE").read_text().strip() == pinned[1]
     recorded = subprocess.check_output(
@@ -157,7 +162,26 @@ if bootstrap:
     with tarfile.open(fileobj=io.BytesIO(recorded), mode="r:") as package_tar:
         assert package_tar.extractfile("./usr/share/connect-hub-re/BUILD_SOURCE").read().decode().strip() == pinned[1]
     assert subprocess.run(["runuser", "-u", "connect-hub-re", "--", "test", "-r", str(archive)]).returncode != 0
-    print("Guided Debian bootstrap: prebuilt 1.0.0, all ten visible stages, exact released package retained in private root archive; no compilation")
+    print(f"Guided Debian bootstrap: prebuilt {expected_version}, all ten visible stages, exact package retained in private root archive; no compilation")
+    if complete_fixture:
+        assert "УСТАНОВКА ЗАВЕРШЕНА" in decoded and "Вход администратора проверен." in decoded
+        assert decoded.count("Адрес панели: ") == decoded.count("Логин: ") == decoded.count("Пароль: ") == 1
+        assert "ПАНЕЛЬ ПОКА НЕ ГОТОВА" not in decoded
+        assert "Дополнительная настройка завершилась с ошибкой" not in decoded
+        supported = subprocess.check_output(["sysctl","-n","net.ipv4.tcp_available_congestion_control"],text=True).split()
+        if "bbr" in supported:
+            assert subprocess.check_output(["sysctl","-n","net.ipv4.tcp_congestion_control"],text=True).strip() == "bbr"
+        else:
+            assert "BBR: не поддерживается ядром, пропускаю." in decoded
+        assert not Path("/var/lib/connect-hub-re.swap").exists()
+        subprocess.check_call(["systemctl","is-active","--quiet","fail2ban"])
+        subprocess.check_call(["fail2ban-client","status","sshd"],stdout=subprocess.DEVNULL)
+        assert Path("/etc/fail2ban/jail.d/91-connect-hub-re-sshd.local").is_file()
+        subprocess.check_call(["systemctl","is-active","--quiet","connect-hub-re-guard.service"])
+        for unit in ("connect-hub-re.service","connect-hub-re-https.service","connect-hub-re-security.timer","connect-hub-re-updates.service"):
+            subprocess.check_call(["systemctl","is-enabled","--quiet",unit])
+            subprocess.check_call(["systemctl","is-active","--quiet",unit])
+        print("Complete installer: actual generated credentials shown once and verified, HTTPS no-SNI, selected BBR/Fail2ban, no swap, archive and all services ready")
 
 # Inspect the actual local TLS leaf, not a file that might be stale. The
 # self-signed demo is deliberately not trusted by the system CA store.

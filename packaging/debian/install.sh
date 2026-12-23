@@ -8,7 +8,7 @@ config=/etc/$name
 port=18080
 admin=admin
 bbr=0 fail2ban=0 swap=0 guided=0
-public_host= public_port=18443 password= ready=0 acme=0
+public_host= public_port=18443 password= ready=0 admin_created=0 fully_ready=0 acme=0
 file= url= artifact= checksum=
 usage() {
     cat <<'HELP'
@@ -130,7 +130,14 @@ printf '\n[Установка 1/5] Проверяю пакет и свободн
 work=$(mktemp -d)
 failed() {
     local rc=$?
-    if ((ready && guided)); then
+    if ((admin_created && guided)); then
+        if ((fully_ready && rc == 0)); then
+            printf '\n========== CONNECT HUB RE · УСТАНОВКА ЗАВЕРШЕНА ==========\n'
+        elif ((ready)); then
+            printf '\nПАНЕЛЬ ДОСТУПНА. Дополнительная настройка завершилась с ошибкой.\n' >&2
+        else
+            printf '\nПАНЕЛЬ ПОКА НЕ ГОТОВА. Учётные данные сохранённого администратора:\n' >&2
+        fi
         printf '\nАдрес панели: %s\nЛогин: %s\nПароль: %s\n' "$origin" "$admin" "$password"
         if [[ -e $work/self-signed ]]; then
             printf '\nУ панели собственный TLS-сертификат. Перед вводом пароля проверь отпечаток в браузере:\n'
@@ -139,7 +146,7 @@ failed() {
     fi
     rm -rf -- "$work"
     if ((rc != 0)); then
-        printf 'Установка не завершена. Рабочая панель не изменялась. Проверь журнал новой службы.\n' >&2
+        printf 'Установка завершилась ошибкой (код %s). Старые службы не изменялись. Проверь журнал RE.\n' "$rc" >&2
     fi
 }
 trap failed EXIT
@@ -204,6 +211,7 @@ printf 'CONNECT_HUB_BIND=127.0.0.1:%s\nCONNECT_HUB_ORIGIN=%s\n' "$port" "$origin
 printf '\n[Установка 3/5] Создаю отдельную базу и администратора...\n'
 if ((guided)); then
     printf '%s\n' "$password" | runuser -u "$name" -- /usr/lib/connect-hub-re/connect-hub --database "$state/connect-hub.sqlite" create-admin --username "$admin" --password-stdin
+    admin_created=1
     printf '[Установка 3/5] Настраиваю HTTPS. Установка зависимостей может занять время.\n'
     printf 'Журнал HTTPS: %s/https-setup.log\n' "$config"
     if ! bash /usr/lib/connect-hub-re/setup-https.sh "$public_host" "$public_port" "$port" "$work" "$acme" >"$config/https-setup.log" 2>&1; then
@@ -219,7 +227,7 @@ systemctl start "$name.service"
 healthy=0
 for ((attempt=0; attempt<30; attempt++)); do
     if curl --noproxy '*' -fsS --max-time 1 "http://127.0.0.1:$port/api/v1/health" |
-        grep -q '"product":"Connect Hub Rust Edition"'; then healthy=1; break; fi
+        grep -q '"product":"Connect Hub Rust Edition".*"storage":"ready"'; then healthy=1; break; fi
     sleep 1
 done
 if ((healthy == 0)); then
@@ -239,14 +247,32 @@ if ((guided)); then
     fi
     for ((attempt=0; attempt<tls_attempts; attempt++)); do
         if curl --noproxy '*' -fsS --max-time 2 "${ca[@]}" \
-            --connect-to "$public_host:$public_port:127.0.0.1:$public_port" "$origin/api/v1/health" |
-            grep -q '"product":"Connect Hub Rust Edition"'; then tls_ready=1; break; fi
+            --connect-to "$public_host:$public_port:127.0.0.1:$public_port" "$origin/api/v1/health" 2>"$work/https-probe.log" |
+            grep -q '"product":"Connect Hub Rust Edition".*"storage":"ready"'; then tls_ready=1; break; fi
+        if ((attempt % 5 == 4)); then printf 'Проверяю HTTPS (%s/%s)...\n' "$((attempt+1))" "$tls_attempts"; fi
         sleep 1
     done
     if ((tls_ready == 0)); then
+        cat "$work/https-probe.log" >&2
         systemctl stop "$proxy" "$name.service" || true
         die "HTTPS не прошёл проверку запуска (journalctl -u $proxy)"
     fi
+    # Verify the generated credentials, not just the unauthenticated health
+    # response. Keep password out of process arguments and logs. A disposable
+    # private cookie jar is revoked before displaying credentials to the user.
+    printf 'HTTPS проверен. Проверяю вход с новым логином и паролем...\n'
+    auth_curl=(--noproxy '*' -fsS --max-time 10 "${ca[@]}"
+        --connect-to "$public_host:$public_port:127.0.0.1:$public_port"
+        -H "Origin: $origin")
+    if ! printf '{"username":"%s","password":"%s"}' "$admin" "$password" |
+        curl "${auth_curl[@]}" -H 'Content-Type: application/json' --data-binary @- \
+            --cookie-jar "$work/login.cookies" "$origin/api/v1/auth/login" |
+        grep -Fq "\"username\":\"$admin\""; then
+        die 'HTTPS отвечает, но вход с созданными реквизитами не прошёл проверку'
+    fi
+    curl "${auth_curl[@]}" --cookie "$work/login.cookies" -X POST "$origin/api/v1/auth/logout" >/dev/null ||
+        die 'не удалось закрыть тестовую сессию'
+    printf 'Вход администратора проверен.\n'
     systemctl enable "$name.service" "$proxy"
 else
     systemctl enable "$name.service"
@@ -268,14 +294,22 @@ if ((bbr)); then
     current=$(sysctl -n net.ipv4.tcp_congestion_control)
     if [[ $current != bbr ]]; then
         rule=/etc/sysctl.d/91-connect-hub-re-bbr.conf
-        [[ ! -e $rule && ! -L $rule ]] || die "не перезаписываю существующий файл $rule"
-        modprobe tcp_bbr || true
-        sysctl -n net.ipv4.tcp_available_congestion_control | grep -qw bbr || die "ядро не поддерживает BBR"
-        printf 'net.ipv4.tcp_congestion_control = bbr\n' >"$work/bbr.conf"
-        sysctl -p "$work/bbr.conf"
-        install -m 0644 "$work/bbr.conf" "$rule"
+        if [[ -e $rule || -L $rule ]]; then
+            printf 'BBR: существующую настройку не изменяю.\n'
+        else
+            modprobe tcp_bbr || true
+            if sysctl -n net.ipv4.tcp_available_congestion_control | grep -qw bbr; then
+                printf 'net.ipv4.tcp_congestion_control = bbr\n' >"$work/bbr.conf"
+                sysctl -p "$work/bbr.conf"
+                install -m 0644 "$work/bbr.conf" "$rule"
+            else
+                printf 'BBR: не поддерживается ядром, пропускаю.\n'
+            fi
+        fi
     fi
-    printf 'BBR активен.\n'
+    if [[ $(sysctl -n net.ipv4.tcp_congestion_control) == bbr ]]; then
+        printf 'BBR активен.\n'
+    fi
 fi
 if ((swap)); then
     printf 'Проверяю подкачку (%s ГиБ)...\n' "$swap"
@@ -373,3 +407,5 @@ fi
 if [[ -f /usr/lib/systemd/system/connect-hub-re-updates.service ]]; then
     systemctl enable --now connect-hub-re-updates.service
 fi
+
+fully_ready=1
