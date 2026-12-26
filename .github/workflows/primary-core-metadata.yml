@@ -1,0 +1,25 @@
+name: Primary core release metadata
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/primary-core-metadata.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Record official release asset identities (no executable download)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          for pair in 'XTLS/Xray-core v26.11.9' 'SUDOKU-ASCII/sudoku v0.5.2-2' 'telemt/telemt 3.5.17'; do
+            read -r repo tag <<< "$pair"
+            echo "::group::$repo $tag"
+            gh api "repos/$repo/releases/tags/$tag" --jq '{tag_name,prerelease,assets:[.assets[]|select(.name|test("linux.*(arm64|aarch64)|linux-(64|amd64)[.]zip|linux-amd64[.]tar|x86_64-linux-musl|aarch64-linux-musl"))|{name,digest,size}]}'
+            echo "::endgroup::"
+            gh api "repos/$repo/releases/latest" --jq '{tag_name,prerelease,published_at}'
+          done
