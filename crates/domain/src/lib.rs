@@ -1113,12 +1113,28 @@ pub struct ManagedBackupStatus {
 pub enum UpdateRequest {
     Check {},
     Panel { generation:String },
+    Core { generation:String, core:UpdateCore, channel:UpdateChannel },
     Security { generation:String },
     All { generation:String },
     GeoIp { generation:String },
     GeoSite { generation:String },
     GeoAll { generation:String },
     Reboot { generation:String },
+}
+#[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum UpdateCore { Xray, Sudoku, Mtproto }
+#[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum UpdateChannel { Stable, Preview }
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+pub struct CoreReleaseStatus {
+    pub core:UpdateCore,
+    pub channel:UpdateChannel,
+    pub installed:Option<String>,
+    pub available:Option<String>,
+    pub sha256:Option<String>,
+    pub state:String,
 }
 #[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
 pub struct PanelReleaseStatus {
@@ -1156,6 +1172,8 @@ pub struct UpdateCenterState {
     pub apt_refreshed:bool,
     #[serde(default)]
     pub geo_files:Vec<GeoFileUpdateStatus>,
+    #[serde(default)]
+    pub cores:Vec<CoreReleaseStatus>,
     pub os:Option<String>,
     pub kernel:Option<String>,
     pub architecture:Option<String>,

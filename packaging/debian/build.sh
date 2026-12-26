@@ -80,6 +80,7 @@ for primary in xray sudoku mtproto; do
     install -m 0644 "$script_dir/connect-hub-re-$primary.service" "$root/usr/lib/systemd/system/connect-hub-re-$primary.service"
 done
 install -m 0755 "$script_dir/update.sh" "$root/usr/lib/connect-hub-re/update.sh"
+install -m 0755 "$script_dir/update-core.sh" "$root/usr/lib/connect-hub-re/update-core.sh"
 while IFS= read -r -d '' asset; do
     relative=${asset#"$web"/}
     install -D -m 0644 "$asset" "$root/usr/share/connect-hub-re/web/$relative"
@@ -90,7 +91,7 @@ Package: connect-hub-re
 Version: $version
 Architecture: $arch
 Maintainer: Connect Hub RE <noreply@github.com>
-Depends: libc6 (>= $abi), libgcc-s1, passwd, systemd
+Depends: libc6 (>= $abi), libgcc-s1, passwd, systemd, python3
 Section: net
 Priority: optional
 Description: Connect Hub Rust Edition server control panel

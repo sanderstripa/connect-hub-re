@@ -5,7 +5,7 @@ use connect_hub_domain::{PanelReleaseStatus,UpdateCenterState,UpdateRequest};
 fn empty()->UpdateCenterState{
     UpdateCenterState{control_available:false,checked_at:None,generation:None,
         release:PanelReleaseStatus{installed:None,available:None,state:"not_checked".into(),sha256:None},
-        apt:None,apt_refreshed:false,geo_files:Vec::new(),os:None,kernel:None,architecture:None,reboot_required:false,operation:None}
+        apt:None,apt_refreshed:false,geo_files:Vec::new(),cores:Vec::new(),os:None,kernel:None,architecture:None,reboot_required:false,operation:None}
 }
 pub fn state()->UpdateCenterState{
     #[cfg(target_os="linux")]
@@ -29,7 +29,8 @@ pub async fn serve()->anyhow::Result<()>{linux::serve().await}
 #[cfg(target_os="linux")]
 mod linux{
     use super::*;
-    use connect_hub_domain::{GeoFileUpdateStatus,UpdateOperation};
+    use connect_hub_domain::{GeoFileUpdateStatus,UpdateOperation,CoreReleaseStatus,UpdateCore,UpdateChannel};
+    mod cores { include!("update_cores.rs"); }
     use sha2::{Digest,Sha256};
     use std::{fs,io::{Read,Write},os::unix::fs::{FileTypeExt,MetadataExt,PermissionsExt},path::{Path,PathBuf},process::Stdio,time::Duration};
     use tokio::{io::AsyncReadExt,net::{UnixStream,UnixListener},process::Command,time::timeout};
@@ -38,7 +39,8 @@ mod linux{
     const STATE:&str="/var/lib/connect-hub-re-updates";
     const RECORD:&str="/var/lib/connect-hub-re-updates/state.json";
     const ROOT:&str="https://github.com/sanderstripa/connect-hub-re/releases/";
-    const ASSET:&str="connect-hub-re_amd64.deb";
+    fn architecture()->&'static str{if cfg!(target_arch="aarch64"){"arm64"}else{"amd64"}}
+    fn asset()->&'static str{if cfg!(target_arch="aarch64"){"connect-hub-re_arm64.deb"}else{"connect-hub-re_amd64.deb"}}
     const SCRIPT:&str="/usr/lib/connect-hub-re/update.sh";
     const LIMIT:u64=4*1024*1024;
     const PACKAGE_MAX:u64=100*1024*1024;
@@ -51,6 +53,10 @@ mod linux{
         ("geosite.dat","daaae9760ab5e687845817967257a6e9883d42ac9c09f4b774a32bd5cb39b4d7")
     ];
 
+    pub(crate) fn supported_os(release:&str)->bool{
+        let field=|key:&str|release.lines().find_map(|l|l.strip_prefix(key)).map(|v|v.trim_matches('"'));
+        matches!((field("ID="),field("VERSION_ID=")),(Some("debian"),Some("13"))|(Some("ubuntu"),Some("22.04"|"24.04"|"26.04")))
+    }
     fn stable_tag(value:&str)->Option<&str>{
         let version=value.strip_prefix('v')?;
         let parts=version.split('.').collect::<Vec<_>>();
@@ -67,7 +73,7 @@ mod linux{
     fn manifest_digest(text:&str)->Option<String>{
         let mut matches=text.lines().filter_map(|line|{
             let (digest,name)=line.split_once("  ")?;
-            (name==ASSET).then_some(digest)
+            (name==asset()).then_some(digest)
         });
         let digest=matches.next()?;
         (matches.next().is_none() && digest.len()==64 && digest.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')))
@@ -183,12 +189,12 @@ mod linux{
         let version=fresh.available.as_ref().unwrap();
         let digest=fresh.sha256.as_ref().unwrap();
         let dir=tempfile::tempdir_in(STATE)?;
-        let package=dir.path().join(ASSET);
-        let url=format!("{ROOT}download/v{version}/{ASSET}");
+        let package=dir.path().join(asset());
+        let url=format!("{ROOT}download/v{version}/{}",asset());
         file_download(&url,&package,PACKAGE_MAX).await?;
         anyhow::ensure!(file_hash(&package,PACKAGE_MAX)?==*digest,"release package checksum mismatch");
         let path=package.to_str().unwrap();
-        for (field,expected) in [("Package","connect-hub-re"),("Architecture","amd64"),("Version",version.as_str())]{
+        for (field,expected) in [("Package","connect-hub-re"),("Architecture",architecture()),("Version",version.as_str())]{
             let (code,value)=command("/usr/bin/dpkg-deb",&["-f",path,field],1024,10).await?;
             anyhow::ensure!(code==0&&value.trim()==expected,"release package metadata mismatch");
         }
@@ -294,16 +300,17 @@ mod linux{
         s.reboot_required=fs::symlink_metadata("/run/reboot-required").is_ok_and(|m|m.is_file()&&m.uid()==0);
     }
     fn action_name(request:&UpdateRequest)->&'static str{
-        match request{UpdateRequest::Check{}=>"check",UpdateRequest::Panel{..}=>"panel",
+        match request{UpdateRequest::Check{}=>"check",UpdateRequest::Panel{..}=>"panel",UpdateRequest::Core{..}=>"core",
             UpdateRequest::Security{..}=>"security",UpdateRequest::All{..}=>"all",UpdateRequest::GeoIp{..}=>"geo_ip",UpdateRequest::GeoSite{..}=>"geo_site",UpdateRequest::GeoAll{..}=>"geo_all",UpdateRequest::Reboot{..}=>"reboot"}
     }
     fn authorize(s:&UpdateCenterState,r:&UpdateRequest)->anyhow::Result<()>{
         if matches!(r,UpdateRequest::Check{}){return Ok(());}
-        let generation=match r{UpdateRequest::Panel{generation}|UpdateRequest::Security{generation}|UpdateRequest::All{generation}|UpdateRequest::GeoIp{generation}|UpdateRequest::GeoSite{generation}|UpdateRequest::GeoAll{generation}|UpdateRequest::Reboot{generation}=>generation,_=>unreachable!()};
+        let generation=match r{UpdateRequest::Panel{generation}|UpdateRequest::Core{generation,..}|UpdateRequest::Security{generation}|UpdateRequest::All{generation}|UpdateRequest::GeoIp{generation}|UpdateRequest::GeoSite{generation}|UpdateRequest::GeoAll{generation}|UpdateRequest::Reboot{generation}=>generation,_=>unreachable!()};
         anyhow::ensure!(s.generation.as_ref()==Some(generation) && s.checked_at.is_some_and(|t|(0..=600).contains(&crate::now().saturating_sub(t))),
             "check updates again before approving the operation");
         match r {
             UpdateRequest::Panel{..}=>anyhow::ensure!(s.release.state=="available"&&s.release.sha256.is_some(),"no newer verified panel release"),
+            UpdateRequest::Core{core,channel,..}=>anyhow::ensure!(s.cores.iter().any(|r|r.core==*core&&r.channel==*channel&&r.state=="available"&&r.sha256.is_some()),"no approved managed core update"),
             UpdateRequest::Security{..}=>anyhow::ensure!(s.apt_refreshed&&s.apt.as_ref().is_some_and(|p|p.upgrades.iter().any(|r|r.security&&r.plan=="direct")),"no eligible checked security updates"),
             UpdateRequest::All{..}=>anyhow::ensure!(s.apt_refreshed&&s.apt.as_ref().is_some_and(|p|p.upgrades.iter().any(|r|matches!(r.plan.as_str(),"direct"|"expanded"))),"no eligible checked system updates"),
             UpdateRequest::GeoIp{..}|UpdateRequest::GeoSite{..}|UpdateRequest::GeoAll{..}=>{
@@ -320,6 +327,7 @@ mod linux{
         match r{
             UpdateRequest::Check{}=>{
                 s.release=discover().await;
+                s.cores=cores::discover_all().await;
                 match crate::apt_plan::refresh_checked().await{
                     Ok(plan)=>{s.apt=Some(plan);s.apt_refreshed=true;}
                     Err(_)=>{s.apt=Some(crate::apt_plan::plan().await);s.apt_refreshed=false;}
@@ -328,9 +336,13 @@ mod linux{
                 os_info(s).await;
                 s.checked_at=Some(crate::now());
                 s.generation=Some(uuid::Uuid::new_v4().simple().to_string());
-                Ok(if s.apt_refreshed&&s.release.state!="unknown"{"succeeded"}else{"partial"})
+                Ok(if s.apt_refreshed&&s.release.state!="unknown"&&s.cores.iter().all(|r|r.state!="unknown"){"succeeded"}else{"partial"})
             }
             UpdateRequest::Panel{..}=>{let approved=s.release.clone();install_panel(&approved).await?;s.release.installed=approved.available;s.release.state="current".into();Ok("succeeded")}
+            UpdateRequest::Core{core,channel,..}=>{
+                let approved=s.cores.iter().find(|r|r.core==core&&r.channel==channel).cloned().ok_or_else(||anyhow::anyhow!("no checked core"))?;
+                cores::install(&approved).await?;s.cores=cores::discover_all().await;Ok("succeeded")
+            }
             UpdateRequest::Security{..}|UpdateRequest::All{..}=>{
                 let action=if matches!(r,UpdateRequest::Security{..}){crate::apt_plan::MaintenanceAction::SecurityDirect}else{crate::apt_plan::MaintenanceAction::UpgradeWithDependencies};
                 let plan=s.apt.clone().ok_or_else(||anyhow::anyhow!("no approved APT plan"))?;
@@ -369,7 +381,7 @@ mod linux{
         let panel=crate::local_worker::account("connect-hub-re").map_err(anyhow::Error::msg)?;
         anyhow::ensure!(crate::local_worker::egid()==panel.gid,"update service requires the dedicated panel group");
         let release=fs::read_to_string("/etc/os-release")?;
-        anyhow::ensure!(release.lines().any(|l|l=="ID=debian") && release.lines().any(|l|matches!(l,"VERSION_ID=13"|"VERSION_ID=\"13\"")),"update service supports Debian 13");
+        anyhow::ensure!(supported_os(&release),"unsupported update service platform");
         private_dir(RUNTIME,panel.gid)?;private_dir(STATE,panel.gid)?;
         anyhow::ensure!(fs::symlink_metadata(SOCKET).is_err(),"update control socket already exists");
         let listener=UnixListener::bind(SOCKET)?;
@@ -456,12 +468,19 @@ mod linux{
             assert!(serde_json::from_str::<UpdateRequest>(r#"{"action":"check","url":"https://other.invalid"}"#).is_err());
             assert!(serde_json::from_str::<UpdateRequest>(r#"{"action":"panel","generation":"x","path":"/tmp/evil.deb"}"#).is_err());
         }
+        #[test]fn supported_platforms_and_native_manifests(){
+            assert!(supported_os("ID=debian\nVERSION_ID=13"));
+            for version in ["22.04","24.04","26.04"]{assert!(supported_os(&format!("ID=ubuntu\nVERSION_ID=\"{version}\"")));}
+            assert!(!supported_os("ID=ubuntu\nVERSION_ID=25.10"));
+            let other=if architecture()=="arm64"{"connect-hub-re_amd64.deb"}else{"connect-hub-re_arm64.deb"};
+            assert!(manifest_digest(&format!("{}  {other}","a".repeat(64))).is_none());
+        }
         #[test]fn stable_release_redirect_and_checksum_are_strict(){
             assert_eq!(release_redirect("302\thttps://github.com/sanderstripa/connect-hub-re/releases/download/v1.0.0/SHA256SUMS"),Some("v1.0.0".into()));
             for url in ["https://example.invalid/v1.0.0/SHA256SUMS","https://github.com/sanderstripa/connect-hub-re/releases/download/v1.0.0-rc.1/SHA256SUMS","https://github.com/sanderstripa/connect-hub-re/releases/download/v1.0.0/SHA256SUMS?other=1"]{
                 assert!(release_redirect(&format!("302\t{url}")).is_none());
             }
-            let hash="a".repeat(64);let row=format!("{hash}  {ASSET}\n");
+            let hash="a".repeat(64);let row=format!("{hash}  {}\n",asset());
             assert_eq!(manifest_digest(&row),Some(hash));assert!(manifest_digest(&(row.clone()+&row)).is_none());
             assert!(manifest_digest("not-a-hash  connect-hub-re_amd64.deb").is_none());
         }

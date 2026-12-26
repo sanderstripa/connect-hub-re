@@ -1,5 +1,5 @@
 use crate::{api,confirm};
-use connect_hub_domain::{AptUpgradePlan,ComponentInventory,ComponentVersion,UpdateCenterState,UpdateRequest};
+use connect_hub_domain::{AptUpgradePlan,ComponentInventory,ComponentVersion,UpdateCenterState,UpdateRequest,UpdateCore,UpdateChannel};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 use std::time::Duration;
@@ -22,7 +22,9 @@ fn label(state:&str,fresh:bool)->&'static str{
         "not_configured"=>"Не настроено",
         "bundled"=>"В составе панели / HTTPS",
         "not_installed"=>"Не установлен",
-        "no_candidate"=>"Нет кандидата APT",
+        "no_candidate"=>"Нет опубликованной версии",
+        "unmanaged"=>"Обновление через панель недоступно",
+        "unverified_installed"=>"Установленная версия не подтверждена",
         _=>"Не проверено",
     }
 }
@@ -145,6 +147,12 @@ pub(crate) fn UpdateCenter(#[prop(default=false)] overview:bool)->impl IntoView{
             });
         }
     };
+    let channel=RwSignal::new(UpdateChannel::Stable);
+    let apply_core=move|core:UpdateCore|{
+        let Some(generation)=data.get_untracked().and_then(|s|s.generation)else{return;};
+        let selected=channel.get_untracked();
+        if confirm("Установить выбранную проверенную версию ядра? Требуется остановить его подключения; панель временно перезапустится."){send(UpdateRequest::Core{generation,core,channel:selected});}
+    };
     let apply=move|action:&'static str|{
         let Some(s)=data.get_untracked()else{return;};
         let Some(generation)=s.generation else{return;};
@@ -205,7 +213,17 @@ pub(crate) fn UpdateCenter(#[prop(default=false)] overview:bool)->impl IntoView{
 
         <section class="card status update-category">
             <h2>"Сетевые компоненты"</h2>{overview.then(||view!{<p class="update-explainer">"Неиспользуемые ядра не требуют установки. Нажмите строку, чтобы узнать назначение компонента."</p>})}
-            {move||local.get().map(|v|v.items.into_iter().filter(|row|row.group=="network").map(|row|{
+            <div class="section-heading"><span>"Канал сетевых ядер"</span><select aria-label="Канал сетевых ядер" on:change=move|e|channel.set(if event_target_value(&e)=="preview"{UpdateChannel::Preview}else{UpdateChannel::Stable})><option value="stable">"Стабильный / Stable"</option><option value="preview">"Предварительный / Preview"</option></select></div>
+            {move||data.get().map(|s|s.cores.into_iter().filter(|r|r.channel==channel.get()).map(|r|{
+                let core=r.core;let name=match core{UpdateCore::Xray=>"Xray Core",UpdateCore::Sudoku=>"Sudoku Core",UpdateCore::Mtproto=>"MTProto · Telemt"};
+                let status=label(&r.state,false);let can_apply=r.state=="available";
+                view!{<details class="update-row"><summary><span><strong>{name}</strong><small>{format!("Установлено: {}",r.installed.unwrap_or("—".into()))}</small></span><span class="update-state">{status}</span></summary><div class="update-details">
+                    <p>{format!("Доступно: {}",r.available.unwrap_or("—".into()))}</p>
+                    {can_apply.then(||view!{<button class="primary" type="button" disabled=move||!ready()||busy.get() on:click=move|_|apply_core(core)>"Обновить"</button>})}
+                    {(!can_apply&&r.state=="unmanaged").then(||view!{<p class="muted">"Установка доступна только для изолированных управляемых ядер, без изменения опубликованных подключений."</p>})}
+                </div></details>}
+            }).collect_view())}
+            {move||local.get().map(|v|v.items.into_iter().filter(|row|row.group=="network"&&(!data.get().is_some_and(|s|!s.cores.is_empty())||!matches!(row.id.as_str(),"xray"|"sudoku"|"mtproto"))).map(|row|{
                 let fresh=data.get().is_some_and(|s|s.apt_refreshed);view!{<UpdateRow row fresh overview/>}
             }).collect_view())}
             <details class="update-row" data-component="geofiles">
@@ -270,8 +288,8 @@ pub(crate) fn UpdateCenter(#[prop(default=false)] overview:bool)->impl IntoView{
                 }.into_any()
             })}
             <button type="button" class="danger" disabled=move||!ready()||busy.get()||!data.get().is_some_and(|s|s.reboot_required) on:click=move|_|apply("reboot")>"Перезагрузить сервер"</button>
-            <p class="muted">{move||if data.get().is_some_and(|s|s.reboot_required){"Debian сообщает о требуемой перезагрузке."}else{"Требование перезагрузки не подтверждено."}}</p>
-            <details><summary>"Действия администратора Debian 13"</summary>
+            <p class="muted">{move||if data.get().is_some_and(|s|s.reboot_required){"ОС сообщает о требуемой перезагрузке."}else{"Требование перезагрузки не подтверждено."}}</p>
+            <details><summary>"Действия администратора Debian / Ubuntu"</summary>
                 <p class="muted">"Если служба недоступна или пакеты требуют интерактивного решения, используйте локальный доверенный root-терминал."</p>
                 {["refresh","security-direct","upgrade-direct","upgrade-with-dependencies"].into_iter().map(|action|view!{
                     <code class="settings-command">{format!("/usr/lib/connect-hub-re/connect-hub os-maintenance {action}")}</code>

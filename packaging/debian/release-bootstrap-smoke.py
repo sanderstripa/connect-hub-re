@@ -5,6 +5,8 @@ verified build and pinned guide under the literal HTTPS URLs of the new
 launcher. No test URLs, trust overrides or fixture switches in install.sh.
 """
 import hashlib
+import json
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
@@ -25,13 +27,13 @@ def pin(name, pattern):
     assert m, name
     return m[1]
 
-version = pin("release_version", r"1\.0\.[123456789]")
+version = pin("release_version", r"(?:1\.0\.[123456789]|1\.1\.0)")
 arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
 assert arch in {"amd64", "arm64"}
 package_name = f"connect-hub-re_{arch}.deb"
 source = pin("source_rev", "[a-f0-9]{40}")
 guide_rev = pin("guided_rev", "[a-f0-9]{40}")
-package_sha = pin(f"package_sha_{arch}" if version in {"1.0.5", "1.0.6", "1.0.7", "1.0.8", "1.0.9"} else "package_sha", "[a-f0-9]{64}")
+package_sha = pin(f"package_sha_{arch}" if version in {"1.0.5", "1.0.6", "1.0.7", "1.0.8", "1.0.9", "1.1.0"} else "package_sha", "[a-f0-9]{64}")
 guide_sha = pin("guided_sha", "[a-f0-9]{64}")
 pkg = (fixture / package_name).read_bytes()
 guide = (fixture / "install-guided.sh").read_bytes()
@@ -122,12 +124,21 @@ try:
     if domain_fixture: env["CONNECT_HUB_RE_CI_CA"] = "/etc/ssl/certs/ca-certificates.crt"
     subprocess.check_call(["python3","/packaging/guided-smoke.py"],env=env)
     assert observed == ["redirect","package","guide"],observed
-    if version in {"1.0.6", "1.0.7", "1.0.8", "1.0.9"}:
+    if version in {"1.0.6", "1.0.7", "1.0.8", "1.0.9", "1.1.0"}:
         vendor = Path("/usr/share/connect-hub-re/vendor/caddy")
         installed = Path("/usr/lib/connect-hub-re/caddy")
         assert hashlib.sha256(installed.read_bytes()).digest() == hashlib.sha256(vendor.read_bytes()).digest()
         assert subprocess.check_output([installed, "version"], text=True).startswith("v2.11.9")
         assert Path("/usr/share/connect-hub-re/vendor/CADDY-LICENSE").is_file()
+    if version == "1.1.0":
+        subprocess.check_call(["systemctl","is-active","--quiet","connect-hub-re-updates.service"])
+        snapshot = Path("/var/lib/connect-hub-re-updates/state.json")
+        for _ in range(20):
+            if snapshot.is_file(): break
+            time.sleep(1)
+        state = json.loads(snapshot.read_text())
+        assert state["control_available"] and state["architecture"] == arch, state
+        assert state["release"]["installed"] == version, state
     cert = "/etc/ssl/certs/ca-certificates.crt" if domain_fixture else "/var/lib/connect-hub-re/tls/cert.pem"
     subprocess.check_call(["curl","--noproxy","*","-fsS","--cacert",cert,
         "--connect-to",f"{panel_host}:18443:127.0.0.1:18443",f"https://{panel_host}:18443/api/v1/health"])

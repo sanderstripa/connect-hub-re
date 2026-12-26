@@ -244,8 +244,8 @@ mod linux {
         anyhow::ensure!(std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && std::io::stderr().is_terminal(),
             "OS maintenance requires a trusted interactive terminal");
         let release=fs::read_to_string("/etc/os-release")?;
-        anyhow::ensure!(release.lines().any(|l|l=="ID=debian") && release.lines().any(|l|l=="VERSION_ID=13"||l=="VERSION_ID=\"13\""),
-            "this maintenance command supports only Debian 13");
+        anyhow::ensure!({let field=|key:&str|release.lines().find_map(|l|l.strip_prefix(key)).map(|v|v.trim_matches('"')); matches!((field("ID="),field("VERSION_ID=")),(Some("debian"),Some("13"))|(Some("ubuntu"),Some("22.04"|"24.04"|"26.04")))},
+            "unsupported maintenance platform");
         if action==Refresh {
             println!("Refresh configured APT repositories. No packages will be installed by this command.");
             confirm("REFRESH")?;

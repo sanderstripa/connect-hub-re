@@ -112,3 +112,6 @@ the exact configured origin; HTTPS uses secure session cookies.
 The [architecture](docs/architecture.md) describes the workspace. CI exercises
 the control plane, real browser, independent local protocol clients, installed
 Debian package lifecycle and native Windows-to-Debian installation.
+
+### Update center (1.1.0)
+The root-owned update coordinator selects native amd64/arm64 panel packages and supports Debian 13 and Ubuntu 22.04/24.04/26.04. Network release checks use the official Xray, Sudoku and Telemt repositories; stable and preview releases are shown independently. A verified digest, a fresh approval, an idle dedicated managed worker, and the original binary are required for replacement. Unknown/custom GeoData and public HTTPS topologies remain protected, and no active connection is stopped automatically. Unverified sources and missing installations are explicitly reported rather than silently treated as up to date.
