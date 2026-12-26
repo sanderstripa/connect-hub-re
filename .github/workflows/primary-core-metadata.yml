@@ -23,3 +23,17 @@ jobs:
             echo "::endgroup::"
             gh api "repos/$repo/releases/latest" --jq '{tag_name,prerelease,published_at}'
           done
+      - name: Record verified latest stable Xray inner asset digests
+        run: |
+          set -Eeuo pipefail
+          for pair in 'Xray-linux-64.zip 70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e' 'Xray-linux-arm64-v8a.zip 8285bb6947cd549abdee391ec022860bdf1230a410b4fc57bd2ecbedbe9c4bd6'; do
+            read -r asset digest <<< "$pair"
+            work=$(mktemp -d)
+            curl --proto '=https' --proto-redir '=https' -fsSL "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/$asset" -o "$work/archive.zip"
+            printf '%s  %s\n' "$digest" "$work/archive.zip" | sha256sum --strict --check
+            unzip -q "$work/archive.zip" xray geoip.dat geosite.dat -d "$work"
+            echo "::group::$asset extracted members"
+            (cd "$work" && sha256sum xray geoip.dat geosite.dat)
+            echo "::endgroup::"
+            rm -rf "$work"
+          done

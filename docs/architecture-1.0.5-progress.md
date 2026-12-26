@@ -188,6 +188,22 @@ It is not a release announcement. The current published source version remains
   streaming executable selection before tests executed; the new selection
   uses a slurped list and requires exactly one executable per harness.
 
+## Combined publication checkpoint
+
+- Dedicated Xray may now attach to an explicitly configured trusted HTTPS
+  publication with separate Hysteria2/TUIC workers. Full auxiliary route
+  ownership is still validated on the panel; the Xray supervisor receives
+  only Xray rows, independently validating the same root-configured
+  publication options. Private-peer topology remains rejected.
+- The disposable Debian integration fixture adds a fourth pass after the
+  previous legacy three-core upgrade and rollback. It configures the
+  packaged dedicated Xray account and proves panel restart independence,
+  original profiles, actual client traffic and statistics for all three
+  services. It does not change the standard installer or upgrade policy.
+- Official metadata run 51971686629 confirmed the latest stable Xray
+  v26.12.22 archives for both architectures. The inner asset digest
+  verification is scheduled before attempting a compatibility upgrade.
+
 ## Required before 1.0.5 can be considered complete
 
 | Acceptance area | Remaining work |

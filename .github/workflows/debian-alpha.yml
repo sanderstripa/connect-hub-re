@@ -495,12 +495,12 @@ jobs:
           for m in native quic; do
             (umask 077; docker exec "$box" cat "/var/tmp/re-ci-triple-tuic-$m" > "$fixture/triple-client/$m.json")
           done
-          for iteration in initial upgrade rollback; do
+          for iteration in initial upgrade rollback dedicated; do
             finish_phase=finish
             if [ "$iteration" != initial ]; then
               docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /tests/package-three-engine.py "$iteration"
             fi
-            if [ "$iteration" = rollback ]; then finish_phase=finish-final; fi
+            if [ "$iteration" = dedicated ]; then finish_phase=finish-final; fi
             mkdir "$fixture/triple-barrier-$iteration"
             docker run --rm --network "$net" --ip 11.78.0.3 -e CONNECT_HUB_RE_CI_PROTOCOL=vless \
               -e CONNECT_HUB_RE_CI_GRPC=1 -e CONNECT_HUB_RE_CI_COEXIST=1 -e CONNECT_HUB_RE_CI_TRIPLE=1 \

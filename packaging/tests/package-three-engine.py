@@ -17,7 +17,7 @@ assert os.getenv("CONNECT_HUB_RE_DISPOSABLE_CI")=="1"
 assert os.geteuid()==0
 assert Path("/proc/1/comm").read_text().strip()=="systemd"
 phase=sys.argv[1]
-assert phase in {"prepare","stop-tuic","finish","upgrade","rollback","finish-final"}
+assert phase in {"prepare","stop-tuic","finish","upgrade","rollback","dedicated","finish-final"}
 session=Path("/var/tmp/re-ci-coexist-session")
 assert session.stat().st_mode&0o777==0o600
 saved=json.loads(session.read_text())
@@ -322,6 +322,49 @@ elif phase in {"upgrade","rollback"}:
     tuic_profiles()
     for e in ("xray","hy2","tuic"):assert api("/runtime/"+e,"start")["phase"]=="running"
     print("Trusted Debian triple lifecycle: same four native profiles and fresh trusted login retained")
+elif phase=="dedicated":
+    # The legacy installation/update paths were tested with all services
+    # stopped before this opt-in disposable fixture. Switch only Xray to
+    # the packaged dedicated account; no production installer claim.
+    assert all(api("/runtime/"+e)["phase"]=="stopped" for e in ("xray","hy2","tuic"))
+    xunit="connect-hub-re-xray.service"
+    xconfig=Path("/etc/connect-hub-re/primary-xray")
+    assert not xconfig.exists() and b"CONNECT_HUB_XRAY_WORKER=" not in env.read_bytes()
+    old_pids=[prop(service,"MainPID") for service in (hy2,tuic,https)]
+    old_environment=env.read_bytes()
+    command("systemctl","stop",panel)
+    command(str(app/"provision-primary-accounts.sh"))
+    fd=os.open(xconfig,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+    with os.fdopen(fd,"w") as stream:
+        stream.write("ENGINE_BINARY=/usr/lib/connect-hub-re/xray\nENGINE_ARGS=--origin "+origin+" --trojan --vmess --grpc\n")
+    with env.open("ab") as stream:stream.write(b"CONNECT_HUB_XRAY_WORKER=true\n")
+    command("systemctl","start",xunit)
+    command("runuser","-u","connect-hub-re","--",str(app/"connect-hub"),"check-primary-worker","xray","--binary",str(app/"xray"),"--origin",origin,"--trojan","--vmess","--grpc")
+    command("systemctl","start",panel)
+    for _ in range(60):
+        try:
+            if api("/health")["storage"]=="ready":break
+        except (OSError,RuntimeError):time.sleep(.25)
+    else:raise RuntimeError("combined dedicated panel failed to restart")
+    assert env.read_bytes()==old_environment+b"CONNECT_HUB_XRAY_WORKER=true\n"
+    assert [prop(service,"MainPID") for service in (hy2,tuic,https)]==old_pids
+    assert len({prop(s,"ControlGroup") for s in (panel,xunit,hy2,tuic)})==4
+    assert api("/runtime/xray")["phase"]=="stopped"
+    original_profiles()
+    tuic_profiles()
+    for e in ("xray","hy2","tuic"):assert api("/runtime/"+e,"start")["phase"]=="running"
+    xpid=prop(xunit,"MainPID")
+    assert int(xpid)>0
+    command("systemctl","restart",panel)
+    for _ in range(60):
+        try:
+            if api("/health")["storage"]=="ready":break
+        except (OSError,RuntimeError):time.sleep(.25)
+    else:raise RuntimeError("combined dedicated panel restart failed")
+    assert prop(xunit,"MainPID")==xpid
+    assert [prop(service,"MainPID") for service in (hy2,tuic,https)]==old_pids
+    assert all(api("/runtime/"+e)["phase"]=="running" for e in ("xray","hy2","tuic"))
+    print("Combined trusted HTTPS fixture: dedicated Xray retained its independent service and all profiles across panel restart")
 elif phase=="stop-tuic":
     assert all(api("/runtime/"+e)["phase"]=="running" for e in ("xray","hy2","tuic"))
     saved["other_bytes"]=counts()

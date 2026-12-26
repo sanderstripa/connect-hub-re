@@ -414,8 +414,15 @@ impl Runtime {
 
     #[cfg(target_os="linux")]
     pub(crate) async fn attach_worker(&mut self,publication:Option<crate::primary_worker::PublicationSpec>)->Result<(),String>{
-        if self.engine.is_some()||self.worker_hy2.is_some()||self.worker_tuic.is_some()||self.approved_peer.is_some(){
-            return Err("dedicated Xray worker does not yet support combined or private-peer topology".into());
+        if self.engine.is_some()||self.approved_peer.is_some(){
+            return Err("dedicated Xray worker does not yet support private-peer topology or an owned legacy process".into());
+        }
+        // The panel retains the full publication policy (including independently
+        // authenticated auxiliary endpoint ownership). The Xray worker receives
+        // only its own rows and independently validates the exact root-configured
+        // publication origin and flags. No auxiliary credentials cross its IPC.
+        if (self.worker_hy2.is_some()||self.worker_tuic.is_some()) && (publication.is_none()||self.publication.is_none()) {
+            return Err("combined dedicated Xray requires explicit trusted HTTPS publication".into());
         }
         let worker=crate::primary_worker::WorkerClient::connect(crate::primary_worker::Kind::Xray, self.binary.as_deref().ok_or("worker executable not configured")?, publication, false).await?;
         self.worker=Some(worker);
