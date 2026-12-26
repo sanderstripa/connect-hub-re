@@ -69,7 +69,7 @@ def version(package):
 
 
 if primary_test:
-    source = Path("/usr/bin/true")
+    source = Path("/usr/bin/true").resolve(strict=True)
     for kind, args in (("xray",[]),("sudoku",["--allow-sudoku-wildcard"]),("mtproto",[])):
         subprocess.check_call(["/usr/lib/connect-hub-re/setup-primary-worker.sh",kind,source,checksum(source),*args])
 subprocess.check_call(["systemctl", "enable", "--now", service])

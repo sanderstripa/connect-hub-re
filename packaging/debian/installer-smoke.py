@@ -282,7 +282,7 @@ if os.getenv("CONNECT_HUB_RE_CI_TEST_PRIMARY_SETUP") == "1":
     envfile = Path("/etc/connect-hub-re/environment")
     helper = app / "setup-primary-worker.sh"
     before = envfile.read_bytes()
-    source = Path("/usr/bin/true")
+    source = Path("/usr/bin/true").resolve(strict=True)
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
     assert subprocess.run([helper, "xray", source, "0"*64]).returncode != 0
     assert envfile.read_bytes() == before and not (app/"xray").exists()
