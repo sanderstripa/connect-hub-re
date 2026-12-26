@@ -42,3 +42,9 @@ on Ubuntu 24.04. A live external ACME transaction and kernel swap activation
 are not asserted by an isolated container. Advanced protocol publication
 remains limited to the previously verified topology. The installer does not
 expand advanced upgrade support.
+
+Ubuntu 22.04 does not provide a Caddy package in its stock repositories.
+The native stable package therefore bundles Caddy 2.11.9 from the official
+architecture-specific GitHub release archive, verified against the upstream
+release asset digest during CI. The license and source archive digest are
+included; no vendor APT repository or extra service is installed on the host.

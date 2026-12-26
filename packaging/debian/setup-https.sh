@@ -12,7 +12,10 @@ config=/etc/connect-hub-re
 app=/usr/lib/connect-hub-re
 tls=/var/lib/connect-hub-re/tls
 [[ ! -e $app/caddy && ! -e $config/https.caddy ]] || exit 65
-if [[ -x /usr/bin/caddy ]]; then
+vendor=/usr/share/connect-hub-re/vendor/caddy
+if [[ -f $vendor && ! -L $vendor && $(stat -c '%u:%a' "$vendor") == 0:755 ]]; then
+    install -m 0755 "$vendor" "$app/caddy"
+elif [[ -x /usr/bin/caddy ]]; then
     install -m 0755 /usr/bin/caddy "$app/caddy"
 else
     install -d "$work/caddypkg"

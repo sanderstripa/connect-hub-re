@@ -50,6 +50,16 @@ install -m 0644 "$script_dir/connect-hub-re-security.service" "$root/usr/lib/sys
 install -m 0644 "$script_dir/connect-hub-re-security.timer" "$root/usr/lib/systemd/system/connect-hub-re-security.timer"
 install -m 0644 "$script_dir/connect-hub-re-guard.service" "$root/usr/lib/systemd/system/connect-hub-re-guard.service"
 install -m 0644 "$script_dir/connect-hub-re-updates.service" "$root/usr/lib/systemd/system/connect-hub-re-updates.service"
+# Stable native CI builds include the official, verified Caddy archive.
+# Store the executable outside the managed runtime path so upgrades never
+# replace an existing HTTPS process's private Caddy binary.
+if [[ -n ${CONNECT_HUB_RE_VENDOR_CADDY:-} ]]; then
+    vendor=$CONNECT_HUB_RE_VENDOR_CADDY
+    install -d -m 0755 "$root/usr/share/connect-hub-re/vendor"
+    install -m 0755 "$vendor/caddy" "$root/usr/share/connect-hub-re/vendor/caddy"
+    install -m 0644 "$vendor/LICENSE" "$root/usr/share/connect-hub-re/vendor/CADDY-LICENSE"
+    install -m 0644 "$vendor/UPSTREAM_SHA256" "$root/usr/share/connect-hub-re/vendor/CADDY-UPSTREAM_SHA256"
+fi
 install -m 0755 "$script_dir/setup-https.sh" "$root/usr/lib/connect-hub-re/setup-https.sh"
 install -m 0755 "$script_dir/render-https.sh" "$root/usr/lib/connect-hub-re/render-https.sh"
 install -m 0755 "$script_dir/render-panel-https.sh" "$root/usr/lib/connect-hub-re/render-panel-https.sh"

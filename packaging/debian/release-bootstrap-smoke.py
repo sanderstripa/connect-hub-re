@@ -119,6 +119,12 @@ try:
     if domain_fixture: env["CONNECT_HUB_RE_CI_CA"] = "/etc/ssl/certs/ca-certificates.crt"
     subprocess.check_call(["python3","/packaging/guided-smoke.py"],env=env)
     assert observed == ["redirect","package","guide"],observed
+    if version == "1.0.6":
+        vendor = Path("/usr/share/connect-hub-re/vendor/caddy")
+        installed = Path("/usr/lib/connect-hub-re/caddy")
+        assert hashlib.sha256(installed.read_bytes()).digest() == hashlib.sha256(vendor.read_bytes()).digest()
+        assert subprocess.check_output([installed, "version"], text=True).startswith("v2.11.9")
+        assert Path("/usr/share/connect-hub-re/vendor/CADDY-LICENSE").is_file()
     cert = "/etc/ssl/certs/ca-certificates.crt" if domain_fixture else "/var/lib/connect-hub-re/tls/cert.pem"
     subprocess.check_call(["curl","--noproxy","*","-fsS","--cacert",cert,
         "--connect-to",f"{panel_host}:18443:127.0.0.1:18443",f"https://{panel_host}:18443/api/v1/health"])

@@ -63,6 +63,26 @@ jobs:
         with:
           name: native-platform-browser-assets
           path: crates/web/dist
+      - name: Fetch and verify official native Caddy distribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          version=2.11.9
+          arch=${{ matrix.architecture }}
+          asset="caddy_${version}_linux_${arch}.tar.gz"
+          release=$(gh api "repos/caddyserver/caddy/releases/tags/v$version")
+          id=$(jq -er --arg tag "v$version" 'select(.tag_name==$tag and .draft==false and .prerelease==false)|.id' <<< "$release")
+          assets=$(gh api --paginate "repos/caddyserver/caddy/releases/$id/assets?per_page=100" | jq -s add)
+          digest=$(jq -er --arg name "$asset" '[.[]|select(.name==$name and (.digest|test("^sha256:[0-9a-f]{64}$")))]|if length==1 then .[0].digest|sub("^sha256:";"") else error("missing exact vendor archive digest") end' <<< "$assets")
+          url="https://github.com/caddyserver/caddy/releases/download/v$version/$asset"
+          curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' "$url" -o "$RUNNER_TEMP/$asset"
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$asset" | sha256sum --strict -c -
+          mkdir -p "$RUNNER_TEMP/re-caddy"
+          tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/re-caddy" caddy LICENSE
+          "$RUNNER_TEMP/re-caddy/caddy" version | grep -Eq "^v$version([[:space:]]|$)"
+          printf '%s  %s\n' "$digest" "$asset" > "$RUNNER_TEMP/re-caddy/UPSTREAM_SHA256"
+          echo "CONNECT_HUB_RE_VENDOR_CADDY=$RUNNER_TEMP/re-caddy" >> "$GITHUB_ENV"
       - name: Build and verify native package
         run: |
           version=$(sed -n 's/^version = "\([0-9.]*\)"/\1/p' Cargo.toml | head -n1)
@@ -97,7 +117,7 @@ jobs:
           ARG BASE
           FROM ${BASE}
           ARG BASE
-          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd-sysv libgcc-s1 passwd curl util-linux ca-certificates iproute2 python3 openssl caddy && if [ "$BASE" = debian:13-slim ]; then DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server fail2ban python3-systemd iptables nftables kmod; fi && rm -rf /var/lib/apt/lists/*
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd-sysv libgcc-s1 passwd curl util-linux ca-certificates iproute2 python3 openssl && if [ "$BASE" = debian:13-slim ]; then DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server fail2ban python3-systemd iptables nftables kmod; fi && rm -rf /var/lib/apt/lists/*
           DOCKER
             docker run -d --name "$box" --privileged --cgroupns=private --network none \
               --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" \
