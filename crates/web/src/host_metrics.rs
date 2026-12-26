@@ -225,6 +225,7 @@ fn store_order(order:&[Widget],hidden:bool){
 pub(crate) fn HostMetricsCard(page:RwSignal<&'static str>,settings_section:RwSignal<Option<crate::settings::SettingsSection>>)->impl IntoView {
     let metrics=RwSignal::new(None::<HostMetrics>);
     let history=RwSignal::new(Vec::<HostMetrics>::new());
+    let live=RwSignal::new(Vec::<HostMetrics>::new());
     let range=RwSignal::new(2u32);
     let fetched_range=RwSignal::new(None::<u32>);
     let busy=RwSignal::new(false);
@@ -248,27 +249,32 @@ pub(crate) fn HostMetricsCard(page:RwSignal<&'static str>,settings_section:RwSig
         busy.set(true);
         spawn_local(async move{
             let past=api::get::<Vec<HostMetrics>>(&format!("/dashboard/host/history?minutes={wanted}")).await;
-            match past {
-                Ok(samples)=>{
-                    if let Some(last)=samples.last() {
-                        let cutoff=last.sampled_at.saturating_sub(i64::from(minutes)*60);
-                        let mut merged=if wanted==minutes {Vec::new()}else{previous};
-                        // Dedup timestamps; replace overlapping samples rather than inventing observations.
-                        let first=samples[0].sampled_at;
-                        merged.retain(|s|s.sampled_at>=cutoff&&s.sampled_at<first);
-                        let _=metrics.try_set(Some(last.clone()));
-                        merged.extend(samples);
-                        let _=history.try_set(merged);
-                        let _=fetched_range.try_set(Some(minutes));
-                        let _=error.try_set(false);
-                    } else {
+            let recent=if wanted==2 {past.clone()}else{api::get::<Vec<HostMetrics>>("/dashboard/host/history?minutes=2").await};
+            // A response for a previous selection cannot overwrite the selected range.
+            if range.try_get_untracked()!=Some(minutes){let _=busy.try_set(false);return}
+            match (past,recent) {
+                (Ok(samples),Ok(mut recent))=>{
+                    if recent.is_empty(){
                         match api::get::<HostMetrics>("/dashboard/host").await {
-                            Ok(s)=>{let _=metrics.try_set(Some(s.clone()));let _=history.try_set(vec![s]);let _=error.try_set(false);},
-                            Err(_)=>{let _=error.try_set(true);}
+                            Ok(s)=>recent.push(s),
+                            Err(_)=>{let _=error.try_set(true);let _=busy.try_set(false);return}
                         }
                     }
+                    if range.try_get_untracked()!=Some(minutes){let _=busy.try_set(false);return}
+                    if let Some(last)=recent.last() {
+                        let cutoff=last.sampled_at.saturating_sub(i64::from(minutes)*60);
+                        let mut merged=if wanted==minutes {samples}else{previous};
+                        // Merge real samples, including the separate high-resolution current reading.
+                        merged.retain(|s|s.sampled_at>=cutoff&&s.sampled_at<recent[0].sampled_at);
+                        merged.extend(recent.iter().cloned());
+                        let _=metrics.try_set(Some(last.clone()));
+                        let _=history.try_set(bucket_samples(&merged,minutes));
+                        let _=live.try_set(recent);
+                        let _=fetched_range.try_set(Some(minutes));
+                        let _=error.try_set(false);
+                    }
                 }
-                Err(_)=>{let _=error.try_set(true);}
+                _=>{let _=error.try_set(true);}
             }
             let _=busy.try_set(false);
         });
@@ -315,7 +321,7 @@ pub(crate) fn HostMetricsCard(page:RwSignal<&'static str>,settings_section:RwSig
                                 Widget::Keys=>view!{<crate::overview_keys::ActiveKeys page/>}.into_any(),
                                 Widget::Security if hide=>view!{<section class="card ov-hidden-widget">"Безопасность скрыта"</section>}.into_any(),
                                 Widget::Security=>view!{<crate::overview_keys::SecuritySummary page settings_section/>}.into_any(),
-                                Widget::Traffic=>view!{<NetworkSummary history range/>}.into_any(),
+                                Widget::Traffic=>view!{<NetworkSummary history live range/>}.into_any(),
                             }}
                             {edit.then(||view!{<div class="ov-widget-controls">
                                 {(widget!=Widget::Traffic).then(||view!{
@@ -364,7 +370,7 @@ fn speed_points(samples:&[HostMetrics],rx:bool,minutes:u32)->Vec<(i64,f64)>{
     }).collect()
 }
 #[component]
-fn NetworkSummary(history:RwSignal<Vec<HostMetrics>>,range:RwSignal<u32>)->impl IntoView{
+fn NetworkSummary(history:RwSignal<Vec<HostMetrics>>,live:RwSignal<Vec<HostMetrics>>,range:RwSignal<u32>)->impl IntoView{
     let node=NodeRef::<leptos::html::Div>::new();let width=local_width(node);let active=RwSignal::new(None::<f64>);
     view!{<section class="card ov-network" aria-label="Общая скорость передачи трафика">
       {move||{
@@ -373,7 +379,8 @@ fn NetworkSummary(history:RwSignal<Vec<HostMetrics>>,range:RwSignal<u32>)->impl 
         let speed=|value:Option<f64>|value.map(|v|format!("{}/s",bytes(v.round() as u64))).unwrap_or_else(||"—".into());
         let mean=|p:&[(i64,f64)]|(!p.is_empty()).then(||p.iter().map(|(_,v)|v).sum::<f64>()/p.len() as f64);
         let peak=|p:&[(i64,f64)]|p.iter().map(|(_,v)|*v).reduce(f64::max);
-        let up=speed(tx.last().map(|p|p.1));let down=speed(rx.last().map(|p|p.1));
+        let recent=live.get();let current=|rx|speed_points(&recent,rx,2).last().filter(|p|Some(p.0)==recent.last().map(|s|s.sampled_at)).map(|p|p.1);
+        let up=speed(current(false));let down=speed(current(true));
         let total_up=samples.last().and_then(|s|s.network_tx_bytes).map(bytes).unwrap_or_else(||"—".into());let total_down=samples.last().and_then(|s|s.network_rx_bytes).map(bytes).unwrap_or_else(||"—".into());
         let avg_up=speed(mean(&tx));let avg_down=speed(mean(&rx));let peak_down=speed(peak(&rx).into_iter().chain(peak(&tx)).reduce(f64::max));
         view!{<div class="ov-wide-head"><div><div class="ov-kicker">"Общая скорость передачи трафика"</div><div class="ov-sub">"Всего по интерфейсу · пик "{peak_down}</div></div><div class="ov-wide-legend"><div class="ov-legend-label"><crate::icons::Icon name="arrow-up"/>"Загрузка"<span class="ov-legend-num">{up}</span></div><div class="ov-legend-label"><crate::icons::Icon name="arrow-down"/>"Скачивание"<span class="ov-legend-num">{down}</span></div></div></div>
@@ -409,27 +416,43 @@ fn uptime(seconds:Option<u64>)->String{
 }
 #[component]
 fn SystemStrip(metrics:RwSignal<Option<HostMetrics>>)->impl IntoView{
-    use connect_hub_domain::RuntimeStatus;
+    use connect_hub_domain::{RuntimePhase,RuntimeStatus};
     let xray=RwSignal::new(None::<RuntimeStatus>);
     let sudoku=RwSignal::new(None::<RuntimeStatus>);
+    let mtproto=RwSignal::new(None::<RuntimeStatus>);
+    let runtime_busy=RwSignal::new(false);
     let ip_visible=RwSignal::new(false);
-    let refresh=move||spawn_local(async move{
-        let a=api::get::<RuntimeStatus>("/runtime/xray").await.ok();
-        let b=api::get::<RuntimeStatus>("/runtime/sudoku").await.ok();
-        let _=xray.try_set(a);let _=sudoku.try_set(b);
-    });
+    let refresh=move||{
+        if runtime_busy.try_get_untracked().unwrap_or(true){return}
+        runtime_busy.set(true);
+        spawn_local(async move{
+            let a=api::get::<RuntimeStatus>("/runtime/xray").await.ok();
+            let b=api::get::<RuntimeStatus>("/runtime/sudoku").await.ok();
+            let c=api::get::<RuntimeStatus>("/runtime/mtproto").await.ok();
+            let _=xray.try_set(a);let _=sudoku.try_set(b);let _=mtproto.try_set(c);
+            let _=runtime_busy.try_set(false);
+        });
+    };
     refresh();
     if let Ok(handle)=leptos::leptos_dom::helpers::set_interval_with_handle(refresh,Duration::from_secs(30)){on_cleanup(move||handle.clear());}
     let runtime_uptime=move|engine:RwSignal<Option<RuntimeStatus>>|{
         let now=metrics.get().map(|s|s.sampled_at);
-        let seconds=engine.get().and_then(|r|r.started_at).zip(now).and_then(|(start,end)|u64::try_from(end-start).ok());
+        let seconds=engine.get().filter(|r|r.phase==RuntimePhase::Running).and_then(|r|r.started_at).zip(now).and_then(|(start,end)|u64::try_from(end-start).ok());
         uptime(seconds)
+    };
+    let runtime_status=move|engine:RwSignal<Option<RuntimeStatus>>|match engine.get().map(|r|r.phase){
+        Some(RuntimePhase::Running)=>"Работает",
+        Some(RuntimePhase::Stopped)=>"Остановлен",
+        Some(RuntimePhase::Failed)=>"Ошибка",
+        Some(RuntimePhase::NotConfigured)=>"Не настроен",
+        None=>"Нет данных",
     };
     let sudoku_details=RwSignal::new(false);
     view!{<section class="card ov-system-strip">
         <div><h3><crate::icons::Icon name="clock-circle"/>"Время работы"</h3><div class="ov-strip-values">
-            <div><small>"Xray"</small><strong>{move||runtime_uptime(xray)}</strong></div>
-            <div><small><button type="button" class="ov-sudoku-link" on:click=move|_|sudoku_details.set(true)>"Sudoku"</button></small><strong>{move||runtime_uptime(sudoku)}</strong></div>
+            <div data-overview-engine="xray" title=move||runtime_status(xray)><small>"Xray"</small><strong>{move||runtime_uptime(xray)}</strong></div>
+            <div data-overview-engine="sudoku" title=move||runtime_status(sudoku)><small><button type="button" class="ov-sudoku-link" on:click=move|_|sudoku_details.set(true)>"Sudoku"</button></small><strong>{move||runtime_uptime(sudoku)}</strong></div>
+            <div data-overview-engine="mtproto" title=move||runtime_status(mtproto)><small>"MTProto"</small><strong>{move||runtime_uptime(mtproto)}</strong></div>
             <div><small>"OS"</small><strong>{move||uptime(metrics.get().and_then(|s|s.uptime_seconds))}</strong></div>
         </div></div>
         <div><h3><crate::icons::Icon name="database"/>"Панель"</h3><div class="ov-strip-values">

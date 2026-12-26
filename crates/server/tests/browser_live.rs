@@ -371,6 +371,9 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         assert_eq!(desktop,true);
         browser.element("xpath","//button[normalize-space(.)='Перезапуск' and @disabled]").await;
         browser.element("css selector", "[data-host-metric=memory]").await;
+        for engine in ["xray","sudoku","mtproto"] {
+            browser.element("css selector",&format!("[data-overview-engine={engine}][title]:not([title=\"Нет данных\"])")).await;
+        }
         browser.element("xpath", "//span[@data-host-metric='memory' and normalize-space(.)!='—']").await;
         browser.element("css selector", "[data-host-history=memory] path.history-values[d^=M]").await;
         let painted=browser.request("POST","/execute/sync",Some(json!({"script":"const svg=document.querySelector('[data-host-history=disk]');const pct=Number(document.querySelector('[data-host-metric=disk]').textContent);const marker=svg.querySelector('.resource-latest'),area=svg.querySelector('.resource-history-area');const height=svg.viewBox.baseVal.height;const y=Number(marker.getAttribute('cy'));const layers=[...svg.querySelectorAll('.resource-history-area')];return pct>0&&Math.abs(y-((height-20)-pct/100*(height-28)))<0.1&&layers.length>=20&&layers.every(p=>Number(getComputedStyle(p).fillOpacity)>0&&p.getAttribute('d').includes('Z'))&&area.getBBox().height>0;","args":[]}))).await.unwrap();assert_eq!(painted,true);

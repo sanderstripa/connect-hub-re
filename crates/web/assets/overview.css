@@ -281,3 +281,6 @@ html:has(.overview){scrollbar-gutter:stable}
 .overview .ov-update-scroll{min-height:0;overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column;gap:10px;scrollbar-width:thin;padding-right:2px}
 .overview .ov-update-scroll>*{flex-shrink:0}
 .overview .resource-chart .resource-history-area{fill:currentColor;fill-opacity:.00895;stroke:none}
+
+.overview .ov-system-strip>div:first-child .ov-strip-values{flex-wrap:wrap;gap:8px}
+.overview .ov-system-strip>div:first-child .ov-strip-values>div+div{padding-inline-start:8px}
