@@ -495,6 +495,32 @@ fn trusted_binary(binary: &Path) -> Result<PathBuf> {
     Ok(p)
 }
 
+/// Notify systemd from the main process only, after validating final socket
+/// permissions. A separate ExecStartPost causes systemd to re-apply its
+/// RuntimeDirectory ownership and can undo the restricted shared group.
+fn notify_ready() -> Result<()> {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::{
+        ffi::OsStrExt,
+        net::{SocketAddr, UnixDatagram},
+    };
+    let Some(path) = std::env::var_os("NOTIFY_SOCKET") else {
+        return Ok(());
+    };
+    let bytes = path.as_os_str().as_bytes();
+    let address = if bytes.first() == Some(&b'@') {
+        SocketAddr::from_abstract_name(&bytes[1..])
+    } else {
+        SocketAddr::from_pathname(Path::new(&path))
+    }
+    .map_err(|_| "invalid service notification endpoint")?;
+    let socket = UnixDatagram::unbound().map_err(|_| "cannot open service notification socket")?;
+    socket
+        .send_to_addr(b"READY=1", &address)
+        .map_err(|_| "cannot notify service readiness")?;
+    Ok(())
+}
+
 pub async fn serve(
     kind: Kind,
     binary: PathBuf,
@@ -569,6 +595,7 @@ pub async fn serve(
         .map_err(|_| "cannot set worker shutdown signal")?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .map_err(|_| "cannot set worker interrupt signal")?;
+    notify_ready()?;
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     loop {
         let (mut stream, _) = tokio::select! {

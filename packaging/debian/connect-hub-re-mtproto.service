@@ -5,7 +5,8 @@ StartLimitIntervalSec=120
 StartLimitBurst=3
 
 [Service]
-Type=exec
+Type=notify
+NotifyAccess=main
 User=connect-hub-re-mtproto
 Group=connect-hub-re-mtproto
 SupplementaryGroups=connect-hub-re
@@ -15,7 +16,6 @@ StateDirectory=connect-hub-re-mtproto
 StateDirectoryMode=0700
 EnvironmentFile=/etc/connect-hub-re/primary-mtproto
 ExecStart=/usr/lib/connect-hub-re/connect-hub serve-primary-worker mtproto --binary ${ENGINE_BINARY} $ENGINE_ARGS
-ExecStartPost=/usr/bin/timeout 20 /bin/sh -c 'while ! test -S /run/connect-hub-re-mtproto/control.sock || ! stat -c %%a /run/connect-hub-re-mtproto/control.sock 2>/dev/null | grep -qx 660; do sleep .2; done'
 Restart=on-failure
 RestartSec=5s
 TimeoutStartSec=25s

@@ -5,7 +5,8 @@ StartLimitIntervalSec=120
 StartLimitBurst=3
 
 [Service]
-Type=exec
+Type=notify
+NotifyAccess=main
 User=connect-hub-re-xray
 Group=connect-hub-re-xray
 SupplementaryGroups=connect-hub-re
@@ -15,7 +16,6 @@ StateDirectory=connect-hub-re-xray
 StateDirectoryMode=0700
 EnvironmentFile=/etc/connect-hub-re/primary-xray
 ExecStart=/usr/lib/connect-hub-re/connect-hub serve-primary-worker xray --binary ${ENGINE_BINARY} $ENGINE_ARGS
-ExecStartPost=/usr/bin/timeout 20 /bin/sh -c 'while ! test -S /run/connect-hub-re-xray/control.sock || ! stat -c %%a /run/connect-hub-re-xray/control.sock 2>/dev/null | grep -qx 660; do sleep .2; done'
 Restart=on-failure
 RestartSec=5s
 TimeoutStartSec=25s
