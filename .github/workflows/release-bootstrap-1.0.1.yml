@@ -34,9 +34,12 @@ jobs:
           launcher=packaging/debian/install-1.0.1.sh
           pkgsha=$(sed -n 's/^package_sha=//p' "$launcher")
           guidesha=$(sed -n 's/^guided_sha=//p' "$launcher")
-          [[ $pkgsha =~ ^[0-9a-f]{64}$ && $guidesha =~ ^[0-9a-f]{64}$ ]]
+          guiderev=$(sed -n 's/^guided_rev=//p' "$launcher")
+          [[ $pkgsha =~ ^[0-9a-f]{64}$ && $guidesha =~ ^[0-9a-f]{64}$ && $guiderev =~ ^[0-9a-f]{40}$ ]]
           printf '%s  %s\n' "$pkgsha" candidate/connect-hub-re_amd64.deb | sha256sum --check
-          cp packaging/debian/install.sh candidate/install-guided.sh
+          # The historical launcher deliberately pins an immutable guide.
+          # The current development guide is not that historical release.
+          gh api "repos/$GITHUB_REPOSITORY/contents/packaging/debian/install.sh?ref=$guiderev" --jq .content | base64 -d > candidate/install-guided.sh
           printf '%s  %s\n' "$guidesha" candidate/install-guided.sh | sha256sum --check
           bash -n "$launcher" candidate/install-guided.sh
       - name: Prepare disposable Debian 13 with systemd and SSH packages
@@ -67,7 +70,7 @@ jobs:
         run: |
           mkdir -p verified
           install -m 0644 packaging/debian/install-1.0.1.sh verified/install.sh
-          install -m 0644 packaging/debian/install.sh verified/install-guided.sh
+          install -m 0644 candidate/install-guided.sh verified/install-guided.sh
           (cd verified && sha256sum install.sh install-guided.sh > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
