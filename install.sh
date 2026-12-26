@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Connect Hub RE 1.0.7: verified prebuilt package, no compilation or token.
+# Connect Hub RE 1.0.8: verified prebuilt package, no compilation or token.
 set -Eeuo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -11,7 +11,7 @@ msg() { if [[ $lang == en ]]; then printf '%s' "$2"; else printf '%s' "$1"; fi; 
 say() { local fmt; fmt=$(msg "$1" "$2"); shift 2; printf "$fmt" "$@"; }
 die() { printf 'Connect Hub RE: %s\n' "$*" >&2; exit 1; }
 
-say '\nCONNECT HUB RE 1.0.7\n[Подготовка 1/5] Проверяю систему...\n' '\nCONNECT HUB RE 1.0.7\n[Preparation 1/5] Checking system...\n'
+say '\nCONNECT HUB RE 1.0.8\n[Подготовка 1/5] Проверяю систему...\n' '\nCONNECT HUB RE 1.0.8\n[Preparation 1/5] Checking system...\n'
 ((EUID == 0)) || die "$(msg 'запусти команду от root' 'run as root')"
 [[ $# == 0 ]] || die "$(msg 'установщик не требует параметров' 'use --lang ru or --lang en only')"
 # shellcheck disable=SC1091
@@ -30,12 +30,12 @@ flock -n 8 || die "$(msg 'установщик RE уже запущен' 'anothe
 
 # Exact verified bytes of the stable public release. The source stamp is
 # independent of the version and must match the package tested in Debian CI.
-release_version=1.0.7
-source_rev=743539775816af557cf5597e26be2487398f01a8
-package_sha_amd64=39ba8d1da0295f3b79799caab8991a5f28a0e13facd74ec6257d3ec0c0362fbc
-package_sha_arm64=58eaf39bd67d3ed5526721471fe6ff59c58319bb0f41f93c68eb6104f610d693
+release_version=1.0.8
+source_rev=ffe1d14f06bd2fe0732af6a85e6ac002e2385d92
+package_sha_amd64=c8d33a8f22a7cc27f97fea268b268c748ad5ef0cc1808ee88a3508325e90c14c
+package_sha_arm64=eed5d6e8f8784db4a37d12207fb7cba9b63fd89bfc9cf89b655237d7c593c951
 case "$arch" in amd64) package_sha=$package_sha_amd64;; arm64) package_sha=$package_sha_arm64;; esac
-guided_rev=743539775816af557cf5597e26be2487398f01a8
+guided_rev=ffe1d14f06bd2fe0732af6a85e6ac002e2385d92
 guided_sha=7887d45a857d1aef03586e78d8af21120e212553e889581c188400456f4179a8
 
 stage=$(mktemp -d /var/tmp/connect-hub-re-install.XXXXXXXX)
@@ -71,19 +71,19 @@ fetch() {
     printf '%s  %s\n' "$3" "$2" | sha256sum --check --status ||
         die "$(msg "не совпала контрольная сумма ${1##*/}" "checksum mismatch: ${1##*/}")"
 }
-say '\n[Подготовка 3/5] Скачиваю готовую панель 1.0.7. Компиляция не нужна.\n' '\n[Preparation 3/5] Downloading prebuilt panel 1.0.7. No compilation required.\n'
+say '\n[Подготовка 3/5] Скачиваю готовую панель 1.0.8. Компиляция не нужна.\n' '\n[Preparation 3/5] Downloading prebuilt panel 1.0.8. No compilation required.\n'
 pkg="$stage/connect-hub-re_${arch}.deb"
-fetch https://github.com/sanderstripa/connect-hub-re/releases/download/v1.0.7/connect-hub-re_${arch}.deb "$pkg" "$package_sha"
+fetch https://github.com/sanderstripa/connect-hub-re/releases/download/v1.0.8/connect-hub-re_${arch}.deb "$pkg" "$package_sha"
 say 'Скачиваю мастер установки...\n' 'Downloading setup wizard...\n'
 fetch "https://raw.githubusercontent.com/sanderstripa/connect-hub-re/$guided_rev/packaging/debian/install.sh" "$stage/guided.sh" "$guided_sha"
 
 say '\n[Подготовка 4/5] Контрольные суммы совпали. Проверяю версию и архитектуру пакета...\n' '\n[Preparation 4/5] Checksums verified. Checking package version and architecture...\n'
 [[ $(dpkg-deb -f "$pkg" Package) == connect-hub-re &&
-   $(dpkg-deb -f "$pkg" Version) == 1.0.7 &&
+   $(dpkg-deb -f "$pkg" Version) == 1.0.8 &&
    $(dpkg-deb -f "$pkg" Architecture) == "$arch" ]] || die "$(msg 'неверный пакет' 'wrong package')"
 [[ $(dpkg-deb --fsys-tarfile "$pkg" | tar -xOf - ./usr/share/connect-hub-re/BUILD_SOURCE) == "$source_rev" ]] ||
     die "$(msg 'пакет не совпал с проверенной сборкой' 'package does not match the verified build')"
-say 'Готовый пакет 1.0.7 проверен.\n' 'Prebuilt package 1.0.7 verified.\n'
+say 'Готовый пакет 1.0.8 проверен.\n' 'Prebuilt package 1.0.8 verified.\n'
 
 say '\n[Подготовка 5/5] Открываю мастер настройки.\n' '\n[Preparation 5/5] Starting setup wizard.\n'
 bash "$stage/guided.sh" --guided --package "$pkg" --sha256 "$package_sha" </dev/tty
