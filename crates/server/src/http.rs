@@ -19,7 +19,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, RwLock, Semaphore};
 use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer, trace::TraceLayer};
 
 pub struct AppState {
@@ -39,50 +39,67 @@ pub struct AppState {
     maintenance_slot: Arc<Semaphore>,
     observed_usage_started: std::sync::atomic::AtomicBool,
     host_history: Arc<crate::host_metrics::History>,
-    runtime: Mutex<Engines>,
+    configuration: RwLock<()>,
+    runtime: Engines,
 }
+// A configuration writer is exclusive with lifecycle actions; independent engines
+// own their own locks. Never acquire the configuration lease after an engine lock.
 struct Engines {
-    xray: crate::runtime::Runtime,
-    sudoku: sudoku::SudokuRuntime,
-    mtproto: mtproto::MtprotoRuntime,
-    tuic: tuic::TuicControl,
-    awg: awg::AwgRuntime,
-    hy2: hy2::Hy2Control,
-    wg: awg::AwgRuntime,
-    forward: forward::ForwardRuntime,
-    tunnel: crate::private_tunnel::Runtime,
+    xray: Mutex<crate::runtime::Runtime>,
+    sudoku: Mutex<sudoku::SudokuRuntime>,
+    mtproto: Mutex<mtproto::MtprotoRuntime>,
+    tuic: Mutex<tuic::TuicControl>,
+    awg: Mutex<awg::AwgRuntime>,
+    hy2: Mutex<hy2::Hy2Control>,
+    wg: Mutex<awg::AwgRuntime>,
+    forward: Mutex<forward::ForwardRuntime>,
+    tunnel: Mutex<crate::private_tunnel::Runtime>,
 }
-impl Engines{
-    async fn running(&mut self)->bool{self.xray.running()||self.sudoku.running()||self.mtproto.running()||self.tuic.running_or_unknown().await||self.awg.running()||self.wg.running()||self.forward.running()||self.hy2.running_or_unknown().await}
+impl Engines {
+    async fn other_running(&self) -> bool {
+        if self.sudoku.lock().await.running() { return true; }
+        if self.mtproto.lock().await.running() { return true; }
+        if self.tuic.lock().await.running_or_unknown().await { return true; }
+        if self.awg.lock().await.running() { return true; }
+        if self.wg.lock().await.running() { return true; }
+        if self.forward.lock().await.running() { return true; }
+        self.hy2.lock().await.running_or_unknown().await
+    }
+    // Call while holding an exclusive configuration lease. No engine lock
+    // may be held by the caller, because this checks each engine in turn.
+    async fn running(&self) -> bool {
+        if self.xray.lock().await.running() { return true; }
+        self.other_running().await
+    }
 }
 impl AppState {
     #[cfg(target_os="linux")]
     pub async fn configure_tuic_worker(&self)->anyhow::Result<()>{
         let worker=tuic::TuicControl::remote().await.map_err(anyhow::Error::msg)?;
         let endpoint=worker.worker_endpoint().ok_or_else(||anyhow::anyhow!("worker endpoint unavailable"))?;
-        let mut runtime=self.runtime.lock().await;
-        runtime.xray.set_tuic_worker_endpoint(endpoint)?;
-        runtime.tuic=worker;
+        let _lease=self.configuration.write().await;
+        self.runtime.xray.lock().await.set_tuic_worker_endpoint(endpoint)?;
+        *self.runtime.tuic.lock().await=worker;
         Ok(())
     }
     #[cfg(target_os="linux")]
     pub async fn configure_hy2_worker(&self)->anyhow::Result<()>{
         let worker=hy2::Hy2Control::remote().await.map_err(anyhow::Error::msg)?;
         let endpoint=worker.worker_endpoint().ok_or_else(||anyhow::anyhow!("worker endpoint unavailable"))?;
-        let mut runtime=self.runtime.lock().await;
-        runtime.xray.set_hy2_worker_endpoint(endpoint)?;
-        runtime.hy2=worker;
+        let _lease=self.configuration.write().await;
+        self.runtime.xray.lock().await.set_hy2_worker_endpoint(endpoint)?;
+        *self.runtime.hy2.lock().await=worker;
         Ok(())
     }
     /// Startup-only local policy. No HTTP endpoint can change addresses, trust, keys or targets.
     pub async fn configure_private_tunnel(&self,policy:&std::path::Path)->anyhow::Result<()>{
         let approved=crate::private_tunnel::Runtime::from_policy(policy).map_err(anyhow::Error::msg)?;
-        let mut engines=self.runtime.lock().await;
-        anyhow::ensure!(engines.tunnel.status().phase==connect_hub_domain::RuntimePhase::NotConfigured,"private tunnel already configured");
-        engines.xray.set_private_peer(approved.xray_peer());engines.tunnel=approved;Ok(())
+        let _lease=self.configuration.write().await;
+        anyhow::ensure!(self.runtime.tunnel.lock().await.status().phase==connect_hub_domain::RuntimePhase::NotConfigured,"private tunnel already configured");
+        self.runtime.xray.lock().await.set_private_peer(approved.xray_peer());*self.runtime.tunnel.lock().await=approved;Ok(())
     }
     #[cfg(target_os="linux")]
-    pub async fn enable_managed_tunnel_marker(&self){self.runtime.lock().await.tunnel.enable_managed_marker();}
+    pub async fn enable_managed_tunnel_marker(&self){let _lease=self.configuration.write().await;self.runtime.tunnel.lock().await.enable_managed_marker();}
     pub async fn enable_xray_publication(&self) -> anyhow::Result<()> {
         self.configure_xray_publication(false).await
     }
@@ -93,12 +110,13 @@ impl AppState {
         self.configure_xray_transports(trojan,vmess,false).await
     }
     pub async fn configure_xray_transports(&self,trojan:bool,vmess:bool,grpc_vless:bool)->anyhow::Result<()> {
-        self.runtime.lock().await.xray.enable_publication(&self.origin, trojan, vmess, grpc_vless)
+        let _lease=self.configuration.write().await;
+        self.runtime.xray.lock().await.enable_publication(&self.origin, trojan, vmess, grpc_vless)
     }
     /// Startup-only opt-in for a trusted HTTPS edge with verified request-log
     /// privacy. Never enable this for a generic or legacy proxy.
     pub async fn enable_subscription_urls(state: &mut Arc<Self>) -> anyhow::Result<()> {
-        anyhow::ensure!(state.secure_cookie && state.runtime.lock().await.xray.publication().is_some(),
+        anyhow::ensure!(state.secure_cookie && state.runtime.xray.lock().await.publication().is_some(),
             "subscription URLs need trusted HTTPS publication");
         Arc::get_mut(state).ok_or_else(|| anyhow::anyhow!("subscription URL setup must precede router startup"))?.subscription_urls = true;
         Ok(())
@@ -160,7 +178,18 @@ impl AppState {
             maintenance_slot: Arc::new(Semaphore::new(1)),
             observed_usage_started: std::sync::atomic::AtomicBool::new(false),
             host_history,
-            runtime: Mutex::new(Engines {xray:crate::runtime::Runtime::new(xray),sudoku:sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard),mtproto:mtproto::MtprotoRuntime::new(mtproto),tuic:tuic::TuicControl::new(tuic),awg:awg::AwgRuntime::new(awg),hy2:hy2::Hy2Control::new(hy2),wg:awg::AwgRuntime::new_wireguard(wg),forward:forward::ForwardRuntime::new(forward),tunnel:crate::private_tunnel::Runtime::default()}),
+            configuration: RwLock::new(()),
+            runtime: Engines {
+                xray: Mutex::new(crate::runtime::Runtime::new(xray)),
+                sudoku: Mutex::new(sudoku::SudokuRuntime::new(sudoku,allow_sudoku_wildcard)),
+                mtproto: Mutex::new(mtproto::MtprotoRuntime::new(mtproto)),
+                tuic: Mutex::new(tuic::TuicControl::new(tuic)),
+                awg: Mutex::new(awg::AwgRuntime::new(awg)),
+                hy2: Mutex::new(hy2::Hy2Control::new(hy2)),
+                wg: Mutex::new(awg::AwgRuntime::new_wireguard(wg)),
+                forward: Mutex::new(forward::ForwardRuntime::new(forward)),
+                tunnel: Mutex::new(crate::private_tunnel::Runtime::default()),
+            },
         }))
     }
 }
@@ -284,6 +313,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/security/status",get(server_security_status))
         .route("/security/guard",post(server_security_guard).layer(DefaultBodyLimit::max(1024)))
         .route("/network/local", get(local_network))
+        .route("/network/ports", get(network_ports))
         .route("/network/geodata",get(xray_geodata))
         .route("/network/xray-peer",get(xray_private_peer))
         .route("/network/xray-policy", get(xray_network_policy).put(save_xray_network_policy).layer(DefaultBodyLimit::max(32768)))
@@ -478,7 +508,7 @@ async fn dashboard(
 ) -> Result<Json<Dashboard>, ApiError> {
     identity(&s, &headers).await?;
     let mut dashboard=data::dashboard(&s.db).await?;
-    dashboard.runtime=serde_json::to_value(s.runtime.lock().await.xray.status().phase)
+    dashboard.runtime=serde_json::to_value(s.runtime.xray.lock().await.status().phase)
         .ok().and_then(|v|v.as_str().map(str::to_owned)).unwrap_or_else(||"unknown".into());
     Ok(Json(dashboard))
 }
@@ -512,21 +542,21 @@ async fn dashboard_logs(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result
 }
 
 async fn dashboard_xray_online(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Option<Vec<String>>>,ApiError>{
-    identity(&s,&headers).await?;let Some((generation,reader,_))=s.runtime.lock().await.xray.usage_reader()else{return Ok(Json(None))};
+    identity(&s,&headers).await?;let Some((generation,reader,_))=s.runtime.xray.lock().await.usage_reader()else{return Ok(Json(None))};
     let ids=reader.online().await.map_err(|e|ApiError(StatusCode::CONFLICT,e.into()))?;
-    if !s.runtime.lock().await.xray.usage_is_current(&generation){return Err(ApiError(StatusCode::CONFLICT,"Xray generation changed".into()));}Ok(Json(Some(ids)))
+    if !s.runtime.xray.lock().await.usage_is_current(&generation){return Err(ApiError(StatusCode::CONFLICT,"Xray generation changed".into()));}Ok(Json(Some(ids)))
 }
 async fn dashboard_xray_metrics(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Option<connect_hub_domain::DashboardXrayMetrics>>,ApiError>{
-    identity(&s,&headers).await?;let Some((generation,reader,_))=s.runtime.lock().await.xray.usage_reader()else{return Ok(Json(None))};
+    identity(&s,&headers).await?;let Some((generation,reader,_))=s.runtime.xray.lock().await.usage_reader()else{return Ok(Json(None))};
     let metrics=reader.system_metrics().await.map_err(|e|ApiError(StatusCode::CONFLICT,e.into()))?;
-    if !s.runtime.lock().await.xray.usage_is_current(&generation){return Err(ApiError(StatusCode::CONFLICT,"Xray generation changed".into()));}Ok(Json(Some(metrics)))
+    if !s.runtime.xray.lock().await.usage_is_current(&generation){return Err(ApiError(StatusCode::CONFLICT,"Xray generation changed".into()));}Ok(Json(Some(metrics)))
 }
 
 async fn dashboard_xray_history(State(s):State<Arc<AppState>>,axum::extract::Query(query):axum::extract::Query<HostHistoryQuery>,headers:HeaderMap)->Result<Json<Vec<connect_hub_domain::DashboardXrayMetrics>>,ApiError>{
     identity(&s,&headers).await?;let samples=crate::host_metrics::xray_history(&s.db,query.minutes.unwrap_or(2)).await.map_err(|_|ApiError::internal())?;Ok(Json(samples))
 }
 async fn dashboard_xray_config(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<serde_json::Value>,ApiError>{
-    identity(&s,&headers).await?;let config=s.runtime.lock().await.xray.overview_config(&s.db).await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?;Ok(Json(config))
+    identity(&s,&headers).await?;let _lease=s.configuration.read().await;let config=s.runtime.xray.lock().await.overview_config(&s.db).await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?;Ok(Json(config))
 }
 
 async fn component_inventory(
@@ -539,13 +569,13 @@ async fn component_inventory(
             ApiError(StatusCode::TOO_MANY_REQUESTS, "component inventory is busy".into())
         })?;
         let mut inventory=crate::maintenance::inventory().await;
-        let mut engines=s.runtime.lock().await;
+
         for (id,label,phase) in [
-            ("sudoku","Sudoku Core",engines.sudoku.status().phase),
-            ("mtproto","MTProto · Telemt",engines.mtproto.status().phase),
-            ("wg","WireGuard",engines.wg.status().phase),
-            ("awg","AmneziaWG",engines.awg.status().phase),
-            ("forward","DokodemoDoor",engines.forward.status().phase),
+            ("sudoku","Sudoku Core",{ let phase = s.runtime.sudoku.lock().await.status().phase; phase }),
+            ("mtproto","MTProto · Telemt",{ let phase = s.runtime.mtproto.lock().await.status().phase; phase }),
+            ("wg","WireGuard",{ let phase = s.runtime.wg.lock().await.status().phase; phase }),
+            ("awg","AmneziaWG",{ let phase = s.runtime.awg.lock().await.status().phase; phase }),
+            ("forward","DokodemoDoor",{ let phase = s.runtime.forward.lock().await.status().phase; phase }),
         ] {
             inventory.items.push(connect_hub_domain::ComponentVersion{id:id.into(),group:"network".into(),label:label.into(),
                 installed:(id=="forward").then(||env!("CARGO_PKG_VERSION").into()),candidate:None,
@@ -660,8 +690,8 @@ async fn connection_create(
     Json(input): Json<ConnectionDraft>,
 ) -> Result<(StatusCode, Json<Connection>), ApiError> {
     authorize_write(&s, &headers).await?;
-    let mut runtime=s.runtime.lock().await;
-    if runtime.running().await {
+    let _lease=s.configuration.write().await;
+    if s.runtime.running().await {
         return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     Ok((
@@ -676,8 +706,8 @@ async fn connection_update(
     Json(input): Json<ConnectionDraft>,
 ) -> Result<Json<Connection>, ApiError> {
     authorize_write(&s, &headers).await?;
-    let mut runtime=s.runtime.lock().await;
-    if runtime.running().await {
+    let _lease=s.configuration.write().await;
+    if s.runtime.running().await {
         return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     Ok(Json(data::update_connection(&s.db, &id, input).await?))
@@ -688,8 +718,8 @@ async fn connection_delete(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     authorize_write(&s, &headers).await?;
-    let mut runtime=s.runtime.lock().await;
-    if runtime.running().await {
+    let _lease=s.configuration.write().await;
+    if s.runtime.running().await {
         return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     data::delete_connection(&s.db, &id).await?;
@@ -718,8 +748,8 @@ async fn client_create(
     Json(input): Json<ClientDraft>,
 ) -> Result<(StatusCode, Json<Client>), ApiError> {
     authorize_write(&s, &headers).await?;
-    let mut runtime=s.runtime.lock().await;
-    if runtime.running().await {
+    let _lease=s.configuration.write().await;
+    if s.runtime.running().await {
         return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     Ok((
@@ -734,8 +764,8 @@ async fn client_update(
     Json(input): Json<ClientDraft>,
 ) -> Result<Json<Client>, ApiError> {
     authorize_write(&s, &headers).await?;
-    let mut runtime=s.runtime.lock().await;
-    if runtime.running().await {
+    let _lease=s.configuration.write().await;
+    if s.runtime.running().await {
         return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     Ok(Json(data::update_client(&s.db, &id, &client, input).await?))
@@ -746,8 +776,8 @@ async fn client_delete(
     Path((id, client)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     authorize_write(&s, &headers).await?;
-    let mut runtime=s.runtime.lock().await;
-    if runtime.running().await {
+    let _lease=s.configuration.write().await;
+    if s.runtime.running().await {
         return Err(ApiError(StatusCode::CONFLICT,"stop managed engines before modifying connections or clients".into()));
     }
     data::delete_client(&s.db, &id, &client).await?;
@@ -907,22 +937,47 @@ async fn execute_node_job(state:&Arc<AppState>,job:&connect_hub_domain::NodeCont
     use connect_hub_domain::{NodeControlAction as A,NodeControlEngine as E,NodeControlOutcome as O,NodeControlResult as R};
     let failed=||R{outcome:O::Failed,phase:None,active:None};
     let action=match job.action{A::Status=>None,A::Start=>Some(RuntimeAction::Start),A::Stop=>Some(RuntimeAction::Stop),A::Restart=>Some(RuntimeAction::Restart)};
-    let mut engines=state.runtime.lock().await;
-    if job.expires_at<=crate::now(){return R{outcome:O::Denied,phase:None,active:None};}
-    #[cfg(target_os="linux")]
-    if managed&&crate::managed_network::maintenance(){return R{outcome:O::Denied,phase:None,active:None};}
+    let _lease=state.configuration.read().await;
+    let denied=||{
+        #[cfg(target_os="linux")]
+        if managed&&crate::managed_network::maintenance(){return true;}
+        job.expires_at<=crate::now()
+    };
+    if denied(){return R{outcome:O::Denied,phase:None,active:None};}
     match job.engine{
         E::PrivateTunnel=>{
-            let value=match action{None=>engines.tunnel.status(),Some(action)=>match engines.tunnel.action(action).await{Ok(v)=>v,Err(_)=>return failed()}};
+            let mut engine=state.runtime.tunnel.lock().await;
+            if denied(){return R{outcome:O::Denied,phase:None,active:None};}
+            let value=match action{None=>engine.status(),Some(action)=>match engine.action(action).await{Ok(v)=>v,Err(_)=>return failed()}};
             R{outcome:O::Ok,phase:Some(value.phase),active:Some(value.active_sessions)}
         },
         E::Xray=>{
-            let value=match action{None=>engines.xray.status(),Some(action)=>match engines.xray.action(&state.db,action).await{Ok(v)=>v,Err(_)=>return failed()}};
-            let watch=matches!(action,Some(RuntimeAction::Start|RuntimeAction::Restart)).then(||engines.xray.expiry_watch()).flatten();
-            drop(engines);if let Some(watch)=watch{arm_xray_expiry(state,watch);}
+            let mut engine=state.runtime.xray.lock().await;
+            if denied(){return R{outcome:O::Denied,phase:None,active:None};}
+            let value=match action{None=>engine.status(),Some(action)=>match engine.action(&state.db,action).await{Ok(v)=>v,Err(_)=>return failed()}};
+            let watch=matches!(action,Some(RuntimeAction::Start|RuntimeAction::Restart)).then(||engine.expiry_watch()).flatten();
+            drop(engine);if let Some(watch)=watch{arm_xray_expiry(state,watch);}
             R{outcome:O::Ok,phase:Some(value.phase),active:Some(value.active_connections)}
         }
     }
+}
+
+async fn network_ports(
+    State(s): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<connect_hub_domain::PortDiagnostics>, ApiError> {
+    identity(&s, &headers).await?;
+    let task = tokio::spawn(async move {
+        // Keep the permit until the blocking work finishes even if the HTTP
+        // client disconnects. Avoid unbounded detached procfs readers.
+        let _slot = s.host_metrics_slots.try_acquire().map_err(|_| {
+            ApiError(StatusCode::TOO_MANY_REQUESTS, "host diagnostics busy".into())
+        })?;
+        let records = data::list_connections(&s.db).await?;
+        tokio::task::spawn_blocking(move || crate::ports::diagnose(&records))
+            .await.map_err(|_| ApiError::internal())
+    });
+    Ok(Json(task.await.map_err(|_| ApiError::internal())??))
 }
 
 async fn local_network(
@@ -936,16 +991,16 @@ async fn local_network(
     })
     .await
     .map_err(|_| ApiError::internal())?;
-    let mut local = s.runtime.lock().await;
+
     let engines = [
-        (NetworkEngine::Xray, local.xray.status()),
-        (NetworkEngine::Sudoku, local.sudoku.status()),
-        (NetworkEngine::Mtproto, local.mtproto.status()),
-        (NetworkEngine::Tuic, local.tuic.status().await),
-        (NetworkEngine::AmneziaWg, local.awg.status()),
-        (NetworkEngine::Hysteria2, local.hy2.status().await),
-        (NetworkEngine::WireGuard, local.wg.status()),
-        (NetworkEngine::Forward, local.forward.status()),
+        (NetworkEngine::Xray, { let status = s.runtime.xray.lock().await.status(); status }),
+        (NetworkEngine::Sudoku, { let status = s.runtime.sudoku.lock().await.status(); status }),
+        (NetworkEngine::Mtproto, { let status = s.runtime.mtproto.lock().await.status(); status }),
+        (NetworkEngine::Tuic, { let status = s.runtime.tuic.lock().await.status().await; status }),
+        (NetworkEngine::AmneziaWg, { let status = s.runtime.awg.lock().await.status(); status }),
+        (NetworkEngine::Hysteria2, { let status = s.runtime.hy2.lock().await.status().await; status }),
+        (NetworkEngine::WireGuard, { let status = s.runtime.wg.lock().await.status(); status }),
+        (NetworkEngine::Forward, { let status = s.runtime.forward.lock().await.status(); status }),
     ]
     .into_iter()
     .map(|(engine, status)| NetworkEngineState {
@@ -971,15 +1026,16 @@ async fn published_state(
 ) -> Result<Json<connect_hub_domain::PublishedVlessState>, ApiError> {
     use connect_hub_domain::PublishedVlessState;
     identity(&s, &headers).await?;
-    let mut engines = s.runtime.lock().await;
-    if !engines.xray.publication().is_some_and(|p| p.supports(kind) && (!grpc || p.supports_vless_grpc())) {
-        let phase = engines.xray.status().phase;
+    let _lease=s.configuration.read().await;
+    let mut engine=s.runtime.xray.lock().await;
+    if !engine.publication().is_some_and(|p| p.supports(kind) && (!grpc || p.supports_vless_grpc())) {
+        let phase = engine.status().phase;
         return Ok(Json(PublishedVlessState { available: false, phase, entry: None }));
     }
     let records = crate::xray::stored_records(&s.db).await?;
-    let now = engines.xray.publication_now();
-    let phase = engines.xray.status().phase;
-    let entry = engines.xray.publication().and_then(|p| p.first_client(kind, &records, now));
+    let now = engine.publication_now();
+    let phase = engine.status().phase;
+    let entry = engine.publication().and_then(|p| p.first_client(kind, &records, now));
     Ok(Json(PublishedVlessState { available: true, phase, entry }))
 }
 
@@ -990,13 +1046,15 @@ async fn seed_published(
     grpc: bool,
 ) -> Result<(StatusCode, Json<connect_hub_domain::PublishedVlessEntry>), ApiError> {
     authorize_write(&s, &headers).await?;
-    let mut engines = s.runtime.lock().await;
-    if !engines.xray.publication().is_some_and(|p| p.supports(kind) && (!grpc || p.supports_vless_grpc())) || engines.running().await {
+    let _lease=s.configuration.write().await;
+    let running=s.runtime.running().await;
+    let mut engine=s.runtime.xray.lock().await;
+    if !engine.publication().is_some_and(|p| p.supports(kind) && (!grpc || p.supports_vless_grpc())) || running {
         return Err(ApiError(StatusCode::CONFLICT, "published WebSocket is unavailable or an engine is already running".into()));
     }
     let records = crate::xray::stored_records(&s.db).await?;
-    let now = engines.xray.publication_now();
-    let publication = engines.xray.publication()
+    let now = engine.publication_now();
+    let publication = engine.publication()
         .ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
     let (worker_hy2,worker_tuic)=publication.worker_records(&records)
         .map_err(|err|ApiError(StatusCode::CONFLICT,err.to_string()))?;
@@ -1017,10 +1075,11 @@ async fn published_profile(
     kind: PublishedKind,
 ) -> Result<Json<connect_hub_domain::PublishedVlessProfile>, ApiError> {
     authorize_write(&s, &headers).await?;
-    let mut engines = s.runtime.lock().await;
+    let _lease=s.configuration.read().await;
+    let mut engine=s.runtime.xray.lock().await;
     let records = crate::xray::stored_records(&s.db).await?;
-    let now = engines.xray.publication_now();
-    let publication = engines.xray.publication().filter(|p| p.supports(kind))
+    let now = engine.publication_now();
+    let publication = engine.publication().filter(|p| p.supports(kind))
         .ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
     let profile = publication.profile_for(kind, &records, &connection, &client, now)
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
@@ -1029,12 +1088,12 @@ async fn published_profile(
 
 async fn xray_geodata(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Vec<connect_hub_domain::GeoDataAsset>>,ApiError>{
     identity(&s,&headers).await?;
-    let binary=s.runtime.lock().await.xray.binary_path();
+    let binary=s.runtime.xray.lock().await.binary_path();
     let assets=tokio::task::spawn_blocking(move||crate::geodata::inventory(binary.as_deref())).await.map_err(|_|ApiError::internal())?;
     Ok(Json(assets))
 }
 async fn xray_private_peer(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Option<std::net::SocketAddr>>,ApiError>{
-    identity(&s,&headers).await?;Ok(Json(s.runtime.lock().await.xray.private_peer_address()))
+    identity(&s,&headers).await?;Ok(Json(s.runtime.xray.lock().await.private_peer_address()))
 }
 async fn xray_network_policy(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<connect_hub_domain::XrayNetworkPolicy>,ApiError>{
     identity(&s,&headers).await?;
@@ -1045,13 +1104,14 @@ async fn save_xray_network_policy(State(s):State<Arc<AppState>>,headers:HeaderMa
     if !crate::network_policy::validate(&policy){return Err(ApiError(StatusCode::BAD_REQUEST,"invalid Xray routing or DNS policy".into()));}
     // Serialize writes with start/restart/expiry. No live engine can continue
     // using an unacknowledged, different policy after a successful save.
-    let mut engines=s.runtime.lock().await;
-    if engines.xray.running(){return Err(ApiError(StatusCode::CONFLICT,"stop Xray before saving routing or DNS policy".into()));}
-    if policy.rules.iter().any(|r|r.action==connect_hub_domain::XrayRouteAction::Peer)&&engines.xray.private_peer_address().is_none(){
+    let _lease=s.configuration.write().await;
+    let mut engine=s.runtime.xray.lock().await;
+    if engine.running(){return Err(ApiError(StatusCode::CONFLICT,"stop Xray before saving routing or DNS policy".into()));}
+    if policy.rules.iter().any(|r|r.action==connect_hub_domain::XrayRouteAction::Peer)&&engine.private_peer_address().is_none(){
         return Err(ApiError(StatusCode::CONFLICT,"peer routing requires an explicitly approved local tunnel SOCKS service".into()));
     }
     if policy.rules.iter().any(|r|matches!(r.kind,connect_hub_domain::XrayRouteKind::GeoIp|connect_hub_domain::XrayRouteKind::GeoSite)){
-        let binary=engines.xray.binary_path().ok_or_else(||ApiError(StatusCode::CONFLICT,"Xray is not configured".into()))?;
+        let binary=engine.binary_path().ok_or_else(||ApiError(StatusCode::CONFLICT,"Xray is not configured".into()))?;
         let candidate=policy.clone();
         tokio::task::spawn_blocking(move||crate::geodata::validate_rules(&binary,&candidate)).await.map_err(|_|ApiError::internal())?
             .map_err(|e|ApiError(StatusCode::BAD_REQUEST,e.into()))?;
@@ -1061,16 +1121,16 @@ async fn save_xray_network_policy(State(s):State<Arc<AppState>>,headers:HeaderMa
 }
 async fn runtime_status(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Json<RuntimeStatus>, ApiError> {
     identity(&s,&headers).await?;
-    Ok(Json(s.runtime.lock().await.xray.status()))
+    Ok(Json(s.runtime.xray.lock().await.status()))
 }
 async fn xray_usage(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Json<Option<connect_hub_domain::XrayUsage>>, ApiError> {
     identity(&s, &headers).await?;
-    let Some((generation, reader, started_at)) = s.runtime.lock().await.xray.usage_reader() else {
+    let Some((generation, reader, started_at)) = s.runtime.xray.lock().await.usage_reader() else {
         return Ok(Json(None));
     };
     // Do not hold the runtime/config lock while querying the child.
     let result = reader.read(started_at).await.map_err(|e| ApiError(StatusCode::CONFLICT, e.into()))?;
-    if !s.runtime.lock().await.xray.usage_is_current(&generation) {
+    if !s.runtime.xray.lock().await.usage_is_current(&generation) {
         return Err(ApiError(StatusCode::CONFLICT, "Xray generation changed".into()));
     }
     Ok(Json(Some(result)))
@@ -1089,13 +1149,14 @@ fn arm_observed_usage(state: &Arc<AppState>) {
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             let Some(s) = owner.upgrade() else { break; };
-            let (reader,other_running,xray_running)={let mut e=s.runtime.lock().await;let other=e.sudoku.running()||e.mtproto.running()||e.tuic.running_or_unknown().await||e.awg.running()||e.wg.running()||e.forward.running()||e.hy2.running_or_unknown().await;(e.xray.usage_reader(),other,e.xray.running())};
+            let other_running=s.runtime.other_running().await;
+            let (reader,xray_running)={let mut xray=s.runtime.xray.lock().await;(xray.usage_reader(),xray.running())};
             let Some((generation, reader, started_at)) = reader else {s.host_history.record_online((!other_running&&!xray_running).then_some(0)).await;continue;};
-            if !other_running{let observed=reader.online().await.ok().map(|ids|ids.len() as u64);if s.runtime.lock().await.xray.usage_is_current(&generation){s.host_history.record_online(observed).await;}}else{s.host_history.record_online(None).await;}
+            if !other_running{let observed=reader.online().await.ok().map(|ids|ids.len() as u64);if s.runtime.xray.lock().await.usage_is_current(&generation){s.host_history.record_online(observed).await;}}else{s.host_history.record_online(None).await;}
             let Ok(sample) = reader.read(started_at).await else { continue; };
-            if !s.runtime.lock().await.xray.usage_is_current(&generation) { continue; }
+            if !s.runtime.xray.lock().await.usage_is_current(&generation) { continue; }
             if crate::now().saturating_sub(last_system)>=15 {
-                if let Ok(metrics)=reader.system_metrics().await{if s.runtime.lock().await.xray.usage_is_current(&generation){let _=crate::host_metrics::archive_xray(&s.db,&metrics).await;last_system=metrics.sampled_at;}}
+                if let Ok(metrics)=reader.system_metrics().await{if s.runtime.xray.lock().await.usage_is_current(&generation){let _=crate::host_metrics::archive_xray(&s.db,&metrics).await;last_system=metrics.sampled_at;}}
             }
             // Only this task writes the ledger, and each sample is fully committed
             // before the next read. Never compete with process expiry supervision.
@@ -1109,13 +1170,14 @@ async fn runtime_action(State(s): State<Arc<AppState>>, headers: HeaderMap, Json
     authorize_write(&s,&headers).await?;
     // Own the action in a task: a browser disconnect must not interrupt a stop/start.
     let task=tokio::spawn(async move {
-        let mut engines = s.runtime.lock().await;
+        let _lease=s.configuration.read().await;
+        let mut engine=s.runtime.xray.lock().await;
         let arm = matches!(action, RuntimeAction::Start | RuntimeAction::Restart);
-        let result = engines.xray.action(&s.db, action).await;
+        let result = engine.action(&s.db, action).await;
         if result.is_ok(){tracing::info!(?action,"Xray overview runtime operation completed");crate::security::panel_event(6,"Операция управления Xray выполнена");}else{tracing::warn!(?action,"Xray overview runtime operation failed");crate::security::panel_event(4,"Ошибка операции управления Xray");}
         let status=result?;
-        let watch = arm.then(|| engines.xray.expiry_watch()).flatten();
-        drop(engines);
+        let watch = arm.then(|| engine.expiry_watch()).flatten();
+        drop(engine);
         if let Some(watch) = watch {
             arm_xray_expiry(&s, watch);
         }
@@ -1131,7 +1193,8 @@ fn arm_xray_expiry(state: &Arc<AppState>, mut watch: crate::runtime::ExpiryWatch
     tokio::spawn(async move {
         while watch.expired().await {
             let Some(state) = owner.upgrade() else { return };
-            let next = state.runtime.lock().await.xray.recover_expired(&state.db, &watch).await;
+            let _lease=state.configuration.read().await;
+            let next = state.runtime.xray.lock().await.recover_expired(&state.db, &watch).await;
             let Some(next) = next else { return };
             watch = next;
         }
@@ -1140,16 +1203,17 @@ fn arm_xray_expiry(state: &Arc<AppState>, mut watch: crate::runtime::ExpiryWatch
 
 async fn sudoku_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<RuntimeStatus>,ApiError>{
     identity(&s,&headers).await?;
-    Ok(Json(s.runtime.lock().await.sudoku.status()))
+    Ok(Json(s.runtime.sudoku.lock().await.status()))
 }
 async fn sudoku_action(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(action):Json<RuntimeAction>)->Result<Json<RuntimeStatus>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let task=tokio::spawn(async move{s.runtime.lock().await.sudoku.action(&s.db,action).await});
+    let task=tokio::spawn(async move{let _lease=s.configuration.read().await;s.runtime.sudoku.lock().await.action(&s.db,action).await});
     Ok(Json(task.await.map_err(|_|ApiError::internal())?.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
 }
 async fn sudoku_stats(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<SudokuStats>,ApiError>{
     identity(&s,&headers).await?;
-    let mut stats=s.runtime.lock().await.sudoku.stats().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?;
+    let _lease=s.configuration.read().await;
+    let mut stats=s.runtime.sudoku.lock().await.stats().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?;
     let records=data::runtime_snapshot(&s.db).await?;
     for user in &mut stats.users{
         user.display_name=records.iter().flat_map(|(_,clients)|clients).find(|client|client.id==user.name).map(|client|client.config.name.clone());
@@ -1162,8 +1226,8 @@ async fn sudoku_keys(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Js
 }
 async fn sudoku_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,client)):Path<(String,String)>,Json(request):Json<SudokuProfileRequest>)->Result<Json<SudokuProfile>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let runtime=s.runtime.lock().await;
-    let bin=runtime.sudoku.binary().map_err(|e|ApiError(StatusCode::CONFLICT,e))?;
+    let _lease=s.configuration.read().await;
+    let bin=s.runtime.sudoku.lock().await.binary().map_err(|e|ApiError(StatusCode::CONFLICT,e))?;
     let record=data::get_connection(&s.db,&id).await?;
     let client=data::get_client(&s.db,&id,&client).await?;
     let config=sudoku::render_client(&record,&client,&request,crate::now()).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?;
@@ -1172,7 +1236,7 @@ async fn sudoku_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id
 
 async fn sudoku_device_key(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>,Json(request):Json<SudokuDeviceKeyRequest>)->Result<Json<SudokuDeviceKey>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let _runtime=s.runtime.lock().await;
+    let _lease=s.configuration.read().await;
     let record=data::get_connection(&s.db,&id).await?;
     let client_private_key=sudoku::generate_device_key(&record,request.master_private_key).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?;
     Ok(Json(SudokuDeviceKey{client_private_key}))
@@ -1180,17 +1244,17 @@ async fn sudoku_device_key(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(
 
 async fn mtproto_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<RuntimeStatus>,ApiError>{
     identity(&s,&headers).await?;
-    Ok(Json(s.runtime.lock().await.mtproto.status()))
+    Ok(Json(s.runtime.mtproto.lock().await.status()))
 }
 async fn mtproto_action(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(action):Json<RuntimeAction>)->Result<Json<RuntimeStatus>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let task=tokio::spawn(async move{s.runtime.lock().await.mtproto.action(&s.db,action).await});
+    let task=tokio::spawn(async move{let _lease=s.configuration.read().await;s.runtime.mtproto.lock().await.action(&s.db,action).await});
     Ok(Json(task.await.map_err(|_|ApiError::internal())?.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
 }
 async fn mtproto_users(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Vec<MtprotoUserStats>>,ApiError>{
     identity(&s,&headers).await?;
-    let mut runtime=s.runtime.lock().await;
-    let mut rows=runtime.mtproto.stats().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?;
+    let _lease=s.configuration.read().await;
+    let mut rows=s.runtime.mtproto.lock().await.stats().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?;
     let stored=data::runtime_snapshot(&s.db).await?;
     for row in &mut rows{
         row.display_name=stored.iter().filter(|(r,_)|r.config.protocol==connect_hub_domain::Protocol::Mtproto).flat_map(|(_,users)|users).find(|u|u.id==row.client_id).map(|u|u.config.name.clone());
@@ -1203,7 +1267,7 @@ async fn mtproto_secret(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result
 }
 async fn mtproto_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,client)):Path<(String,String)>,Json(request):Json<MtprotoProfileRequest>)->Result<Json<MtprotoProfile>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let _runtime=s.runtime.lock().await;
+    let _lease=s.configuration.read().await;
     let record=data::get_connection(&s.db,&id).await?;
     let client=data::get_client(&s.db,&id,&client).await?;
     Ok(Json(mtproto::profile(&record,&client,&request,crate::now()).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?))
@@ -1211,16 +1275,16 @@ async fn mtproto_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((i
 
 async fn tuic_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<RuntimeStatus>,ApiError>{
     identity(&s,&headers).await?;
-    Ok(Json(s.runtime.lock().await.tuic.status().await))
+    Ok(Json(s.runtime.tuic.lock().await.status().await))
 }
 async fn tuic_action(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(action):Json<RuntimeAction>)->Result<Json<RuntimeStatus>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let task=tokio::spawn(async move{s.runtime.lock().await.tuic.action(&s.db,action).await});
+    let task=tokio::spawn(async move{let _lease=s.configuration.read().await;s.runtime.tuic.lock().await.action(&s.db,action).await});
     Ok(Json(task.await.map_err(|_|ApiError::internal())?.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
 }
 async fn tuic_users(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Vec<TuicUserStats>>,ApiError>{
     identity(&s,&headers).await?;
-    Ok(Json(s.runtime.lock().await.tuic.stats().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
+    Ok(Json(s.runtime.tuic.lock().await.stats().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
 }
 async fn tuic_credentials(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<TuicCredentials>,ApiError>{
     authorize_write(&s,&headers).await?;
@@ -1228,24 +1292,25 @@ async fn tuic_credentials(State(s):State<Arc<AppState>>,headers:HeaderMap)->Resu
 }
 async fn tuic_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,client)):Path<(String,String)>,Json(request):Json<TuicProfileRequest>)->Result<Json<TuicProfile>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let runtime=s.runtime.lock().await;
+    let _lease=s.configuration.read().await;
+    let engine=s.runtime.tuic.lock().await;
     let record=data::get_connection(&s.db,&id).await?;
     let client=data::get_client(&s.db,&id,&client).await?;
-    Ok(Json(runtime.tuic.profile_for(&record,&client,&request,crate::now()).await.map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?))
+    Ok(Json(engine.profile_for(&record,&client,&request,crate::now()).await.map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?))
 }
 
 async fn awg_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<RuntimeStatus>,ApiError>{
     identity(&s,&headers).await?;
-    Ok(Json(s.runtime.lock().await.awg.status()))
+    Ok(Json(s.runtime.awg.lock().await.status()))
 }
 async fn awg_action(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(action):Json<RuntimeAction>)->Result<Json<RuntimeStatus>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let task=tokio::spawn(async move{s.runtime.lock().await.awg.action(&s.db,action).await});
+    let task=tokio::spawn(async move{let _lease=s.configuration.read().await;s.runtime.awg.lock().await.action(&s.db,action).await});
     Ok(Json(task.await.map_err(|_|ApiError::internal())?.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
 }
 async fn awg_peers(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Vec<AwgPeerStats>>,ApiError>{
     identity(&s,&headers).await?;
-    Ok(Json(s.runtime.lock().await.awg.stats().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
+    Ok(Json(s.runtime.awg.lock().await.stats().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
 }
 async fn awg_credentials(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<AwgCredentials>,ApiError>{
     authorize_write(&s,&headers).await?;
@@ -1253,7 +1318,7 @@ async fn awg_credentials(State(s):State<Arc<AppState>>,headers:HeaderMap)->Resul
 }
 async fn awg_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,client)):Path<(String,String)>,Json(request):Json<AwgProfileRequest>)->Result<Json<AwgProfile>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let _runtime=s.runtime.lock().await;
+    let _lease=s.configuration.read().await;
     let record=data::get_connection(&s.db,&id).await?;
     let client=data::get_client(&s.db,&id,&client).await?;
     Ok(Json(awg::profile(&record,&client,&request,crate::now()).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?))
@@ -1266,16 +1331,16 @@ async fn awg_settings(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<J
 
 async fn hy2_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<RuntimeStatus>,ApiError>{
     identity(&s,&headers).await?;
-    Ok(Json(s.runtime.lock().await.hy2.status().await))
+    Ok(Json(s.runtime.hy2.lock().await.status().await))
 }
 async fn hy2_action(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(action):Json<RuntimeAction>)->Result<Json<RuntimeStatus>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let task=tokio::spawn(async move{s.runtime.lock().await.hy2.action(&s.db,action).await});
+    let task=tokio::spawn(async move{let _lease=s.configuration.read().await;s.runtime.hy2.lock().await.action(&s.db,action).await});
     Ok(Json(task.await.map_err(|_|ApiError::internal())?.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
 }
 async fn hy2_users(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Vec<Hy2UserStats>>,ApiError>{
     identity(&s,&headers).await?;
-    Ok(Json(s.runtime.lock().await.hy2.stats().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
+    Ok(Json(s.runtime.hy2.lock().await.stats().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
 }
 async fn hy2_credentials(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Hy2Credentials>,ApiError>{
     authorize_write(&s,&headers).await?;
@@ -1283,24 +1348,25 @@ async fn hy2_credentials(State(s):State<Arc<AppState>>,headers:HeaderMap)->Resul
 }
 async fn hy2_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,client)):Path<(String,String)>,Json(request):Json<Hy2ProfileRequest>)->Result<Json<Hy2Profile>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let runtime=s.runtime.lock().await;
+    let _lease=s.configuration.read().await;
+    let engine=s.runtime.hy2.lock().await;
     let record=data::get_connection(&s.db,&id).await?;
     let peers=data::list_clients(&s.db,&id).await?;
     let client=peers.iter().find(|c|c.id==client).ok_or_else(||ApiError(StatusCode::NOT_FOUND,"record not found".into()))?;
-    Ok(Json(runtime.hy2.profile_for(&record,&peers,client,&request,crate::now()).await.map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?))
+    Ok(Json(engine.profile_for(&record,&peers,client,&request,crate::now()).await.map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?))
 }
 async fn wg_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<RuntimeStatus>,ApiError>{
     identity(&s,&headers).await?;
-    Ok(Json(s.runtime.lock().await.wg.status()))
+    Ok(Json(s.runtime.wg.lock().await.status()))
 }
 async fn wg_action(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(action):Json<RuntimeAction>)->Result<Json<RuntimeStatus>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let task=tokio::spawn(async move{s.runtime.lock().await.wg.action(&s.db,action).await});
+    let task=tokio::spawn(async move{let _lease=s.configuration.read().await;s.runtime.wg.lock().await.action(&s.db,action).await});
     Ok(Json(task.await.map_err(|_|ApiError::internal())?.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
 }
 async fn wg_peers(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Vec<AwgPeerStats>>,ApiError>{
     identity(&s,&headers).await?;
-    Ok(Json(s.runtime.lock().await.wg.stats().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
+    Ok(Json(s.runtime.wg.lock().await.stats().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
 }
 async fn wg_credentials(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<AwgCredentials>,ApiError>{
     authorize_write(&s,&headers).await?;
@@ -1308,7 +1374,7 @@ async fn wg_credentials(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result
 }
 async fn wg_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,client)):Path<(String,String)>,Json(request):Json<AwgProfileRequest>)->Result<Json<AwgProfile>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let _runtime=s.runtime.lock().await;
+    let _lease=s.configuration.read().await;
     let record=data::get_connection(&s.db,&id).await?;
     let client=data::get_client(&s.db,&id,&client).await?;
     Ok(Json(awg::wireguard_profile(&record,&client,&request,crate::now()).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?))
@@ -1316,7 +1382,7 @@ async fn wg_profile(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,cli
 
 async fn wg_parameters(State(s):State<Arc<AppState>>,headers:HeaderMap,Path((id,client)):Path<(String,String)>,Json(request):Json<AwgProfileRequest>)->Result<Json<AwgProfile>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let _runtime=s.runtime.lock().await;
+    let _lease=s.configuration.read().await;
     let record=data::get_connection(&s.db,&id).await?;
     let client=data::get_client(&s.db,&id,&client).await?;
     Ok(Json(awg::wireguard_parameters(&record,&client,&request,crate::now()).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e))?))
@@ -1329,24 +1395,24 @@ async fn wg_settings(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Js
 
 
 async fn private_tunnel_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<connect_hub_domain::PrivateTunnelStatus>,ApiError>{
-    identity(&s,&headers).await?;Ok(Json(s.runtime.lock().await.tunnel.status()))
+    identity(&s,&headers).await?;Ok(Json(s.runtime.tunnel.lock().await.status()))
 }
 async fn private_tunnel_action(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(action):Json<RuntimeAction>)->Result<Json<connect_hub_domain::PrivateTunnelStatus>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let task=tokio::spawn(async move{s.runtime.lock().await.tunnel.action(action).await});
+    let task=tokio::spawn(async move{let _lease=s.configuration.read().await;s.runtime.tunnel.lock().await.action(action).await});
     Ok(Json(task.await.map_err(|_|ApiError::internal())?.map_err(|e|ApiError(StatusCode::CONFLICT,e.into()))?))
 }
 async fn forward_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<RuntimeStatus>,ApiError>{
-    identity(&s,&headers).await?;Ok(Json(s.runtime.lock().await.forward.status()))
+    identity(&s,&headers).await?;Ok(Json(s.runtime.forward.lock().await.status()))
 }
 async fn forward_action(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(action):Json<RuntimeAction>)->Result<Json<RuntimeStatus>,ApiError>{
     authorize_write(&s,&headers).await?;
-    let task=tokio::spawn(async move{s.runtime.lock().await.forward.action(&s.db,action).await});
+    let task=tokio::spawn(async move{let _lease=s.configuration.read().await;s.runtime.forward.lock().await.action(&s.db,action).await});
     Ok(Json(task.await.map_err(|_|ApiError::internal())?.map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
 }
 async fn forward_stats(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Vec<ForwardStats>>,ApiError>{
     identity(&s,&headers).await?;
-    Ok(Json(s.runtime.lock().await.forward.stats().map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
+    Ok(Json(s.runtime.forward.lock().await.stats().map_err(|e|ApiError(StatusCode::CONFLICT,e))?))
 }
 
 async fn subscription_export(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(request):Json<subscription::Request>)->Result<Json<subscription::Export>,ApiError>{
@@ -1355,8 +1421,9 @@ async fn subscription_export(State(s):State<Arc<AppState>>,headers:HeaderMap,Jso
     // One consistent read, shared by both database backends. Only one export
     // at a time may invoke the configured local Sudoku binary.
     let _slot=s.subscription_slot.try_acquire().map_err(|_|ApiError(StatusCode::TOO_MANY_REQUESTS,"another profile export is in progress".into()))?;
+    let _lease=s.configuration.read().await;
     let snapshot=data::runtime_snapshot(&s.db).await?;
-    let bin=s.runtime.lock().await.sudoku.binary().ok();
+    let bin=s.runtime.sudoku.lock().await.binary().ok();
     let result=subscription::export(request,&snapshot,crate::now(),bin.as_deref()).await.map_err(|e|{
         let status=match &e{
             subscription::Error::NotFound=>StatusCode::NOT_FOUND,
@@ -1370,13 +1437,14 @@ async fn subscription_export(State(s):State<Arc<AppState>>,headers:HeaderMap,Jso
 
 async fn published_export_clients(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Json<connect_hub_domain::PublishedExportState>, ApiError> {
     identity(&s, &headers).await?;
-    let mut engines = s.runtime.lock().await;
-    if engines.xray.publication().is_none() {
+    let _lease=s.configuration.read().await;
+    let mut engine=s.runtime.xray.lock().await;
+    if engine.publication().is_none() {
         return Ok(Json(connect_hub_domain::PublishedExportState {available: false, clients: Vec::new()}));
     }
     let snapshot = data::runtime_snapshot(&s.db).await?;
-    let now = engines.xray.publication_now();
-    let publication = engines.xray.publication().ok_or_else(|| ApiError::internal())?;
+    let now = engine.publication_now();
+    let publication = engine.publication().ok_or_else(|| ApiError::internal())?;
     let clients = subscription::published::choices(publication, &snapshot, now)
         .map_err(|e| ApiError(StatusCode::CONFLICT, e.to_string()))?;
     Ok(Json(connect_hub_domain::PublishedExportState {available:true, clients}))
@@ -1386,10 +1454,11 @@ async fn published_export(State(s): State<Arc<AppState>>, headers: HeaderMap, Js
     authorize_write(&s, &headers).await?;
     subscription::published::validate(&request).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
     let _slot = s.subscription_slot.try_acquire().map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "another profile export is in progress".into()))?;
-    let mut engines = s.runtime.lock().await;
+    let _lease=s.configuration.read().await;
+    let mut engine=s.runtime.xray.lock().await;
     let snapshot = data::runtime_snapshot(&s.db).await?;
-    let now = engines.xray.publication_now();
-    let publication = engines.xray.publication().ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
+    let now = engine.publication_now();
+    let publication = engine.publication().ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
     let result = subscription::published::export(publication, request, &snapshot, now).map_err(|e| {
         let status = if matches!(e, subscription::Error::NotFound) {StatusCode::NOT_FOUND} else {StatusCode::BAD_REQUEST};
         ApiError(status, e.to_string())
@@ -1407,10 +1476,11 @@ async fn saved_subscription_create(State(s): State<Arc<AppState>>, headers: Head
     let draft = crate::saved_subscriptions::normalize(draft)
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.into()))?;
     let _slot = s.subscription_slot.try_acquire().map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "another profile export is in progress".into()))?;
-    let mut engines = s.runtime.lock().await;
+    let _lease=s.configuration.read().await;
+    let mut engine=s.runtime.xray.lock().await;
     let snapshot = data::runtime_snapshot(&s.db).await?;
-    let now = engines.xray.publication_now();
-    let publication = engines.xray.publication().ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
+    let now = engine.publication_now();
+    let publication = engine.publication().ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
     let choices = subscription::published::choices(publication, &snapshot, now)
         .map_err(|e| ApiError(StatusCode::CONFLICT, e.to_string()))?;
     if !draft.entries.iter().all(|entry| choices.iter().any(|choice| &choice.selection == entry)) {
@@ -1421,7 +1491,8 @@ async fn saved_subscription_create(State(s): State<Arc<AppState>>, headers: Head
 
 async fn saved_subscription_delete(State(s): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
     authorize_write(&s, &headers).await?;
-    let _engines = s.runtime.lock().await;
+    let _lease=s.configuration.read().await;
+    let _engine=s.runtime.xray.lock().await;
     crate::saved_subscriptions::delete(&s.db, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1443,9 +1514,10 @@ async fn saved_subscription_export(State(s): State<Arc<AppState>>, headers: Head
 async fn subscription_access_state(State(s): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<connect_hub_domain::SubscriptionAccessState>, ApiError> {
     identity(&s, &headers).await?;
     let _ = crate::saved_subscriptions::read(&s.db,&id).await?;
-    let mut engines = s.runtime.lock().await;
-    let now = engines.xray.publication_now();
-    let available = s.secure_cookie && engines.xray.publication().is_some();
+    let _lease=s.configuration.read().await;
+    let mut engine=s.runtime.xray.lock().await;
+    let now = engine.publication_now();
+    let available = s.secure_cookie && engine.publication().is_some();
     let expires_at = if available { crate::subscription_access::active_expiry(&s.db,&id,&s.origin,now).await? } else { None };
     Ok(Json(connect_hub_domain::SubscriptionAccessState {available, url_import_available: available && s.subscription_urls, expires_at}))
 }
@@ -1456,11 +1528,12 @@ async fn subscription_access_issue(State(s): State<Arc<AppState>>, headers: Head
     if !(crate::subscription_access::MIN_LIFETIME..=crate::subscription_access::MAX_LIFETIME).contains(&input.lifetime_seconds) {
         return Err(ApiError(StatusCode::BAD_REQUEST,"subscription access lifetime must be 60 to 604800 seconds".into()));
     }
-    let mut engines = s.runtime.lock().await;
+    let _lease=s.configuration.read().await;
+    let mut engine=s.runtime.xray.lock().await;
     let group = crate::saved_subscriptions::read(&s.db,&id).await?;
     let snapshot = data::runtime_snapshot(&s.db).await?;
-    let now = engines.xray.publication_now();
-    let publication = engines.xray.publication().filter(|_| s.secure_cookie)
+    let now = engine.publication_now();
+    let publication = engine.publication().filter(|_| s.secure_cookie)
         .ok_or_else(|| ApiError(StatusCode::CONFLICT,"trusted HTTPS publication is not configured".into()))?;
     // Check that the actual fixed format can be produced before issuing.
     subscription::published::export(publication,connect_hub_domain::PublishedExportRequest {
@@ -1476,7 +1549,8 @@ async fn subscription_access_issue(State(s): State<Arc<AppState>>, headers: Head
 
 async fn subscription_access_revoke(State(s): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
     authorize_write(&s, &headers).await?;
-    let _engines = s.runtime.lock().await;
+    let _lease=s.configuration.read().await;
+    let _engine=s.runtime.xray.lock().await;
     let _ = crate::saved_subscriptions::read(&s.db,&id).await?;
     crate::subscription_access::revoke(&s.db,&id).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -1516,31 +1590,104 @@ async fn subscription_fetch_hash(s: Arc<AppState>, hash:String) -> Result<Respon
     }
     // Serialize the short fixed-scope fetch with administrative revocation,
     // group deletion and the publication lifecycle on this panel process.
-    let mut engines=s.runtime.lock().await;
-    let now=engines.xray.publication_now();
-    if engines.xray.publication().is_none() { return Err(ApiError::unauthorized()); }
+    let _lease=s.configuration.read().await;
+    let mut engine=s.runtime.xray.lock().await;
+    let now=engine.publication_now();
+    if engine.publication().is_none() { return Err(ApiError::unauthorized()); }
     let (group_id,expires)=crate::subscription_access::lookup(&s.db,&hash,&s.origin,now).await?.ok_or_else(ApiError::unauthorized)?;
     let group=crate::saved_subscriptions::read(&s.db,&group_id).await?;
     let snapshot=data::runtime_snapshot(&s.db).await?;
-    let now=engines.xray.publication_now();
+    let now=engine.publication_now();
     if crate::subscription_access::lookup(&s.db,&hash,&s.origin,now).await?!=Some((group_id,expires)) {
         return Err(ApiError::unauthorized());
     }
-    let now=engines.xray.publication_now();
+    let now=engine.publication_now();
     if now>=expires { return Err(ApiError::unauthorized()); }
     let request=connect_hub_domain::PublishedExportRequest {
         format:connect_hub_domain::PublishedExportFormat::Base64, entries:group.entries,
     };
-    let publication=engines.xray.publication().ok_or_else(ApiError::unauthorized)?;
+    let publication=engine.publication().ok_or_else(ApiError::unauthorized)?;
     let mut result=subscription::published::export(publication,request.clone(),&snapshot,now)
         .map_err(|_| ApiError(StatusCode::CONFLICT,"subscription selection is unavailable".into()))?;
-    let final_now=engines.xray.publication_now();
+    let final_now=engine.publication_now();
     if final_now>=expires { return Err(ApiError::unauthorized()); }
     if final_now!=now {
         // Re-evaluate the exact selected clients if the expiry clock ticked.
-        let publication=engines.xray.publication().ok_or_else(ApiError::unauthorized)?;
+        let publication=engine.publication().ok_or_else(ApiError::unauthorized)?;
         result=subscription::published::export(publication,request,&snapshot,final_now)
             .map_err(|_| ApiError(StatusCode::CONFLICT,"subscription selection is unavailable".into()))?;
     }
     Ok(([(header::CONTENT_TYPE,HeaderValue::from_static("text/plain; charset=utf-8"))],result.data).into_response())
+}
+
+#[cfg(test)]
+mod engine_lock_tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn busy_xray_does_not_block_independent_engine_requests() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = data::open(&directory.path().join("data.sqlite")).await.unwrap();
+        let password = "local-test-only-password";
+        auth::create_admin(&db, "admin", password.into()).await.unwrap();
+        let state = AppState::new(db.clone(), "http://127.0.0.1:8080".into()).await.unwrap();
+        let session = auth::authenticate(&db, "admin", password.into(), &state.dummy_hash).await.unwrap();
+        let cookie = format!("{}={session}", auth::COOKIE);
+        let app = router(state.clone(), None);
+        let _configuration = state.configuration.read().await;
+        let _xray = state.runtime.xray.lock().await;
+        // A live Xray operation holds both of the above leases. Neither
+        // Sudoku nor MTProto status or its own lifecycle should need that lock.
+        for path in ["/api/v1/runtime/sudoku", "/api/v1/runtime/mtproto"] {
+            let response = tokio::time::timeout(Duration::from_secs(3), app.clone().oneshot(
+                Request::builder().uri(path).header(header::COOKIE, &cookie).body(Body::empty()).unwrap()
+            )).await.expect("unrelated engine status blocked").unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let response = tokio::time::timeout(Duration::from_secs(3), app.clone().oneshot(
+                Request::builder().method("POST").uri(path)
+                    .header(header::COOKIE, &cookie)
+                    .header(header::ORIGIN, "http://127.0.0.1:8080")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("\"start\"")).unwrap()
+            )).await.expect("unrelated engine action blocked").unwrap();
+            // The test intentionally has no engine binaries; a clear
+            // NotConfigured error is the expected result, not a fake launch.
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+        }
+        // While a lifecycle lease is held, a writer cannot obtain the
+        // exclusive configuration lease. After the operation it can proceed.
+        assert!(state.configuration.try_write().is_err());
+        drop(_xray);
+        drop(_configuration);
+        assert!(state.configuration.try_write().is_ok());
+    }
+    #[tokio::test]
+    async fn queued_remote_job_does_not_execute_after_expiry() {
+        use connect_hub_domain::{NodeControlAction, NodeControlEngine, NodeControlJob, NodeControlOutcome};
+        let directory = tempfile::tempdir().unwrap();
+        let db = data::open(&directory.path().join("data.sqlite")).await.unwrap();
+        let state = AppState::new(db, "http://127.0.0.1:8080".into()).await.unwrap();
+        let guard = state.runtime.xray.lock().await;
+        let job = NodeControlJob {
+            id: "expiry-fixture".into(), engine: NodeControlEngine::Xray,
+            action: NodeControlAction::Status, expires_at: crate::now() + 2,
+        };
+        let mut queued = Box::pin(execute_node_job(&state, &job, false));
+        // Poll while still valid; it must wait for the busy engine.
+        tokio::select! {
+            biased;
+            _ = &mut queued => panic!("engine lock was not held"),
+            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
+        while crate::now() < job.expires_at {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        drop(guard);
+        let result = tokio::time::timeout(Duration::from_secs(3), queued).await.unwrap();
+        assert_eq!(result.outcome, NodeControlOutcome::Denied);
+        assert!(result.phase.is_none());
+    }
+
 }

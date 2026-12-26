@@ -18,6 +18,31 @@ contact remote nodes, start adapters, or generate network probes.
   empty list means no matching entries were found. `captured_at` is the Unix
   timestamp of the observation, not an uptime value.
 
+## Port diagnostics
+
+`GET /api/v1/network/ports` requires the same administrator session and does
+not open test sockets, change firewall rules or start services. It returns
+four separately observed Linux socket tables (TCP IPv4/IPv6 listening sockets,
+UDP IPv4/IPv6 locally bound sockets including connected UDP sockets), declared
+enabled listener endpoints and potential overlaps between declarations.
+
+- TCP and UDP are independent. Wildcards and IPv4-mapped IPv6 addresses
+  are compared conservatively. An IPv6 wildcard might be IPv6-only; the
+  report does not infer the effective socket option.
+- Configuration claims are not the engine's full effective runtime topology.
+  Controller, reverse-proxy and internal sockets may appear only in the
+  observed tables. Invalid or unknown forwarding settings are marked
+  ambiguous.
+- A null table is unavailable or could not be parsed within its size bound;
+  empty means no matching sockets were observed. An occupied socket is not
+  automatically a conflict: it may belong to the intended service. The report
+  does not infer the owning process or reserve ports.
+- Potential overlaps are limited to 1,024 results and a bounded comparison
+  budget. `conflicts_truncated` indicates an incomplete comparison.
+- Existing adapters retain their more conservative startup validation.
+  This diagnostic is not permission to override those checks and does not
+  select service ports automatically.
+
 ## Node registry
 
 The **Реестр узлов** on the same page can add, edit and delete named endpoints.

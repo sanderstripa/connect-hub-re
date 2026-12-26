@@ -1035,3 +1035,26 @@ async fn node_control_uses_separate_scoped_grant_and_no_admin_bearer(){
     assert_eq!(call(&server,"DELETE",&base,Some(&cookie),Some(HTTPS),None).await.status(),StatusCode::NO_CONTENT);
     let result=server.clone().oneshot(req(&poll,&grant.token)).await.unwrap();assert_eq!(result.status(),StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn port_diagnostics_are_authenticated_read_only_and_redact_settings() {
+    use connect_hub_domain::PortDiagnostics;
+    let (_directory, app, db) = app().await;
+    let path = "/api/v1/network/ports";
+    assert_eq!(call(&app, "GET", path, None, None, None).await.status(), StatusCode::UNAUTHORIZED);
+    let cookie = login(&app).await;
+    let mut draft = connection("diagnostic");
+    draft["enabled"] = json!(true);
+    draft["settings"] = json!({"private_key": "do-not-export-this"});
+    data::create_connection(&db, serde_json::from_value(draft).unwrap()).await.unwrap();
+    let response = call(&app, "GET", path, Some(&cookie), None, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let raw: Value = body(response).await;
+    assert!(!raw.to_string().contains("do-not-export-this"));
+    let report: PortDiagnostics = serde_json::from_value(raw).unwrap();
+    assert_eq!(report.configured.len(), 1);
+    assert_eq!(report.configured[0].socket.port, 443);
+    assert!(report.captured_at > 0);
+    assert_eq!(call(&app, "POST", path, Some(&cookie), Some(ORIGIN), Some(json!({}))).await.status(), StatusCode::METHOD_NOT_ALLOWED);
+}

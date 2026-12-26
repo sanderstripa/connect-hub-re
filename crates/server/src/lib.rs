@@ -21,6 +21,7 @@ pub mod forward;
 pub mod subscription;
 
 mod network;
+mod ports;
 pub mod network_policy;
 pub mod geodata;
 pub mod private_tunnel;

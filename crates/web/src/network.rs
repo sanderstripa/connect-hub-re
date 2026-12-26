@@ -1,5 +1,5 @@
 use crate::{private_tunnel::PrivateTunnel,api, network_policy::NetworkPolicy, nodes::Nodes};
-use connect_hub_domain::{LocalNetworkSnapshot, NetworkEngine, NetworkRoute, RuntimePhase};
+use connect_hub_domain::{LocalNetworkSnapshot, NetworkEngine, NetworkRoute, RuntimePhase, LocalPort, PortDiagnostics, PortTransport};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
@@ -41,6 +41,90 @@ fn DefaultRoutes(label: &'static str, routes: Option<Vec<NetworkRoute>>) -> impl
                     {format!(" · {gateway} · метрика {}", route.metric)}</li>}
             }).collect_view()}</ul>}.into_any(),
         }}
+    }
+}
+
+fn transport_name(value: PortTransport) -> &'static str {
+    match value {
+        PortTransport::Tcp => "TCP",
+        PortTransport::Udp => "UDP",
+    }
+}
+
+#[component]
+fn SocketTable(label: &'static str, sockets: Option<Vec<LocalPort>>) -> impl IntoView {
+    view! {
+        <details>
+            <summary>{format!("{label} · {}", sockets.as_ref().map(|rows| rows.len().to_string()).unwrap_or_else(|| "недоступно".into()))}</summary>
+            {match sockets {
+                None => view! {<p class="muted">"Таблица не прочитана."</p>}.into_any(),
+                Some(rows) if rows.is_empty() => view! {<p class="muted">"Сокеты не обнаружены."</p>}.into_any(),
+                Some(rows) => view! {<ul>{rows.into_iter().map(|row| view! {
+                    <li>{std::net::SocketAddr::new(row.address, row.port).to_string()}</li>
+                }).collect_view()}</ul>}.into_any(),
+            }}
+        </details>
+    }
+}
+
+#[component]
+fn PortInventory() -> impl IntoView {
+    let report = RwSignal::new(None::<PortDiagnostics>);
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(String::new());
+    let refresh = move || {
+        if busy.get_untracked() { return; }
+        busy.set(true);
+        error.set(String::new());
+        report.set(None);
+        spawn_local(async move {
+            match api::get("/network/ports").await {
+                Ok(data) => report.set(Some(data)),
+                Err(message) => error.set(message),
+            }
+            busy.set(false);
+        });
+    };
+    view! {
+        <section class="card status">
+            <div class="section-heading">
+                <h2>"Диагностика портов"</h2>
+                <button type="button" disabled=move || busy.get() on:click=move |_| refresh()>
+                    "Проверить порты"
+                </button>
+            </div>
+            <p class="muted">"TCP / UDP, IPv4 / IPv6. Проверка не меняет конфигурацию и не резервирует порт."</p>
+            <p role="status">{move || if busy.get() {"Считываю порты…"} else {""}}</p>
+            <p class="error" role="alert">{move || error.get()}</p>
+            {move || report.get().map(|report| {
+                let conflicts = report.potential_conflicts.len();
+                let configured = report.configured;
+                let conflict_rows = report.potential_conflicts.into_iter().map(|row| {
+                    let first = configured.iter().find(|c| c.connection_id == row.first_connection).map(|c| c.connection_name.as_str()).unwrap_or("?");
+                    let second = configured.iter().find(|c| c.connection_id == row.second_connection).map(|c| c.connection_name.as_str()).unwrap_or("?");
+                    view! {<li>{format!("{} {} · {} / {}", transport_name(row.transport), row.port, first, second)}</li>}
+                }).collect_view();
+                view! {
+                    <h3>"Возможные пересечения настроек"</h3>
+                    <p>{format!("Обнаружено: {conflicts}{}", if report.conflicts_truncated {" (неполная проверка)"} else {""})}</p>
+                    <ul>{conflict_rows}</ul>
+                    <details>
+                        <summary>{format!("Настроенные подключения · {}", configured.len())}</summary>
+                        <ul>{configured.into_iter().map(|row| view! {
+                            <li>{format!("{} · {} · {} {}{}", row.connection_name, row.protocol.name(), transport_name(row.socket.transport),
+                                std::net::SocketAddr::new(row.socket.address, row.socket.port),
+                                if row.transport_known {""} else {" · транспорт не подтверждён"})}</li>
+                        }).collect_view()}</ul>
+                    </details>
+                    <h3>"Наблюдаемые системные сокеты"</h3>
+                    <SocketTable label="TCP IPv4" sockets=report.tcp4/>
+                    <SocketTable label="TCP IPv6" sockets=report.tcp6/>
+                    <SocketTable label="UDP IPv4" sockets=report.udp4/>
+                    <SocketTable label="UDP IPv6" sockets=report.udp6/>
+                    <p class="muted">"Занятый сокет может принадлежать самому подключению. Владельцы сокетов не определяются. Совпадения не означают гарантированный конфликт."</p>
+                }
+            })}
+        </section>
     }
 }
 
@@ -104,6 +188,7 @@ pub(crate) fn LocalNetwork() -> impl IntoView {
                 <p class="muted">"Статус компонента не подтверждает прохождение трафика до клиента."</p>
             </section>
         })}
+        <PortInventory/>
         <NetworkPolicy/>
         <PrivateTunnel/>
         <Nodes/>

@@ -544,6 +544,52 @@ pub struct LocalNetworkSnapshot {
     pub engines: Vec<NetworkEngineState>,
 }
 
+/// Transport of a local socket, not of its encapsulated traffic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PortTransport { Tcp, Udp }
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct LocalPort {
+    pub transport: PortTransport,
+    pub address: IpAddr,
+    pub port: u16,
+}
+
+/// A declared listener; this is not proof of effective upstream bind behavior.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfiguredPort {
+    pub connection_id: String,
+    pub connection_name: String,
+    pub protocol: Protocol,
+    pub socket: LocalPort,
+    /// False for ambiguous or unsupported transport settings.
+    pub transport_known: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortConflict {
+    pub first_connection: String,
+    pub second_connection: String,
+    pub transport: PortTransport,
+    pub port: u16,
+}
+
+/// Observations in the panel's Linux network namespace only. An unavailable
+/// socket table is None, not an empty list. No process ownership is inferred.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortDiagnostics {
+    pub captured_at: i64,
+    pub tcp4: Option<Vec<LocalPort>>,
+    pub tcp6: Option<Vec<LocalPort>>,
+    pub udp4: Option<Vec<LocalPort>>,
+    pub udp6: Option<Vec<LocalPort>>,
+    pub configured: Vec<ConfiguredPort>,
+    pub potential_conflicts: Vec<PortConflict>,
+    /// A bounded report can omit additional configured conflicts.
+    pub conflicts_truncated: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeDraft {
