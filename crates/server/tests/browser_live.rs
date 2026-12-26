@@ -284,17 +284,19 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("xpath","//h1[normalize-space(.)='Обновления']").await;
         browser.element("css selector","[data-component=connect-hub-re]").await;
         browser.element("css selector","[data-component=geofiles]").await;
+        browser.element("css selector","select[aria-label=\"Канал сетевых ядер\"] option[value=stable]").await;
+        browser.element("css selector","select[aria-label=\"Канал сетевых ядер\"] option[value=preview]").await;
         browser.element("xpath","//h2[normalize-space(.)='Безопасность']").await;
         browser.element("xpath","//h2[normalize-space(.)='Операционная система']").await;
         browser.element("css selector","[data-update-check=true]:not([disabled])").await;
         browser.click("css selector","[data-update-check=true]").await;
         browser.element("css selector","[data-os-plan]").await;
         browser.element("xpath","//button[normalize-space(.)='Перезагрузить сервер' and @disabled]").await;
-        browser.click("xpath","//summary[normalize-space(.)='Действия администратора Debian 13']").await;
+        browser.click("xpath","//summary[normalize-space(.)='Действия администратора Debian / Ubuntu']").await;
         for action in ["refresh","security-direct","upgrade-direct","upgrade-with-dependencies"] {
             browser.element("xpath",&format!("//code[normalize-space(.)='/usr/lib/connect-hub-re/connect-hub os-maintenance {action}']")).await;
         }
-        browser.click("xpath","//summary[normalize-space(.)='Действия администратора Debian 13']").await;
+        browser.click("xpath","//summary[normalize-space(.)='Действия администратора Debian / Ubuntu']").await;
         let all_rows=browser.request("POST","/execute/sync",Some(json!({"script":"const scroll=document.querySelector('.ov-update-scroll');const cards=[...scroll.querySelectorAll('.update-category')];const fit=cards.every(e=>e.scrollHeight<=e.clientHeight+1);return cards.length===4&&fit&&scroll.scrollHeight>scroll.clientHeight;","args":[]}))).await.unwrap();assert_eq!(all_rows,true);
         browser.screenshot("update-center-dark.png").await;
         browser.click("css selector",".ov-modal button[aria-label=Закрыть]").await;
