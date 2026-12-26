@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Native package and systemd test. Never run on an existing installation.
+set -Eeuo pipefail
+umask 077
+[[ ${CONNECT_HUB_RE_DISPOSABLE_CI:-} == 1 && $EUID == 0 && $# == 1 ]]
+name=connect-hub-re
+config=/etc/$name
+state=/var/lib/$name
+app=/usr/lib/$name
+origin=http://127.0.0.1:18080
+for path in "$config" "$state" "$app"; do [[ ! -e $path && ! -L $path ]]; done
+if getent passwd "$name" || getent group "$name"; then
+    echo "Existing service identity: refusing fixture" >&2
+    exit 1
+fi
+[[ $(dpkg-deb -f "$1" Architecture) == "$(dpkg --print-architecture)" ]]
+dpkg -i "$1"
+useradd --system --user-group --home-dir "$state" --no-create-home --shell /usr/sbin/nologin "$name"
+install -d -m 0700 -o "$name" -g "$name" "$state"
+install -d -m 0755 "$config"
+printf 'CONNECT_HUB_BIND=127.0.0.1:18080\nCONNECT_HUB_ORIGIN=%s\n' "$origin" > "$config/environment"
+printf '%s\n' 'native-platform-fixture-only-password' |
+    runuser -u "$name" -- "$app/connect-hub" --database "$state/connect-hub.sqlite" create-admin --username fixture --password-stdin
+systemctl daemon-reload
+systemd-analyze verify /usr/lib/systemd/system/connect-hub-re.service
+for kind in xray sudoku mtproto; do
+    test -s "/usr/lib/systemd/system/connect-hub-re-$kind.service"
+    if systemctl is-active --quiet "$name-$kind.service"; then
+        echo "Unconfigured engine started automatically" >&2
+        exit 1
+    fi
+done
+health() {
+    local i
+    for i in {1..30}; do
+        if curl --noproxy '*' -fsS --max-time 2 "$origin/api/v1/health" |
+            grep -q '"product":"Connect Hub Rust Edition".*"storage":"ready"'; then return 0; fi
+        sleep 1
+    done
+    return 1
+}
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+systemctl start "$name"
+health
+curl --noproxy '*' -fsS "$origin/" | grep -iq connect-hub
+printf '%s' '{"username":"fixture","password":"native-platform-fixture-only-password"}' |
+    curl --noproxy '*' -fsS --max-time 10 -H "Origin: $origin" -H 'Content-Type: application/json' --data-binary @- --cookie-jar "$tmp/cookies" "$origin/api/v1/auth/login" |
+    grep -q '"username":"fixture"'
+curl --noproxy '*' -fsS --cookie "$tmp/cookies" "$origin/api/v1/auth/session" | grep -q '"username":"fixture"'
+systemctl restart "$name"
+health
+curl --noproxy '*' -fsS --cookie "$tmp/cookies" "$origin/api/v1/auth/session" | grep -q '"username":"fixture"'
+systemctl stop "$name"
+. /etc/os-release
+printf 'Native package, service startup, admin login, persisted session and restart: %s %s %s\n' "$ID" "$VERSION_ID" "$(dpkg --print-architecture)"

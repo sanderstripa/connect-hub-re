@@ -36,6 +36,17 @@ It is not a release announcement. The current published source version remains
   explicit Stop, with socket readiness signaled by the main service process.
   See [primary controllers](primary-workers.md).
 
+## Native package candidate workflow
+
+- The package builder now derives native amd64/arm64 architecture and glibc
+  ABI requirements from the actual executable and rejects unknown dynamic
+  libraries. A separate native CI matrix prepares both architectures and
+  installs the candidate on the four standard-support target Linux systems.
+  See [native platforms](native-platforms.md).
+- This matrix tests panel/service startup and login only. The existing stable
+  bootstrap and guided installer are intentionally not advertised on any
+  additional system until the full install, network and rollback gates pass.
+
 ## Required before 1.0.5 can be considered complete
 
 | Acceptance area | Remaining work |

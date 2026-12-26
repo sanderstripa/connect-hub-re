@@ -1,0 +1,84 @@
+name: Native Linux platform candidates
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'packaging/debian/**'
+      - 'packaging/tests/native-platform-smoke.sh'
+      - '.github/workflows/native-platforms.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            architecture: amd64
+          - runner: ubuntu-22.04-arm
+            architecture: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-unknown-unknown
+      - name: Build native server and WASM UI
+        run: |
+          test "$(dpkg --print-architecture)" = "${{ matrix.architecture }}"
+          cargo build --locked --release -p connect-hub-server
+          # Build the pinned browser tool on the native architecture rather than
+          # using the previously amd64-only prebuilt Trunk archive.
+          cargo install trunk --locked --version 0.22.2
+          (cd crates/web && trunk build --locked --release)
+          git diff --exit-code -- Cargo.lock
+      - name: Build and verify native package
+        run: |
+          version=$(sed -n 's/^version = "\([0-9.]*\)"/\1/p' Cargo.toml | head -n1)
+          test -n "$version"
+          bash packaging/debian/build.sh target/release/connect-hub crates/web/dist "$version" out
+          file="out/connect-hub-re_${{ matrix.architecture }}.deb"
+          test "$(dpkg-deb -f "$file" Architecture)" = "${{ matrix.architecture }}"
+          test "$(dpkg-deb --fsys-tarfile "$file" | tar -xOf - ./usr/share/connect-hub-re/BUILD_SOURCE)" = "$GITHUB_SHA"
+          (cd out && sha256sum --strict -c SHA256SUMS)
+      - name: Exercise actual packaged systemd service across standard-support Linux platforms
+        run: |
+          set -Eeuo pipefail
+          for base in debian:13-slim ubuntu:22.04 ubuntu:24.04 ubuntu:26.04; do
+            echo "::group::${base} ${{ matrix.architecture }}"
+            image=re-native-platform-test
+            box=re-native-platform
+            docker build --build-arg BASE="$base" -t "$image" - <<'DOCKER'
+          ARG BASE
+          FROM ${BASE}
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd-sysv libgcc-s1 passwd curl util-linux ca-certificates && rm -rf /var/lib/apt/lists/*
+          DOCKER
+            docker run -d --name "$box" --privileged --cgroupns=private --network none \
+              --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" \
+              -v "$PWD/packaging/tests/native-platform-smoke.sh:/native-smoke.sh:ro" "$image" /sbin/init
+            trap 'docker exec "$box" journalctl -u connect-hub-re.service --no-pager || true; docker rm -f "$box" || true' EXIT
+            for i in {1..30}; do
+              docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
+              sleep 1
+            done
+            docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" bash /native-smoke.sh "/package/connect-hub-re_${{ matrix.architecture }}.deb"
+            docker rm -f "$box"
+            trap - EXIT
+            echo "::endgroup::"
+          done
+      - name: Preserve tested native candidate (not a stable release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: connect-hub-re-native-${{ matrix.architecture }}
+          path: |
+            out/connect-hub-re_${{ matrix.architecture }}.deb
+            out/SHA256SUMS
+          if-no-files-found: error

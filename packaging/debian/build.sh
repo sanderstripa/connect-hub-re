@@ -4,7 +4,32 @@ set -Eeuo pipefail
 [[ $# == 4 ]] || { echo "usage: build.sh BIN WEB_DIR VERSION OUTPUT_DIR" >&2; exit 64; }
 bin=$1 web=$2 version=$3 output=$4
 [[ -x $bin && -s $web/index.html && $version =~ ^[0-9][0-9A-Za-z.+~-]+$ ]] || exit 65
-[[ $(uname -m) == x86_64 ]] || { echo "This bundle targets amd64." >&2; exit 65; }
+# Only native 64-bit packages are accepted. Verify the ELF, not the name of
+# the file or an operator-provided architecture override.
+export LC_ALL=C
+arch=$(dpkg --print-architecture)
+machine=$(readelf -h "$bin" | awk -F: '/Machine:/ {sub(/^[[:space:]]+/,"",$2); print $2}')
+case "$arch:$(uname -m):$machine" in
+    "amd64:x86_64:Advanced Micro Devices X86-64"|"arm64:aarch64:AArch64") ;;
+    *) echo "Unsupported native architecture or mismatched ELF: $arch / $machine" >&2; exit 65 ;;
+esac
+elf_class=$(readelf -h "$bin" | awk -F: '/Class:/ {gsub(/[[:space:]]/,"",$2); print $2}')
+[[ $elf_class == ELF64 ]] || exit 65
+# Derive the minimum glibc ABI from the exact executable. Never label an
+# Ubuntu 24.04/Debian 13 build as compatible with Ubuntu 22.04 just by changing
+# package metadata. DT_RELR additionally requires glibc 2.36.
+abi=$(readelf --version-info "$bin" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -V | tail -n1)
+[[ $abi =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "Cannot determine glibc ABI" >&2; exit 65; }
+dynamic=$(readelf -d "$bin")
+if [[ $dynamic == *'(RELR)'* ]] && dpkg --compare-versions "$abi" lt 2.36; then abi=2.36; fi
+# Do not omit an unexpected native-library dependency.
+while IFS= read -r needed; do
+    case "$needed" in
+        libc.so.6|libgcc_s.so.1|libm.so.6|libdl.so.2|libpthread.so.0|librt.so.1|ld-linux-x86-64.so.2|ld-linux-aarch64.so.1) ;;
+        *) echo "Unhandled shared library: $needed" >&2; exit 65 ;;
+    esac
+done < <(printf '%s\n' "$dynamic" | awk -F'[][]' '/\(NEEDED\)/ {print $2}')
+
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
@@ -50,14 +75,14 @@ find "$root/usr/share/connect-hub-re/web" -name '*.wasm' -size +0c -print -quit 
 cat >"$root/DEBIAN/control" <<CONTROL
 Package: connect-hub-re
 Version: $version
-Architecture: amd64
+Architecture: $arch
 Maintainer: Connect Hub RE <noreply@github.com>
-Depends: libc6 (>= 2.39), libgcc-s1, passwd, systemd
+Depends: libc6 (>= $abi), libgcc-s1, passwd, systemd
 Section: net
 Priority: optional
 Description: Connect Hub Rust Edition server control panel
  Does not overwrite the original Connect Hub package, services or storage.
 CONTROL
 mkdir -p -- "$output"
-dpkg-deb --root-owner-group --build "$root" "$output/connect-hub-re_amd64.deb"
-(cd -- "$output" && sha256sum connect-hub-re_amd64.deb > SHA256SUMS)
+dpkg-deb --root-owner-group --build "$root" "$output/connect-hub-re_${arch}.deb"
+(cd -- "$output" && sha256sum connect-hub-re_${arch}.deb > SHA256SUMS)

@@ -1,0 +1,22 @@
+# Native Linux platform candidates
+
+The architecture stage builds separately for amd64 and arm64. The package
+builder requires the native ELF machine and dpkg architecture to agree and
+sets its glibc dependency using the executable's actual version requirements.
+Unknown dynamic-library dependencies are rejected.
+
+The new workflow `native-platforms.yml` builds on native Ubuntu 22.04 hosts
+and exercises the exact package on disposable systemd guests running Debian
+13 and Ubuntu 22.04, 24.04 and 26.04 (the standard-security-maintenance
+Ubuntu LTS set as of December 2026). Ubuntu Pro/ESM and legacy coverage are
+a separate compatibility question; this candidate does not assert such
+support. See https://ubuntu.com/security/esm for the vendor's lifecycle.
+
+The initial platform gate verifies actual package installation, panel service
+startup and restart, HTTPS-independent loopback login, persisted session and
+absence of unintended network-core activation. The workflow preserves
+verified candidate files rather than publishing a release. This is not a
+claim that the public bootstrap, guided installer, update transaction, HTTPS
+setup, or protocol-specific binary downloads are compatible on every
+platform. Their architecture-specific assets, hashes and integration tests
+must be completed before widening the stable installer's support declaration.
