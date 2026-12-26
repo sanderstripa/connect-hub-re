@@ -1,8 +1,7 @@
 # Connect Hub RE 1.0.5 — development checkpoint
 
 This document records implementation boundaries for the architecture stage.
-It is not a release announcement. The current published source version remains
-1.0.4 until the approved 1.0.5 acceptance gates have been met.
+It is not a release announcement. The source version is now 1.0.5 for the requested publication; this does not assert completion of every future protocol and topology test.
 
 ## Implemented in this checkpoint
 

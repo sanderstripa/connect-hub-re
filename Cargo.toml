@@ -4,7 +4,7 @@ members = ["crates/domain", "crates/server", "crates/web"]
 default-members = ["crates/domain", "crates/server"]
 
 [workspace.package]
-version = "1.0.4"
+version = "1.0.5"
 edition = "2024"
 rust-version = "1.100"
 authors = ["Sander Stripa"]

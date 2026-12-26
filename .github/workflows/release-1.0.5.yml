@@ -1,0 +1,101 @@
+name: Publish Connect Hub RE 1.0.5
+on:
+  workflow_run:
+    workflows: ['Native Linux platform candidates']
+    types: [completed]
+    branches: [main]
+permissions: {}
+concurrency:
+  group: connect-hub-re-release-1.0.5
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'sanderstripa/connect-hub-re' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: sanderstripa/connect-hub-re
+      CANDIDATE: ${{ github.event.workflow_run.head_sha }}
+      NATIVE_RUN: ${{ github.event.workflow_run.id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - name: Confirm exact source and publication scope
+        id: scope
+        run: |
+          set -Eeuo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          if ! grep -Fxq 'version = "1.0.5"' Cargo.toml; then exit 0; fi
+          if ! gh api "repos/$REPO/git/ref/heads/main" | jq -e --arg sha "$CANDIDATE" '.object.sha==$sha'; then exit 0; fi
+          if gh release view v1.0.5 -R "$REPO" >/dev/null 2>&1; then exit 0; fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+      - name: Download exact tested native packages and verify provenance
+        if: steps.scope.outputs.publish == 'true'
+        run: |
+          set -Eeuo pipefail
+          mkdir release-assets
+          for arch in amd64 arm64; do
+            list=$(gh api "repos/$REPO/actions/runs/$NATIVE_RUN/artifacts")
+            id=$(jq -er --arg name "connect-hub-re-native-$arch" '[.artifacts[]|select(.name==$name and .expired==false)]|if length==1 then .[0].id else error("missing exact native artifact") end' <<< "$list")
+            meta=$(gh api "repos/$REPO/actions/artifacts/$id")
+            jq -e --arg sha "$CANDIDATE" --argjson run "$NATIVE_RUN" '.expired==false and .workflow_run.id==$run and .workflow_run.head_sha==$sha and (.digest|test("^sha256:[a-f0-9]{64}$"))' <<< "$meta"
+            digest=$(jq -r '.digest|sub("^sha256:";"")' <<< "$meta")
+            gh api "repos/$REPO/actions/artifacts/$id/zip" > "$arch.zip"
+            printf '%s  %s\n' "$digest" "$arch.zip" | sha256sum --strict -c -
+            mkdir "$arch"
+            unzip -j "$arch.zip" -d "$arch"
+            (cd "$arch" && sha256sum --strict -c SHA256SUMS)
+            pkg="$arch/connect-hub-re_$arch.deb"
+            test "$(dpkg-deb -f "$pkg" Version)" = 1.0.5
+            test "$(dpkg-deb -f "$pkg" Architecture)" = "$arch"
+            test "$(dpkg-deb -f "$pkg" Package)" = connect-hub-re
+            test "$(dpkg-deb --fsys-tarfile "$pkg" | tar -xOf - ./usr/share/connect-hub-re/BUILD_SOURCE)" = "$CANDIDATE"
+            cp "$pkg" release-assets/
+          done
+          amd=$(sha256sum release-assets/connect-hub-re_amd64.deb | cut -d' ' -f1)
+          arm=$(sha256sum release-assets/connect-hub-re_arm64.deb | cut -d' ' -f1)
+          guide=$(sha256sum packaging/debian/install.sh | cut -d' ' -f1)
+          sed -e "s/__SOURCE_SHA__/$CANDIDATE/g" -e "s/__AMD64_SHA__/$amd/" -e "s/__ARM64_SHA__/$arm/" -e "s/__GUIDE_SHA__/$guide/" packaging/debian/install-1.0.5.template > release-assets/install.sh
+          cp packaging/debian/install.sh release-assets/install-guided.sh
+          bash -n release-assets/install.sh
+          (cd release-assets && sha256sum connect-hub-re_amd64.deb connect-hub-re_arm64.deb install.sh install-guided.sh > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+      - name: Publish requested architecture release
+        if: steps.scope.outputs.publish == 'true'
+        run: |
+          set -Eeuo pipefail
+          gh api "repos/$REPO/git/ref/heads/main" | jq -e --arg sha "$CANDIDATE" '.object.sha==$sha'
+          gh api "repos/$REPO/releases/latest" | jq -e '.tag_name=="v1.0.4"'
+          if gh api "repos/$REPO/git/ref/tags/v1.0.5" >/dev/null 2>&1; then exit 1; fi
+          cp release-assets/install.sh install.sh
+          cp release-assets/install.sh packaging/debian/install-1.0.5.sh
+          sed -i -e 's/Version 1\.0\.4/Version 1.0.5/' -e 's/verified 1\.0\.4 Debian package/verified 1.0.5 native Linux package/' README.md
+          git config user.name "Connect Hub Release"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add install.sh packaging/debian/install-1.0.5.sh README.md
+          git commit -m "Publish Connect Hub RE 1.0.5 installation launcher"
+          target=$(git rev-parse HEAD)
+          git push origin HEAD:main
+          cat > notes.md <<'NOTES'
+          ## Connect Hub RE 1.0.5 — Architecture
+          Independent Xray, Sudoku and Telemt controller candidates, scoped configuration and key operations, generation reconciliation, port diagnostics, native Debian and Ubuntu packages, verified installation and idle-controller package upgrade/rollback.
+
+          The release publishes the architecture stage at the user's request. Full third-party client interoperability, advanced published/combined and private-peer deployments, and full protocol feature parity are not claimed. Existing deployments should use the supported update topology rather than migrate live workers automatically.
+
+          Native packages: Debian 13, Ubuntu 22.04/24.04/26.04, amd64 and arm64.
+
+          Clean installation:
+          ```bash
+          bash <(curl -fsSL https://raw.githubusercontent.com/sanderstripa/connect-hub-re/v1.0.5/install.sh)
+          ```
+          NOTES
+          gh release create v1.0.5 -R "$REPO" --target "$target" --title "Connect Hub RE 1.0.5 — Architecture" --notes-file notes.md --latest release-assets/*
+          gh api "repos/$REPO/releases/latest" | jq -e '.tag_name=="v1.0.5" and .draft==false and .prerelease==false'
+          mkdir downloaded
+          gh release download v1.0.5 -R "$REPO" --dir downloaded --pattern '*'
+          diff release-assets/SHA256SUMS downloaded/SHA256SUMS
+          (cd downloaded && sha256sum --strict -c SHA256SUMS)
