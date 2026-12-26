@@ -77,6 +77,30 @@ fn connection(name: &str) -> Value {
 }
 
 #[tokio::test]
+async fn explicit_client_revocation_is_authenticated_scoped_and_preserves_credentials() {
+    let (_directory, app, db)=app().await;
+    let cookie=login(&app).await;
+    let record=data::create_connection(&db,serde_json::from_value(connection("revocation")).unwrap()).await.unwrap();
+    let other=data::create_connection(&db,serde_json::from_value(connection("other")).unwrap()).await.unwrap();
+    let client=data::create_client(&db,&record.id,serde_json::from_value(json!({"name":"fixture","enabled":true,"credentials":{"id":"fixture-secret"}})).unwrap()).await.unwrap();
+    let path=format!("/api/v1/connections/{}/clients/{}/revoke",record.id,client.id);
+    let incorrect=format!("/api/v1/connections/{}/clients/{}/revoke",other.id,client.id);
+    assert_eq!(call(&app,"POST",&path,None,Some(ORIGIN),None).await.status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&app,"POST",&path,Some(&cookie),Some("https://wrong.invalid"),None).await.status(),StatusCode::FORBIDDEN);
+    assert_eq!(call(&app,"POST",&incorrect,Some(&cookie),Some(ORIGIN),None).await.status(),StatusCode::NOT_FOUND);
+    assert!(data::get_client(&db,&record.id,&client.id).await.unwrap().config.enabled);
+    let response=call(&app,"POST",&path,Some(&cookie),Some(ORIGIN),None).await;
+    assert_eq!(response.status(),StatusCode::OK);
+    let result:connect_hub_domain::ClientRevocation=body(response).await;
+    assert_eq!(result.client_id,client.id);
+    assert!(!result.restarted&&!result.restart_needed);
+    let disabled=data::get_client(&db,&record.id,&client.id).await.unwrap();
+    assert!(!disabled.config.enabled);
+    assert_eq!(disabled.config.credentials,client.config.credentials);
+    assert_eq!(call(&app,"POST",&path,Some(&cookie),Some(ORIGIN),None).await.status(),StatusCode::OK);
+}
+
+#[tokio::test]
 async fn authentication_origin_and_revocation() {
     let (_directory, app, db) = app().await;
     assert_eq!(

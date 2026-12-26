@@ -45,8 +45,15 @@ server before testing and review.
   stopping, but still stop the running child if invalidation fails and retry
   durable invalidation. A storage failure followed by a crash before
   invalidation succeeds cannot prove durable revocation across restart; do
-  not consider that state safe to update. General live editing/rollback and
-  coordinated offline restore remain gates.
+  not consider that state safe to update. An explicit key revocation operation
+  now validates the remaining candidate if possible, checks durable Stop,
+  disables only the target key in the database, and attempts to start the
+  newly authoritative remaining candidate. If the remaining configuration is
+  invalid or startup fails, the key stays revoked and the UI reports that
+  restart is unconfirmed. Revoking the final eligible client leaves the
+  controller stopped. A repeated request reconciles an already-disabled key
+  instead of needlessly restarting a matching generation. General arbitrary
+  live editing/rollback and coordinated offline restore remain gates.
 - Recovery is bounded to three attempts. Timed credentials can be restored
   after a worker-only restart when the persisted Linux boot identifier and
   elapsed boot clock prove continuity with the last observed wall time.

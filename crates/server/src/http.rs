@@ -68,6 +68,9 @@ impl Engines {
     // Scoped writes are initially safe only for isolated primary-worker
     // topologies. Preserve the legacy guard for mixed/published deployments.
     async fn stopped_dedicated(&self,protocol:connect_hub_domain::Protocol)->bool{
+        self.isolated_dedicated(protocol,true).await
+    }
+    async fn isolated_dedicated(&self,protocol:connect_hub_domain::Protocol,stopped_only:bool)->bool{
         use connect_hub_domain::Protocol::*;
         let (xray_local,xray_running,xray_dedicated)={
             let mut r=self.xray.lock().await;
@@ -80,9 +83,9 @@ impl Engines {
         if self.tuic.lock().await.running_or_unknown().await||self.awg.lock().await.running()
             ||self.wg.lock().await.running()||self.forward.lock().await.running()||self.hy2.lock().await.running_or_unknown().await{return false;}
         match protocol{
-            Vless|Vmess|Trojan|Shadowsocks|Socks|Http=>xray_dedicated&&!xray_running,
-            Sudoku=>sudoku_dedicated&&!sudoku_running,
-            Mtproto=>mt_dedicated&&!mt_running,
+            Vless|Vmess|Trojan|Shadowsocks|Socks|Http=>xray_dedicated&&(!stopped_only||!xray_running),
+            Sudoku=>sudoku_dedicated&&(!stopped_only||!sudoku_running),
+            Mtproto=>mt_dedicated&&(!stopped_only||!mt_running),
             _=>false,
         }
     }
@@ -482,6 +485,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
             "/connections/{id}/clients",
             get(clients).post(client_create),
         )
+        .route("/connections/{id}/clients/{client}/revoke",post(client_revoke))
         .route(
             "/connections/{id}/clients/{client}",
             get(client_get).put(client_update).delete(client_delete),
@@ -907,6 +911,71 @@ async fn client_update(
     guard_connection_write(&s,Some(&old),None).await?;
     Ok(Json(data::update_client(&s.db, &id, &client, input).await?))
 }
+/// Explicit revocation is irreversible with respect to the enabled bit:
+/// invalidate the old committed generation before saving the disabled key.
+/// If the replacement fails, keep the desired revocation and stop safely,
+/// rather than restoring an old credential just to make the core look green.
+async fn client_revoke(State(s):State<Arc<AppState>>,headers:HeaderMap,
+    Path((connection,id)):Path<(String,String)>)->Result<Json<connect_hub_domain::ClientRevocation>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    let task=tokio::spawn(async move{
+        use connect_hub_domain::{ClientRevocation,Protocol,RuntimePhase};
+        let _lease=s.configuration.write().await;
+        let record=data::get_connection(&s.db,&connection).await?;
+        let current=data::get_client(&s.db,&connection,&id).await?;
+        #[cfg(target_os="linux")]
+        if s.runtime.isolated_dedicated(record.config.protocol,false).await {
+            let worker=match record.config.protocol {
+                Protocol::Vless|Protocol::Vmess|Protocol::Trojan|Protocol::Shadowsocks|Protocol::Socks|Protocol::Http=>s.runtime.xray.lock().await.remote_worker(),
+                Protocol::Sudoku=>s.runtime.sudoku.lock().await.remote_worker(),
+                Protocol::Mtproto=>s.runtime.mtproto.lock().await.remote_worker(),
+                _=>None,
+            }.ok_or_else(||ApiError(StatusCode::CONFLICT,"dedicated worker unavailable".into()))?;
+            let before=worker.status().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?;
+            let was_running=before.phase==RuntimePhase::Running;
+            if !current.config.enabled {
+                // A repeated request must not claim success if an offline
+                // edit disabled the row but the old generation still serves
+                // it. Reconcile under the same lease without restarting an
+                // already-correct active generation.
+                worker.reconcile(&s.db).await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?;
+                let observed=worker.status().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?;
+                return Ok(ClientRevocation{client_id:id,restarted:false,
+                    restart_needed:was_running&&observed.phase!=RuntimePhase::Running,runtime:Some(observed)});
+            }
+            // Do not block revocation just because no remaining candidate is
+            // viable. Only try to restart a core if its replacement validates.
+            let mut can_restart=false;
+            if was_running {
+                let (mut prospective,policy)=data::runtime_snapshot_with_policy(&s.db,worker.is_xray()).await?;
+                let row=prospective.iter_mut().find(|(row,_)|row.id==connection).ok_or(data::StoreError::NotFound)?;
+                let client=row.1.iter_mut().find(|client|client.id==id).ok_or(data::StoreError::NotFound)?;
+                client.config.enabled=false;
+                can_restart=worker.validate_snapshot(&prospective,policy).await.is_ok();
+            }
+            // Stop even a failed/recovering controller: only a successful
+            // explicit stop proves the private journal was invalidated.
+            let stopped=worker.action(&s.db,RuntimeAction::Stop).await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?;
+            if stopped.phase!=RuntimePhase::Stopped||stopped.active_connections!=0 {
+                return Err(ApiError(StatusCode::CONFLICT,"old generation is not confirmed stopped; revocation not committed".into()));
+            }
+            data::revoke_client(&s.db,&connection,&id).await?;
+            // Read/validate the newly committed authoritative snapshot again;
+            // never reuse the prevalidation copy or the pre-revocation intent.
+            let result=if can_restart {worker.action(&s.db,RuntimeAction::Start).await.ok()} else {None};
+            let restarted=result.as_ref().is_some_and(|r|r.phase==RuntimePhase::Running);
+            let observed=if let Some(result)=result {result} else {
+                worker.status().await.unwrap_or(RuntimeStatus{phase:RuntimePhase::Failed,active_connections:0,started_at:None,message:Some("worker status unavailable after committed revocation".into())})
+            };
+            return Ok(ClientRevocation{client_id:id,restarted,runtime:Some(observed),restart_needed:was_running&&!restarted});
+        }
+        guard_connection_write(&s,Some(&record),None).await?;
+        if current.config.enabled {data::revoke_client(&s.db,&connection,&id).await?;}
+        Ok::<_,ApiError>(ClientRevocation{client_id:id,restarted:false,runtime:None,restart_needed:false})
+    });
+    Ok(Json(task.await.map_err(|_|ApiError::internal())??))
+}
+
 async fn client_delete(
     State(s): State<Arc<AppState>>,
     headers: HeaderMap,

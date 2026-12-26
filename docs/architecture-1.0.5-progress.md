@@ -119,6 +119,21 @@ It is not a release announcement. The current published source version remains
   Xray startup on Linux also checks exact child-owned TCP listeners before
   reporting success; the expiry task is active during this readiness check.
 
+## Explicit scoped key revocation checkpoint
+
+- Added an authenticated explicit key revocation route and UI action. The
+  operation serializes configuration, validates the remaining candidate,
+  durably stops the old generation, disables only the selected database row,
+  then re-reads and validates the authoritative candidate before restarting.
+  Failed replacement never automatically re-enables a revoked key. If the
+  last eligible key is removed, the core remains stopped. Other dedicated
+  controllers remain independent. Existing arbitrary active edit/delete
+  routes remain guarded.
+- Added SQLite authorization/scope/credential-preservation coverage, PostgreSQL
+  parity coverage, and a real combined-controller test for revoking one of
+  two active keys and then the final key. CI must still confirm the active
+  revocation path and storage parity.
+
 ## Required before 1.0.5 can be considered complete
 
 | Acceptance area | Remaining work |

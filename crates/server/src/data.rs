@@ -311,6 +311,14 @@ pub async fn update_client(
     }
     get_client(db, connection, id).await
 }
+/// Revocation changes only the enabled bit; it never replaces credentials
+/// from a stale draft. Both backends enforce the connection scope.
+pub async fn revoke_client(db:&Store,connection:&str,id:&str)->Result<(),StoreError>{
+    let affected=with_pool!(db,|pool|sqlx::query("UPDATE clients SET enabled=$1, updated_at=$2 WHERE connection_id=$3 AND id=$4")
+        .bind(false).bind(crate::now()).bind(connection).bind(id).execute(pool).await.map(|r|r.rows_affected()))?;
+    if affected==0 {Err(StoreError::NotFound)} else {Ok(())}
+}
+
 pub async fn delete_client(db: &Store, connection: &str, id: &str) -> Result<(), StoreError> {
     let result = with_pool!(db, |pool| sqlx::query("DELETE FROM clients WHERE connection_id=$1 AND id=$2").bind(connection).bind(id).execute(pool).await.map(|r|r.rows_affected()))?;
     if result == 0 {

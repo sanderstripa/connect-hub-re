@@ -1064,6 +1064,14 @@ impl WorkerClient {
             _ => Err("unexpected worker reconciliation response".into()),
         }
     }
+    pub(crate) async fn validate_snapshot(&self,snapshot:&Rows,policy:Option<XrayNetworkPolicy>)->Result<()> {
+        let rows=selected_rows(self.kind,snapshot)?;
+        match self.call(Request::Action{action:RuntimeAction::Validate,rows,policy}).await? {
+            Reply::Status(_)=>Ok(()),
+            _=>Err("unexpected candidate validation response".into()),
+        }
+    }
+    pub(crate) fn is_xray(&self)->bool { self.kind==Kind::Xray }
     pub(crate) async fn action(
         &self,
         db: &crate::data::Store,

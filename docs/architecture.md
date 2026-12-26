@@ -28,6 +28,7 @@ Connect Hub Rust Edition is developed as an independent Rust workspace from type
 | GET, PUT, DELETE | `/api/v1/connections/{id}` | Read, replace or explicitly delete one configuration |
 | GET, POST | `/api/v1/connections/{id}/clients` | List or create scoped client records |
 | GET, PUT, DELETE | `/api/v1/connections/{id}/clients/{client}` | Read, replace or explicitly delete a scoped client record |
+| POST | `/api/v1/connections/{id}/clients/{client}/revoke` | Explicit safe key revocation with observable restart outcome for isolated dedicated controllers |
 
 Deleting a connection deletes its associated records by database constraint; UI requires explicit confirmation. Unknown protocol identifiers, invalid ports and non-object JSON are rejected. Valid configuration fields are preserved when editing. The API is an initial versioned contract, not yet compatible with the complete existing client ecosystem.
 

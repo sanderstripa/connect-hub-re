@@ -223,6 +223,14 @@ async fn postgres_copy_api_runtime_and_reopen(){
     let links:Value=body(response).await;
     let native=connect_hub_server::mtproto::profile(&sub_c,&sub_p,&connect_hub_domain::MtprotoProfileRequest{server_host:"example.test".into()},connect_hub_server::now()).unwrap().link+"\n";
     assert!(links["data"].as_str()==Some(native.as_str()),"export must preserve native link");
+    let revoke_path=format!("/api/v1/connections/{}/clients/{}/revoke",sub_c.id,sub_p.id);
+    let response=call(&app,"POST",&revoke_path,Some(&cookie),Some(ORIGIN),None).await;
+    assert_eq!(response.status(),StatusCode::OK);
+    let revoked:connect_hub_domain::ClientRevocation=body(response).await;
+    assert_eq!(revoked.client_id,sub_p.id);
+    let saved=data::get_client(&pg,&sub_c.id,&sub_p.id).await.unwrap();
+    assert!(!saved.config.enabled);
+    assert_eq!(saved.config.credentials,sub_p.config.credentials);
     data::delete_connection(&pg,&sub_c.id).await.unwrap();
     // Run native forwarding from the PostgreSQL-backed runtime snapshot.
     let port=loop{let socket=TcpListener::bind("127.0.0.1:0").await.unwrap();let p=socket.local_addr().unwrap().port();if !(20000..20013).contains(&p){break p;}};

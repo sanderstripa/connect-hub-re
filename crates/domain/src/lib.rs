@@ -260,6 +260,15 @@ pub struct RuntimeStatus {
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeAction { Validate, Start, Stop, Restart }
 
+/// A committed key revocation never rolls back the disabled credential.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientRevocation {
+    pub client_id: String,
+    pub restarted: bool,
+    pub runtime: Option<RuntimeStatus>,
+    pub restart_needed: bool,
+}
+
 /// Current generation only. Absent counters have not been observed.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct XrayClientUsage {

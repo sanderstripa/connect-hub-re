@@ -110,6 +110,8 @@ try:
         client=request(f'/api/v1/connections/{record["id"]}/clients',{"name":"fixture","enabled":True,"credentials":credentials})
         records[kind]=(record,client,draft,credentials)
         assert runtime(kind,"validate")["phase"]=="stopped"
+    xray_record=records["xray"][0]
+    extra=request(f'/api/v1/connections/{xray_record["id"]}/clients',{"name":"other fixture","enabled":True,"credentials":{"id":"a8bc446e-08c4-436d-812b-46791f168a76"}})
     for kind in kinds:
         assert runtime(kind,"start")["phase"]=="running"
     assert_running(*kinds)
@@ -160,6 +162,16 @@ try:
     assert runtime("xray","start")["phase"]=="running"
     assert_running(*kinds)
     assert pid("xray")==before["xray"] and pid("mtproto")==before["mtproto"]
+    first=records["xray"][1]
+    result=request(f'/api/v1/connections/{xray_record["id"]}/clients/{first["id"]}/revoke',{})
+    assert result["client_id"]==first["id"] and result["restarted"] and not result["restart_needed"], result
+    assert request(f'/api/v1/connections/{xray_record["id"]}/clients/{first["id"]}')["enabled"] is False
+    assert_running(*kinds)
+    assert pid("mtproto")==before["mtproto"]
+    result=request(f'/api/v1/connections/{xray_record["id"]}/clients/{extra["id"]}/revoke',{})
+    assert not result["restarted"] and result["restart_needed"] and result["runtime"]["phase"]=="stopped", result
+    assert not (Path("/var/lib")/f"{name}-xray"/"intent.json").exists()
+    assert_running("sudoku","mtproto")
     for kind in kinds: assert runtime(kind,"stop")["phase"]=="stopped"
     print("Three actual cores: simultaneous XHTTP/Sudoku/MTProto listeners, independent failure recovery, scoped edits and explicit stop verified.")
 except Exception:
