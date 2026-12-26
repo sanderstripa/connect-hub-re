@@ -100,9 +100,20 @@ async fn postgres_copy_api_runtime_and_reopen(){
     let policy=json!({"rules":[{"action":"reject","kind":"domain","value":"fixture.invalid"}],"resolvers":["192.0.2.53:53"]});
     assert_eq!(call(&source_app,"PUT","/api/v1/network/xray-policy",Some(&source_cookie),Some(ORIGIN),Some(policy.clone())).await.status(),StatusCode::OK);
     let before=data::runtime_snapshot(&sqlite).await.unwrap();
-    let checkpoint:(i64,i64,i64)=sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)").fetch_one(sqlite.sqlite().unwrap()).await.unwrap();
-    assert_eq!(checkpoint.0,0,"fixture WAL checkpoint was busy");
+    // Stop the fixture panel and close its pool before taking the byte
+    // baseline: the host-history sampler can otherwise commit between the
+    // checkpoint and pool shutdown. Flush using a separate owned connection
+    // after pool closure, not via a pool shared with the background sampler.
+    drop(source_app);
     sqlite.close().await;
+    {
+        use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
+        let opts = SqliteConnectOptions::new().filename(&source).create_if_missing(false);
+        let mut closed_fixture = SqliteConnection::connect_with(&opts).await.unwrap();
+        let checkpoint:(i64,i64,i64)=sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)").fetch_one(&mut closed_fixture).await.unwrap();
+        assert_eq!(checkpoint.0,0,"fixture WAL checkpoint was busy");
+        closed_fixture.close().await.unwrap();
+    }
     let original=std::fs::read(&source).unwrap();
 
     // Force a destination insert failure after administrators and connection rows

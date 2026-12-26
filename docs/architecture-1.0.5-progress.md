@@ -31,8 +31,10 @@ It is not a release announcement. The current published source version remains
 - Added scoped writes for unrelated stopped engines in supported dedicated
   topologies and UID visibility for observed kernel sockets.
 - Added a disposable-host systemd lifecycle smoke fixture and CI wiring.
-  These tests must complete on a real systemd host; compilation is not proof
-  of runtime behavior. See [primary controllers](primary-workers.md).
+  GitHub Actions run 51935156207 passed the three Xray, Sudoku and Telemt test
+  jobs, including actual worker restart, panel restart, crash recovery and
+  explicit Stop, with socket readiness signaled by the main service process.
+  See [primary controllers](primary-workers.md).
 
 ## Required before 1.0.5 can be considered complete
 
