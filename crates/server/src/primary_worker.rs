@@ -615,7 +615,17 @@ impl Supervisor {
                 publication: self.publication.clone(),
                 allow_sudoku_wildcard: self.allow_sudoku_wildcard,
             }),
-            Request::Logs {} => Ok(Reply::Logs(self.events.iter().cloned().collect())),
+            Request::Logs {} => {
+                let source = match self.kind {
+                    Kind::Xray => crate::security::CoreLog::Xray,
+                    Kind::Sudoku => crate::security::CoreLog::Sudoku,
+                    Kind::Mtproto => crate::security::CoreLog::Telemt,
+                };
+                let mut lines: Vec<_> = self.events.iter().cloned().collect();
+                lines.extend(crate::security::core_events(source));
+                lines.sort_by_key(|event|event.at);
+                Ok(Reply::Logs(lines))
+            },
             Request::Usage {} | Request::Online {} | Request::Metrics {} => {
                 self.engine.xray_stats(request).await
             }
@@ -867,6 +877,18 @@ pub async fn serve(
         .await?;
     drop(listener);
     drop(guard);
+    Ok(())
+}
+
+/// Root-managed maintenance runs this as the panel account. Identity,
+/// configuration, socket ownership and a genuinely stopped worker are
+/// required; a missing/failed controller never counts as idle.
+pub async fn check_idle(kind: Kind, binary: PathBuf, allow_sudoku_wildcard: bool, publication: Option<PublicationSpec>) -> Result<()> {
+    let worker=WorkerClient::connect(kind,&binary,publication,allow_sudoku_wildcard).await?;
+    let status=worker.status().await?;
+    if status.phase != RuntimePhase::Stopped || status.active_connections != 0 {
+        return Err("dedicated worker is not confirmed idle".into());
+    }
     Ok(())
 }
 

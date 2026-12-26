@@ -196,9 +196,11 @@ impl Running {
         file.write_all(config.as_bytes()).map_err(|_|"could not write MTProto configuration")?;
         file.sync_all().map_err(|_|"could not finish MTProto configuration")?;drop(file);drop(config);
         drop(data_listener);drop(listener);
-        let child=Command::new(bin).arg("run").arg(&path).current_dir(dir.path())
-            .env_remove("RUST_LOG").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn()
+        let mut child=Command::new(bin).arg("run").arg(&path).current_dir(dir.path())
+            .env_remove("RUST_LOG").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn()
             .map_err(|_|"could not launch Telemt")?;
+        if let Some(output)=child.stdout.take(){tokio::spawn(crate::security::drain_core_diagnostics(crate::security::CoreLog::Telemt,output));}
+        if let Some(output)=child.stderr.take(){tokio::spawn(crate::security::drain_core_diagnostics(crate::security::CoreLog::Telemt,output));}
         let mut active=Self{child,_dir:dir,port,token};
         let startup=timeout(Duration::from_secs(60),async{
             loop {

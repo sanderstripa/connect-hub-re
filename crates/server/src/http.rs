@@ -625,11 +625,14 @@ async fn dashboard_logs(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result
             {let v=s.runtime.sudoku.lock().await.remote_worker();v},
             {let v=s.runtime.mtproto.lock().await.remote_worker();v},
         ];
-        for worker in workers.into_iter().flatten(){
-            if let Ok(lines)=worker.logs().await{
-                let target=result.get_or_insert_with(||connect_hub_domain::DashboardLogs{checked_at:crate::now(),lines:Vec::new()});
-                target.lines.extend(lines);
-            }
+        let [xray,sudoku,mtproto]=workers;
+        async fn logs(worker:Option<crate::primary_worker::WorkerClient>)->Vec<connect_hub_domain::DashboardLogLine>{
+            match worker { Some(worker)=>worker.logs().await.unwrap_or_default(), None=>vec![] }
+        }
+        let (x,s,m)=tokio::join!(logs(xray),logs(sudoku),logs(mtproto));
+        for lines in [x,s,m].into_iter().filter(|lines|!lines.is_empty()){
+            let target=result.get_or_insert_with(||connect_hub_domain::DashboardLogs{checked_at:crate::now(),lines:Vec::new()});
+            target.lines.extend(lines);
         }
         if let Some(target)=&mut result{target.lines.sort_by_key(|l|l.at);if target.lines.len()>1000{target.lines.drain(..target.lines.len()-1000);}}
     }

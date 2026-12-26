@@ -65,7 +65,22 @@ It is not a release announcement. The current published source version remains
 - Native amd64 installation checks passed on the four standard-support target
   Linux systems (run 51937999067). ARM64 compilation succeeded, but the
   prebuilt WASM post-processor required a newer glibc than the build host.
-  Browser assets are now built separately; the ARM64 matrix must pass.
+  Browser assets are now built separately. Both native matrices passed on the four standard-support target Linux systems (run 51964588814).
+
+## Isolated provisioning and log checkpoint
+
+- Added bounded, fixed-category core logs and independent collection. A core
+  cannot forward its original process output to the panel.
+- Added explicit root-only isolated candidate provisioning, using verified
+  local executable digests and authenticated idle status. The panel remains
+  stopped, and no data-plane listener is activated. Native CI exercises the
+  transaction for all three worker accounts with inert executables.
+- The previous generation-reconciliation CI passed its control plane and
+  PostgreSQL jobs, but all three extended systemd tests reached the unit's
+  start-rate limit after deliberately exercising multiple restarts. The test
+  now resets the counter between separate operator-maintenance scenarios;
+  the production service rate limit is unchanged. The extended fixture must
+  still pass in CI before release.
 
 ## Required before 1.0.5 can be considered complete
 

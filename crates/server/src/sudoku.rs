@@ -295,8 +295,10 @@ impl Running{
         let mut check=command(&bin);check.arg("-c").arg(&path).arg("-test");output(check).await?;
         drop(listener);
         let mut cmd=command(&bin);
-        cmd.arg("-c").arg(path).stdout(Stdio::null()).stderr(Stdio::null());
-        let child=cmd.spawn().map_err(|_|"could not launch Sudoku")?;
+        cmd.arg("-c").arg(path).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child=cmd.spawn().map_err(|_|"could not launch Sudoku")?;
+        if let Some(output)=child.stdout.take(){tokio::spawn(crate::security::drain_core_diagnostics(crate::security::CoreLog::Sudoku,output));}
+        if let Some(output)=child.stderr.take(){tokio::spawn(crate::security::drain_core_diagnostics(crate::security::CoreLog::Sudoku,output));}
         let mut running=Self{child,_dir:dir,controller_port:port,token};
         for _ in 0..30{
             if running.child.try_wait().map_err(|_|"could not observe Sudoku process")?.is_some(){return Err("Sudoku exited during startup".into());}

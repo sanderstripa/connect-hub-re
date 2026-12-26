@@ -110,6 +110,9 @@ try:
     path=f"/api/v1/runtime/{kind}"
     observed=request(path)
     assert observed["phase"]=="stopped", f"initial worker status: {observed}"
+    idle_command=["runuser","-u",name,"--",str(app/"connect-hub"),"check-primary-worker",kind,"--binary",str(app/kind)]
+    if kind=="sudoku": idle_command.append("--allow-sudoku-wildcard")
+    run(*idle_command)
     if kind=="xray":
         protocol,listen,settings,credentials="socks","127.0.0.1",{},{"username":"fixture","password":"fixture-password"}
     elif kind=="sudoku":
@@ -129,6 +132,7 @@ try:
         timed_id=timed["id"]
     assert request(path,"validate")["phase"]=="stopped"
     assert request(path,"start")["phase"]=="running"
+    assert subprocess.run(idle_command,capture_output=True).returncode!=0, "active worker passed idle check"
     previous=pid(worker)
     assert previous>0
     systemctl("restart",name)
@@ -158,6 +162,10 @@ try:
     if timed_id is not None:
         assert timed_id in {row["client_id"] for row in request(path+"/users")}, "timed user lost during crash recovery"
     assert request(path,"stop")["phase"]=="stopped"
+    # The preceding fault injection deliberately consumed three starts in
+    # two minutes. An operator reset separates it from the explicit-stop test;
+    # the production unit retains its original bounded restart policy.
+    systemctl("reset-failed",worker)
     systemctl("restart",worker)
     wait_for(lambda: request(path)["phase"]=="stopped","explicit stop remains stopped")
     assert not (Path("/var/lib")/worker/"intent.json").exists()

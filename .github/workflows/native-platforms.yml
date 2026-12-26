@@ -104,6 +104,7 @@ jobs:
               sleep 1
             done
             docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 \
+              -e CONNECT_HUB_RE_CI_TEST_PRIMARY_SETUP=1 \
               -e CONNECT_HUB_RE_CI_PACKAGE="/package/connect-hub-re_${{ matrix.architecture }}.deb" \
               "$box" python3 /packaging/installer-smoke.py
             docker exec "$box" /usr/lib/connect-hub-re/provision-primary-accounts.sh

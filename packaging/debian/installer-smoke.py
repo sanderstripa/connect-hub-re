@@ -273,3 +273,47 @@ if os.getenv("CONNECT_HUB_RE_CI_TEST_RECOVERY") == "1":
 subprocess.check_call(["systemctl", "disable", "--now", service])
 assert original.read_text() == "original deployment fixture"
 print(f"Native {subprocess.check_output(['dpkg', '--print-architecture'], text=True).strip()} systemd: real installer, login, persisted restart, and stop succeeded")
+
+# Exercise only the isolated candidate provisioning transaction (not protocol
+# traffic). The fixture executable is intentionally inert; the actual core
+# lifecycle and data path have separate tests.
+if os.getenv("CONNECT_HUB_RE_CI_TEST_PRIMARY_SETUP") == "1":
+    app = Path("/usr/lib/connect-hub-re")
+    envfile = Path("/etc/connect-hub-re/environment")
+    helper = app / "setup-primary-worker.sh"
+    before = envfile.read_bytes()
+    source = Path("/usr/bin/true")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    assert subprocess.run([helper, "xray", source, "0"*64]).returncode != 0
+    assert envfile.read_bytes() == before and not (app/"xray").exists()
+    assert subprocess.run([helper, "sudoku", source, digest]).returncode != 0
+    assert envfile.read_bytes() == before and not (app/"sudoku").exists()
+    for kind, core, args in (("xray","xray",[]), ("sudoku","sudoku",["--allow-sudoku-wildcard"]), ("mtproto","telemt",[])):
+        subprocess.check_call([helper, kind, source, digest, *args])
+        unit = f"connect-hub-re-{kind}.service"
+        subprocess.check_call(["systemctl", "is-enabled", "--quiet", unit])
+        subprocess.check_call(["systemctl", "is-active", "--quiet", unit])
+        assert subprocess.run(["systemctl", "is-active", "--quiet", service]).returncode != 0
+        assert hashlib.sha256((app/core).read_bytes()).hexdigest() == digest
+        assert not (Path("/var/lib")/f"connect-hub-re-{kind}"/"intent.json").exists()
+        current = envfile.read_bytes()
+        assert subprocess.run([helper, kind, source, digest, *args]).returncode != 0
+        assert envfile.read_bytes() == current
+    subprocess.check_call(["systemctl", "reset-failed", service])
+    subprocess.check_call(["systemctl", "start", service])
+    for _ in range(50):
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+            assert json.load(opener.open(urllib.request.Request(origin+"/api/v1/auth/login", data=json.dumps({"username":"fixture","password":credential.decode()}).encode(), headers={"Origin":origin,"Content-Type":"application/json"}), timeout=1))["username"] == "fixture"
+            break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        raise RuntimeError("panel with all three dedicated workers did not start")
+    for kind in ("xray","sudoku","mtproto"):
+        status = json.load(opener.open(origin+f"/api/v1/runtime/{kind}", timeout=5))
+        assert status["phase"] == "stopped" and status["active_connections"] == 0, status
+    subprocess.check_call(["systemctl", "stop", service])
+    for kind in ("xray","sudoku","mtproto"):
+        subprocess.check_call(["systemctl", "disable", "--now", f"connect-hub-re-{kind}.service"])
+    print("All three candidate worker installations verified; checksum and duplicate rejection, independent idle services, and authenticated panel status")

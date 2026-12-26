@@ -18,13 +18,82 @@ pub fn status() -> ServerSecurityStatus {
 // request bodies, connection addresses or other secret fields enter this buffer.
 static PANEL_EVENTS:std::sync::OnceLock<std::sync::Mutex<std::collections::VecDeque<connect_hub_domain::DashboardLogLine>>>=std::sync::OnceLock::new();
 pub fn panel_event(priority:u8,message:&'static str){record_event(priority,"Connect Hub RE",message.to_owned());}
-pub(crate) fn engine_diagnostic(priority:u8,message:&str){
-    // Diagnostic output, not access logs. Reject credential-bearing lines,
-    // oversized content and control bytes before the private admin journal.
-    let lower=message.to_ascii_lowercase();
-    if message.len()>1000||["password","privatekey","private_key","secret","token","credential","uuid","authorization","accepted ","http://","https://"].iter().any(|key|lower.contains(key)){return;}
-    let message=message.chars().filter(|c|!c.is_control()).collect::<String>();
-    if !message.trim().is_empty(){record_event(priority,"Xray",message);}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CoreLog { Xray, Sudoku, Telemt }
+impl CoreLog {
+    fn source(self) -> &'static str { match self {
+        Self::Xray => "Xray", Self::Sudoku => "Sudoku", Self::Telemt => "MTProto",
+    }}
+}
+/// Classify core output into fixed categories. Never keep raw output,
+/// including arbitrary addresses, paths, user labels, IDs or secrets.
+pub(crate) fn core_diagnostic(core: CoreLog, line: &str) {
+    if line.len() > 1000 { return; }
+    let lower = line.to_ascii_lowercase();
+    let startup = lower.starts_with("failed to start:") || lower.contains("startup failed");
+    let (priority, reason) = if lower.contains("address already in use") {
+        (3, "listener address already in use")
+    } else if lower.contains("operation not permitted") || lower.contains("permission denied") {
+        (3, "operating system denied access")
+    } else if lower.contains("cannot assign requested address") {
+        (3, "listener address unavailable")
+    } else if startup {
+        (3, "core rejected runtime initialization")
+    } else if lower.contains("[error]") || lower.contains("level=error") || lower.contains("error:") || lower.contains(" error ") || lower.contains("fatal") {
+        (3, "core reported an error")
+    } else if lower.contains("[warning]") || lower.contains("level=warn") || lower.contains(" warn ") || lower.contains("warning:") {
+        (4, "core reported a warning")
+    } else { return; };
+    let source = core.source();
+    let message = if startup { format!("{source} startup failed: {reason}") } else { format!("{source}: {reason}") };
+    let now = crate::now();
+    let Ok(mut lines) = PANEL_EVENTS.get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::new())).lock() else { return; };
+    // Collapse repeated diagnostic categories; a noisy peer cannot erase
+    // all administrative lifecycle history by filling the ring buffer.
+    if lines.iter().rev().take(128).any(|event| event.source == source && event.message == message &&
+        now.saturating_sub(event.at) < 30) { return; }
+    lines.push_back(connect_hub_domain::DashboardLogLine { at: now, priority, message, source: source.into() });
+    while lines.len() > 1000 { lines.pop_front(); }
+}
+pub(crate) fn core_events(core: CoreLog) -> Vec<connect_hub_domain::DashboardLogLine> {
+    PANEL_EVENTS.get().and_then(|v|v.lock().ok()).map(|v| v.iter().rev()
+        .filter(|line|line.source == core.source()).take(128).cloned().collect::<Vec<_>>())
+        .map(|mut lines| { lines.reverse(); lines }).unwrap_or_default()
+}
+/// Bound memory even for an unterminated or very large engine output line.
+pub(crate) async fn drain_core_diagnostics(core: CoreLog, mut input: impl tokio::io::AsyncRead + Unpin) {
+    use tokio::io::AsyncReadExt;
+    let mut buffer = [0u8; 1024];
+    let mut line = Vec::with_capacity(1000);
+    let mut overflow = false;
+    loop {
+        let Ok(n) = input.read(&mut buffer).await else { break; };
+        if n == 0 { break; }
+        for &byte in &buffer[..n] {
+            if byte == b'\n' {
+                if !overflow { if let Ok(text) = std::str::from_utf8(&line) { core_diagnostic(core, text); } }
+                line.clear(); overflow = false;
+            } else if line.len() < 1000 { line.push(byte); } else { overflow = true; }
+        }
+    }
+    if !overflow { if let Ok(text) = std::str::from_utf8(&line) { core_diagnostic(core, text); } }
+}
+#[cfg(test)]
+mod core_log_tests {
+    use super::*;
+    #[tokio::test]
+    async fn all_primary_core_logs_are_bounded_and_do_not_export_raw_lines() {
+        let marker = "fixture-secret-address-203.0.113.8";
+        for core in [CoreLog::Xray,CoreLog::Sudoku,CoreLog::Telemt] {
+            let input = format!("ERROR: {} permission denied\nERROR: {} permission denied\n{}\n[Info] {}\n",
+                marker,marker,"x".repeat(4096),marker);
+            drain_core_diagnostics(core,input.as_bytes()).await;
+            let events=core_events(core);
+            let expected=format!("{}: operating system denied access",core.source());
+            assert_eq!(events.iter().filter(|e|e.message==expected).count(),1);
+            assert!(events.iter().all(|e| !e.message.contains(marker) && e.message.len()<128));
+        }
+    }
 }
 fn record_event(priority:u8,source:&'static str,message:String){
     let Ok(mut lines)=PANEL_EVENTS.get_or_init(||std::sync::Mutex::new(std::collections::VecDeque::new())).lock()else{return};

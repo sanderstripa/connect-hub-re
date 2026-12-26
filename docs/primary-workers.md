@@ -59,9 +59,26 @@ server before testing and review.
   still requires explicit confirmation from the panel.
 - Combined Xray/HY2/TUIC and private-peer topologies are rejected in dedicated
   Xray mode. The existing legacy configuration remains available.
+- Each primary core drains stdout and stderr with bounded per-line memory.
+  Only fixed error categories and lifecycle events enter the administrator
+  log; raw core lines, addresses, tokens, file paths and client labels are
+  never forwarded. The panel collects independent worker logs in parallel.
 - The worker journal stores credentials by necessity. It is not a substitute
   for a transactional, generation-aware database design or encrypted backups.
-- Existing update tooling does not yet support preserving these opt-in flags. Fresh candidate installs provision identities but do not enable or configure the workers.
+- Existing update tooling does not yet support preserving these opt-in flags.
+  Fresh candidate installs provision identities but do not enable the workers.
+  A root operator of a stopped, standard isolated candidate can explicitly run
+  `/usr/lib/connect-hub-re/setup-primary-worker.sh KIND FILE SHA256` for Xray
+  or MTProto; Sudoku also requires `--allow-sudoku-wildcard`. The file and
+  expected digest must come from an independently trusted release source.
+  This helper checks the packaged units, stages the executable, verifies
+  authenticated idle status, enables only the requested worker, and commits
+  the panel environment; on failure it attempts to roll back only its own
+  changes. The panel remains stopped. Locked accounts are inert and retained.
+  Do not concurrently change the units or start the panel during maintenance.
+  The native CI exercises this provisioning transaction with inert executables,
+  not configured network traffic. HTTPS/publication, kernel upgrades and
+  general production install/update remain unsupported by this helper.
 - Port inventory adds the kernel socket UID where available and a restricted
   local service-account hint when the UID uniquely matches a non-login
   Connect Hub account in the local passwd file. Shared panel/proxy/embedded

@@ -87,6 +87,24 @@ enum Command {
         #[arg(long,requires="origin")]
         grpc:bool,
     },
+    /// Verify the root-configured primary worker is authenticated and idle (panel account only).
+    #[cfg(target_os="linux")]
+    CheckPrimaryWorker {
+        #[arg(value_enum)]
+        kind:connect_hub_server::primary_worker::Kind,
+        #[arg(long)]
+        binary:PathBuf,
+        #[arg(long)]
+        allow_sudoku_wildcard:bool,
+        #[arg(long)]
+        origin:Option<String>,
+        #[arg(long,requires="origin")]
+        trojan:bool,
+        #[arg(long,requires="origin")]
+        vmess:bool,
+        #[arg(long,requires="origin")]
+        grpc:bool,
+    },
     /// Report this host's health to an explicitly paired HTTPS receiver.
     NodeHeartbeat {
         #[arg(long)]
@@ -144,7 +162,7 @@ enum Command {
         #[arg(long, env="CONNECT_HUB_SUDOKU_BINARY")]
         sudoku_binary: Option<PathBuf>,
         /// Acknowledge the upstream wildcard listener; use an isolated network.
-        #[arg(long, requires="sudoku_binary")]
+        #[arg(long, env="CONNECT_HUB_ALLOW_SUDOKU_WILDCARD", requires="sudoku_binary")]
         allow_sudoku_wildcard: bool,
         /// Trusted local Rust Telemt executable; omitted disables process control.
         #[arg(long,env="CONNECT_HUB_TELEMT_BINARY")]
@@ -288,6 +306,12 @@ async fn main() -> anyhow::Result<()> {
         Command::ServePrimaryWorker{kind,binary,allow_sudoku_wildcard,origin,trojan,vmess,grpc}=>{
             let publication=origin.map(|origin|connect_hub_server::primary_worker::PublicationSpec{origin,trojan,vmess,grpc});
             connect_hub_server::primary_worker::serve(kind,binary,allow_sudoku_wildcard,publication).await.map_err(anyhow::Error::msg)?;
+        },
+        #[cfg(target_os="linux")]
+        Command::CheckPrimaryWorker{kind,binary,allow_sudoku_wildcard,origin,trojan,vmess,grpc}=>{
+            let publication=origin.map(|origin|connect_hub_server::primary_worker::PublicationSpec{origin,trojan,vmess,grpc});
+            connect_hub_server::primary_worker::check_idle(kind,binary,allow_sudoku_wildcard,publication).await.map_err(anyhow::Error::msg)?;
+            println!("Dedicated worker authenticated and idle.");
         },
         #[cfg(target_os="linux")]
         Command::ServeTuicWorker => connect_hub_server::tuic::worker::serve().await.map_err(anyhow::Error::msg)?,

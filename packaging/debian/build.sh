@@ -64,6 +64,7 @@ install -m 0755 "$script_dir/setup-private-network.sh" "$root/usr/lib/connect-hu
 install -m 0644 "$script_dir/connect-hub-re-hy2.service" "$root/usr/lib/connect-hub-re/connect-hub-re-hy2.service"
 install -m 0644 "$script_dir/connect-hub-re-tuic.service" "$root/usr/lib/connect-hub-re/connect-hub-re-tuic.service"
 install -m 0755 "$script_dir/provision-primary-accounts.sh" "$root/usr/lib/connect-hub-re/provision-primary-accounts.sh"
+install -m 0755 "$script_dir/setup-primary-worker.sh" "$root/usr/lib/connect-hub-re/setup-primary-worker.sh"
 for primary in xray sudoku mtproto; do
     install -m 0644 "$script_dir/connect-hub-re-$primary.service" "$root/usr/lib/systemd/system/connect-hub-re-$primary.service"
 done

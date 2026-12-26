@@ -355,43 +355,10 @@ pub async fn verify(binary_path: &Path, config: &Value) -> Result<(), EngineErro
     check_file(&binary, file.path()).await
 }
 
-// Drain the trusted executable's diagnostic output, bounded per line and
-// separately from its access log. Validation output is still discarded.
+// Child output is drained by the shared fixed-category diagnostic classifier.
+#[cfg(test)]
 fn record_diagnostic(line:&str){
-    // Xray's startup failures can be a plain "Failed to start" line.
-    // Do not publish the raw exception: it may contain private paths,
-    // addresses or credentials from the generated configuration.
-    if line.starts_with("Failed to start:") {
-        let lower = line.to_ascii_lowercase();
-        let reason = if lower.contains("address already in use") {
-            "Xray startup failed: listener address already in use"
-        } else if lower.contains("operation not permitted") || lower.contains("permission denied") {
-            "Xray startup failed: operating system denied access"
-        } else if lower.contains("cannot assign requested address") {
-            "Xray startup failed: listener address unavailable"
-        } else {
-            "Xray startup failed: core rejected runtime initialization"
-        };
-        crate::security::engine_diagnostic(3,reason);
-        return;
-    }
-    let priority=if line.contains("[Error]"){3}else if line.contains("[Warning]"){4}else if line.contains("[Info]"){6}else if line.contains("[Debug]"){7}else if line.starts_with("Xray "){6}else{return};
-    crate::security::engine_diagnostic(priority,line);
-}
-async fn drain_diagnostics(mut input:impl tokio::io::AsyncRead+Unpin){
-    use tokio::io::AsyncReadExt;
-    let mut buffer=[0u8;1024];let mut line=Vec::with_capacity(1024);let mut overflow=false;
-    loop{
-        let Ok(n)=input.read(&mut buffer).await else{break;};
-        if n==0{break;}
-        for &byte in &buffer[..n]{
-            if byte==b'\n'{
-                if !overflow{if let Ok(text)=std::str::from_utf8(&line){record_diagnostic(text);}}
-                line.clear();overflow=false;
-            }else if line.len()<1000{line.push(byte);}else{overflow=true;}
-        }
-    }
-    if !overflow{if let Ok(text)=std::str::from_utf8(&line){record_diagnostic(text);}}
+    crate::security::core_diagnostic(crate::security::CoreLog::Xray,line);
 }
 pub struct RunningEngine {
     child: Child,
@@ -419,8 +386,8 @@ impl RunningEngine {
             return Err(EngineError::CutoffReached);
         }
         let mut child = command(&binary, file.path(), false).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-        if let Some(output)=child.stdout.take(){tokio::spawn(drain_diagnostics(output));}
-        if let Some(output)=child.stderr.take(){tokio::spawn(drain_diagnostics(output));}
+        if let Some(output)=child.stdout.take(){tokio::spawn(crate::security::drain_core_diagnostics(crate::security::CoreLog::Xray,output));}
+        if let Some(output)=child.stderr.take(){tokio::spawn(crate::security::drain_core_diagnostics(crate::security::CoreLog::Xray,output));}
         Ok(Self { child, _config: file })
     }
     pub fn exited(&mut self) -> Result<bool, EngineError> { Ok(self.child.try_wait()?.is_some()) }
