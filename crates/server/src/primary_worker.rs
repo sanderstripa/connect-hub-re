@@ -129,12 +129,74 @@ fn allowed(kind: Kind, rows: &Rows) -> bool {
         })
 }
 
+/// Linux's boot clock includes suspend and survives a worker restart. It is
+/// not a proof of wall time across an OS reboot. If continuity cannot be
+/// established, restore only perpetual credentials, never timed credentials.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClockAnchor {
+    boot: String,
+    uptime: i64,
+    wall: i64,
+}
+impl ClockAnchor {
+    fn sample() -> Option<Self> {
+        use rustix::time::{ClockId, clock_gettime};
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+        let boot = boot.trim().to_owned();
+        uuid::Uuid::parse_str(&boot).ok()?;
+        let uptime = clock_gettime(ClockId::Boottime).tv_sec;
+        let wall = crate::now();
+        (uptime >= 0 && wall > 0).then_some(Self { boot, uptime, wall })
+    }
+
+    fn elapsed_wall(&self, current: &Self) -> Option<i64> {
+        if self.boot != current.boot || self.uptime > current.uptime || self.wall <= 0 {
+            return None;
+        }
+        self.wall
+            .checked_add(current.uptime.checked_sub(self.uptime)?)
+    }
+
+    fn trusted_now(&self, current: &Self) -> Option<i64> {
+        let minimum = self.elapsed_wall(current)?;
+        // Both clocks are sampled at integer-second resolution. A one-second
+        // rounding skew is acceptable; never use the lower time for expiry.
+        (current.wall >= minimum.saturating_sub(1)).then_some(current.wall.max(minimum))
+    }
+}
+
+fn recovery_rows(rows: &Rows, trusted_now: Option<i64>) -> Rows {
+    rows.iter()
+        .filter_map(|(record, users)| {
+            let retained: Vec<_> = users
+                .iter()
+                .filter(|u| {
+                    u.config
+                        .expires_at
+                        .is_none_or(|expiry| trusted_now.is_some_and(|now| expiry > now))
+                })
+                .cloned()
+                .collect();
+            // Keep intentionally clientless candidates subject to normal runtime
+            // validation; omit only a listener whose entire prior inventory aged out.
+            if !users.is_empty() && retained.is_empty() {
+                None
+            } else {
+                Some((record.clone(), retained))
+            }
+        })
+        .collect()
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Intent {
     version: u8,
     kind: Kind,
     recorded_at: i64,
+    #[serde(default)]
+    clock: Option<ClockAnchor>,
     attempts: u8,
     rows: Rows,
     policy: Option<XrayNetworkPolicy>,
@@ -322,13 +384,16 @@ impl Supervisor {
     }
     fn status(&mut self) -> RuntimeStatus {
         let mut status = self.engine.status();
-        if self.journal_failed || self.intent.is_some() && status.phase != RuntimePhase::Running {
+        if self.journal_failed
+            || self.recovery_requires_confirmation
+            || self.intent.is_some() && status.phase != RuntimePhase::Running
+        {
             status.phase = RuntimePhase::Failed;
             status.message = Some(
                 if self.journal_failed {
                     "worker intent storage unavailable; explicit stop required"
                 } else if self.recovery_requires_confirmation {
-                    "time-limited snapshot requires explicit start after worker restart"
+                    "no eligible clients for automatic recovery; explicit stop or start required"
                 } else {
                     "desired service is not running; bounded recovery pending or exhausted"
                 }
@@ -338,21 +403,121 @@ impl Supervisor {
         status
     }
     async fn recover(&mut self) {
-        if self.journal_failed
-            || self.recovery_requires_confirmation
-            || self.engine.status().phase == RuntimePhase::Running
-            || Instant::now() < self.next_retry
-        {
+        if self.journal_failed || self.recovery_requires_confirmation {
             return;
         }
+        let observed = self.engine.status();
         let Some(mut intent) = self.intent.clone() else {
             return;
         };
-        if intent.attempts >= MAX_ATTEMPTS || crate::now() < intent.recorded_at {
+        let current = ClockAnchor::sample();
+        let mut trusted_now = intent
+            .clock
+            .as_ref()
+            .and_then(|old| current.as_ref().and_then(|now| old.trusted_now(now)));
+        // A published Xray generation explicitly records its monotonic expiry
+        // cutoff even if a wall-clock jump has since reverted.
+        if observed.message.as_deref() == Some("engine stopped at client expiry") {
+            if let (Engine::Xray(runtime), Some(now)) = (&mut self.engine, trusted_now) {
+                trusted_now = Some(now.max(runtime.publication_now()));
+            }
+        }
+        let retained = recovery_rows(&intent.rows, trusted_now);
+        let pruned = retained != intent.rows;
+
+        // A running core must not keep accepting timed credentials when the
+        // worker detects lost clock continuity. Expiry itself is enforced by
+        // the core/runtime; on an observed rollback stop the old generation
+        // before any further recovery. Persist the filtered intent first.
+        if observed.phase == RuntimePhase::Running {
+            if trusted_now.is_some() || !pruned {
+                // Capture a forward clock step with a durable anchor so that a
+                // subsequent crash and clock reversal cannot restore old keys.
+                if let (Some(old), Some(now)) = (intent.clock.as_ref(), current.as_ref()) {
+                    if intent
+                        .rows
+                        .iter()
+                        .any(|(_, users)| users.iter().any(|u| u.config.expires_at.is_some()))
+                        && old
+                            .elapsed_wall(now)
+                            .is_some_and(|min| now.wall > min.saturating_add(1))
+                    {
+                        intent.clock = current;
+                        if self.journal.save(Some(&intent)).is_err() {
+                            self.journal_failed = true;
+                            let _ = self.engine.action(&vec![], None, RuntimeAction::Stop).await;
+                        } else {
+                            self.intent = Some(intent);
+                        }
+                    }
+                }
+                return;
+            }
+            if self.journal.save(None).is_err() {
+                self.journal_failed = true;
+                let _ = self.engine.action(&vec![], None, RuntimeAction::Stop).await;
+                return;
+            }
+            self.intent = None;
+            if self
+                .engine
+                .action(&vec![], None, RuntimeAction::Stop)
+                .await
+                .is_err()
+            {
+                self.journal_failed = true;
+                return;
+            }
+            self.event(
+                4,
+                "Timed credentials withheld after clock continuity was lost",
+            );
+            if retained.is_empty() {
+                self.recovery_requires_confirmation = true;
+                return;
+            }
+            // Recommit only known-safe records below, never the old snapshot.
+            intent.attempts = 0;
+        } else if Instant::now() < self.next_retry {
+            return;
+        }
+        if pruned {
+            if retained.is_empty() {
+                if self.journal.save(None).is_err() {
+                    self.journal_failed = true;
+                    return;
+                }
+                self.intent = None;
+                self.recovery_requires_confirmation = true;
+                self.event(4, "No automatic recovery: all previously active timed credentials are expired or time is unverified");
+                return;
+            }
+            intent.rows = retained;
+            self.event(
+                6,
+                "Recovery candidate excludes expired or time-unverified credentials",
+            );
+        }
+        if observed.message.as_deref() == Some("engine stopped at client expiry") && pruned {
+            intent.attempts = 0;
+        }
+        if intent.attempts >= MAX_ATTEMPTS && !pruned {
+            return;
+        }
+        intent.recorded_at = crate::now();
+        intent.clock = current.map(|mut anchor| {
+            anchor.wall = anchor.wall.max(trusted_now.unwrap_or(anchor.wall));
+            anchor
+        });
+        if intent.attempts >= MAX_ATTEMPTS {
+            if self.journal.save(Some(&intent)).is_err() {
+                self.journal_failed = true;
+            } else {
+                self.intent = Some(intent);
+            }
             return;
         }
         intent.attempts += 1;
-        intent.recorded_at = crate::now();
         if self.journal.save(Some(&intent)).is_err() {
             self.journal_failed = true;
             return;
@@ -441,6 +606,7 @@ impl Supervisor {
                             version: 1,
                             kind: self.kind,
                             recorded_at: crate::now(),
+                            clock: ClockAnchor::sample(),
                             attempts: 0,
                             rows,
                             policy,
@@ -558,11 +724,7 @@ pub async fn serve(
     {
         return Err("worker publication changed; clear prior intent via explicit stop before reconfiguration".into());
     }
-    let recovery_requires_confirmation = intent.as_ref().is_some_and(|i| {
-        i.rows
-            .iter()
-            .any(|(_, users)| users.iter().any(|u| u.config.expires_at.is_some()))
-    });
+    let recovery_requires_confirmation = false;
     let mut supervisor = Supervisor {
         kind,
         engine,
@@ -843,6 +1005,77 @@ mod tests {
         vec![(r, vec![c])]
     }
     #[test]
+    fn same_boot_clock_continuity_and_expiry_filtering() {
+        let start = ClockAnchor {
+            boot: "boot-a".into(),
+            uptime: 100,
+            wall: 1_000,
+        };
+        let later = ClockAnchor {
+            boot: start.boot.clone(),
+            uptime: 135,
+            wall: 1_035,
+        };
+        assert_eq!(start.trusted_now(&later), Some(1_035));
+        let rollback = ClockAnchor {
+            wall: 1_010,
+            ..later.clone()
+        };
+        assert_eq!(start.trusted_now(&rollback), None);
+        let reboot = ClockAnchor {
+            boot: "boot-b".into(),
+            ..later.clone()
+        };
+        assert_eq!(start.trusted_now(&reboot), None);
+        let rounding = ClockAnchor {
+            wall: 1_034,
+            ..later.clone()
+        };
+        assert_eq!(start.trusted_now(&rounding), Some(1_035));
+        let mut rows = fixture();
+        let mut expired = rows[0].1[0].clone();
+        expired.id = "expired".into();
+        expired.config.expires_at = Some(1_030);
+        let mut active = expired.clone();
+        active.id = "active".into();
+        active.config.expires_at = Some(1_100);
+        rows[0].1.extend([expired, active]);
+        let valid = recovery_rows(&rows, start.trusted_now(&later));
+        assert_eq!(
+            valid[0].1.iter().map(|u| u.id.as_str()).collect::<Vec<_>>(),
+            ["c", "active"]
+        );
+        let safe = recovery_rows(&rows, start.trusted_now(&rollback));
+        assert_eq!(
+            safe[0].1.iter().map(|u| u.id.as_str()).collect::<Vec<_>>(),
+            ["c"]
+        );
+        rows[0].1.remove(0);
+        assert!(recovery_rows(&rows, None).is_empty());
+        // At the expiry boundary the credential is not accepted.
+        assert!(recovery_rows(&rows, Some(1_100)).is_empty());
+    }
+    #[test]
+    fn forward_observed_time_cannot_be_rolled_back() {
+        let first = ClockAnchor {
+            boot: "boot-a".into(),
+            uptime: 10,
+            wall: 100,
+        };
+        let advanced = ClockAnchor {
+            boot: first.boot.clone(),
+            uptime: 11,
+            wall: 400,
+        };
+        assert_eq!(first.trusted_now(&advanced), Some(400));
+        let rollback = ClockAnchor {
+            boot: first.boot.clone(),
+            uptime: 12,
+            wall: 102,
+        };
+        assert_eq!(advanced.trusted_now(&rollback), None);
+    }
+    #[test]
     fn typed_handshake_and_status_roundtrip() {
         let request = serde_json::to_vec(&Request::Describe {}).unwrap();
         assert!(matches!(
@@ -891,6 +1124,7 @@ mod tests {
             version: 1,
             kind: Kind::Sudoku,
             recorded_at: crate::now(),
+            clock: None,
             attempts: 1,
             rows,
             policy: None,
@@ -916,6 +1150,7 @@ mod tests {
             version: 1,
             kind: Kind::Sudoku,
             recorded_at: 0,
+            clock: None,
             attempts: MAX_ATTEMPTS + 1,
             rows: fixture(),
             policy: None,

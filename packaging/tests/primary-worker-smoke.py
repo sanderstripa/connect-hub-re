@@ -120,6 +120,13 @@ try:
         protocol,listen,settings,credentials="mtproto","127.0.0.1",{"fake_tls_domain":"example.test"},{"secret":key["secret"]}
     record=request("/api/v1/connections",{"name":"fixture","protocol":protocol,"listen":listen,"port":24443,"enabled":True,"settings":settings})
     request(f'/api/v1/connections/{record["id"]}/clients',{"name":"fixture","enabled":True,"credentials":credentials})
+    timed_id=None
+    if kind=="mtproto":
+        # A live timed credential must survive a worker-only restart on the
+        # same kernel boot. Use a comfortably future expiry for slow CI.
+        secret=request(path+"/secret",{},method="POST")
+        timed=request(f'/api/v1/connections/{record["id"]}/clients',{"name":"timed","enabled":True,"expires_at":int(time.time())+600,"credentials":{"secret":secret["secret"]}})
+        timed_id=timed["id"]
     assert request(path,"validate")["phase"]=="stopped"
     assert request(path,"start")["phase"]=="running"
     previous=pid(worker)
@@ -142,10 +149,14 @@ try:
     systemctl("start",worker)
     wait_for(lambda: request(path)["phase"]=="running","committed worker intent restored")
     assert pid(worker)!=previous
+    if timed_id is not None:
+        assert timed_id in {row["client_id"] for row in request(path+"/users")}, "timed user lost during same-boot worker restart"
     # Crash only the supervising worker; systemd owns its cgroup.
     previous=pid(worker)
     systemctl("kill","--kill-whom=main","--signal=KILL",worker)
     wait_for(lambda: pid(worker)!=previous and pid(worker)>0 and request(path)["phase"]=="running","bounded crash recovery")
+    if timed_id is not None:
+        assert timed_id in {row["client_id"] for row in request(path+"/users")}, "timed user lost during crash recovery"
     assert request(path,"stop")["phase"]=="stopped"
     systemctl("restart",worker)
     wait_for(lambda: request(path)["phase"]=="stopped","explicit stop remains stopped")

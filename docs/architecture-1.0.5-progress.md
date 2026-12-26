@@ -41,7 +41,7 @@ It is not a release announcement. The current published source version remains
 | Acceptance area | Remaining work |
 | --- | --- |
 | Independent service ownership | Verify the opt-in implementations on real systemd hosts; provision and upgrade dedicated accounts safely; cover combined and private-peer topologies. |
-| Desired/observed state | Complete generation-aware state consistency and automatic timed-credential recovery without clock rollback exposure; verify bounded recovery and explicit Stop. |
+| Desired/observed state | Complete generation-aware database consistency; validate same-boot recovery of time-limited credentials and safe filtering after clock discontinuity; cross-boot automatic timed-credential recovery requires trusted time evidence. |
 | Apply/rollback | Validate exact candidate, coordinate storage and activation, keep the known-good generation, recover on failures without reintroducing revoked/expired clients, and support editing an unrelated stopped engine while other engines run. |
 | Port diagnostics | Map observed socket UID to specific owners where possible, account for private controllers, proxy and auxiliary ports, report ambiguous/unknown ownership accurately, and integrate conflict handling into the activation transaction. |
 | Privileges and logs | Validate unit isolation and permissions; complete sanitized per-engine process log collection and error reporting. |

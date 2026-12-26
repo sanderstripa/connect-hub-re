@@ -34,11 +34,16 @@ server before testing and review.
 - Independent local configuration and statistics, with scoped writes to an
   unrelated stopped engine, are implemented. The full database/activation
   transaction and general live editing/rollback are not yet implemented.
-- Recovery is bounded to three attempts. A persisted snapshot containing
-  time-limited credentials is not automatically reactivated on worker startup:
-  the panel must explicitly validate and start a fresh snapshot. This is a
-  conservative temporary safeguard against reviving expired credentials after
-  clock rollback; it is not transparent timed-client recovery.
+- Recovery is bounded to three attempts. Timed credentials can be restored
+  after a worker-only restart when the persisted Linux boot identifier and
+  elapsed boot clock prove continuity with the last observed wall time.
+  Recovery removes expired credentials and omits timed credentials on boot
+  change, unavailable clock evidence or detected rollback; perpetual clients
+  may still resume. A detected rollback while running stops the old generation
+  before restoring perpetual clients. An observed forward clock step and
+  Xray's recorded expiry cutoff are carried into recovery. An unobserved clock
+  step between samples cannot be proven, and cross-boot timed-client recovery
+  still requires explicit confirmation from the panel.
 - Combined Xray/HY2/TUIC and private-peer topologies are rejected in dedicated
   Xray mode. The existing legacy configuration remains available.
 - The worker journal stores credentials by necessity. It is not a substitute
