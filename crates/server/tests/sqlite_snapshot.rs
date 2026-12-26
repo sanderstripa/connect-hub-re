@@ -222,6 +222,7 @@ async fn known_prior_schema_is_restored_into_a_new_file_without_modifying_source
     sqlx::query("DROP TABLE subscription_access").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DROP TABLE saved_subscriptions").execute(previous.sqlite().unwrap()).await.unwrap();
     for name in ["connections_created_id","clients_connection_created_id","sessions_administrator"] {sqlx::query(&format!("DROP INDEX {name}")).execute(previous.sqlite().unwrap()).await.unwrap();}
+    sqlx::query("ALTER TABLE administrators DROP COLUMN mfa_state").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DELETE FROM _sqlx_migrations WHERE version>=3").execute(previous.sqlite().unwrap()).await.unwrap();
     // Explicitly checkpoint the disposable prior-schema fixture before
     // byte-comparing its main file. Pool shutdown alone does not guarantee
