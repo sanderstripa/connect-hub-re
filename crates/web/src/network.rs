@@ -1,5 +1,5 @@
 use crate::{private_tunnel::PrivateTunnel,api, network_policy::NetworkPolicy, nodes::Nodes};
-use connect_hub_domain::{LocalNetworkSnapshot, NetworkEngine, NetworkRoute, RuntimePhase, LocalPort, PortDiagnostics, PortTransport};
+use connect_hub_domain::{LocalNetworkSnapshot, NetworkEngine, NetworkRoute, RuntimePhase, LocalPort, PortDiagnostics, PortOwnerHint, PortTransport};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
@@ -51,6 +51,18 @@ fn transport_name(value: PortTransport) -> &'static str {
     }
 }
 
+fn owner_hint(value: Option<PortOwnerHint>) -> &'static str {
+    match value {
+        Some(PortOwnerHint::SharedPanelAccount) => "общая учётная запись панели / HTTPS / встроенных ядер",
+        Some(PortOwnerHint::XrayAccount) => "учётная запись Xray",
+        Some(PortOwnerHint::SudokuAccount) => "учётная запись Sudoku",
+        Some(PortOwnerHint::MtprotoAccount) => "учётная запись MTProto",
+        Some(PortOwnerHint::Hy2Account) => "учётная запись Hysteria2",
+        Some(PortOwnerHint::TuicAccount) => "учётная запись TUIC",
+        None => "владелец не определён",
+    }
+}
+
 #[component]
 fn SocketTable(label: &'static str, sockets: Option<Vec<LocalPort>>) -> impl IntoView {
     view! {
@@ -60,7 +72,7 @@ fn SocketTable(label: &'static str, sockets: Option<Vec<LocalPort>>) -> impl Int
                 None => view! {<p class="muted">"Таблица не прочитана."</p>}.into_any(),
                 Some(rows) if rows.is_empty() => view! {<p class="muted">"Сокеты не обнаружены."</p>}.into_any(),
                 Some(rows) => view! {<ul>{rows.into_iter().map(|row| view! {
-                    <li>{format!("{} · UID {}",std::net::SocketAddr::new(row.address,row.port),row.owner_uid.map(|uid|uid.to_string()).unwrap_or_else(||"неизвестен".into()))}</li>
+                    <li>{format!("{} · UID {} · {}",std::net::SocketAddr::new(row.address,row.port),row.owner_uid.map(|uid|uid.to_string()).unwrap_or_else(||"неизвестен".into()),owner_hint(row.owner_hint))}</li>
                 }).collect_view()}</ul>}.into_any(),
             }}
         </details>
@@ -93,7 +105,7 @@ fn PortInventory() -> impl IntoView {
                     "Проверить порты"
                 </button>
             </div>
-            <p class="muted">"TCP / UDP, IPv4 / IPv6. Проверка не меняет конфигурацию и не резервирует порт."</p>
+            <p class="muted">"TCP / UDP, IPv4 / IPv6. Проверка не меняет конфигурацию и не резервирует порт. Учётная запись — не подтверждение конкретного процесса."</p>
             <p role="status">{move || if busy.get() {"Считываю порты…"} else {""}}</p>
             <p class="error" role="alert">{move || error.get()}</p>
             {move || report.get().map(|report| {
@@ -121,7 +133,7 @@ fn PortInventory() -> impl IntoView {
                     <SocketTable label="TCP IPv6" sockets=report.tcp6/>
                     <SocketTable label="UDP IPv4" sockets=report.udp4/>
                     <SocketTable label="UDP IPv6" sockets=report.udp6/>
-                    <p class="muted">"Занятый сокет может принадлежать самому подключению. Владельцы сокетов не определяются. Совпадения не означают гарантированный конфликт."</p>
+                    <p class="muted">"Занятый сокет может принадлежать самому подключению. Определяется только известная системная учётная запись, а не конкретный процесс. Совпадения не означают гарантированный конфликт."</p>
                 }
             })}
         </section>

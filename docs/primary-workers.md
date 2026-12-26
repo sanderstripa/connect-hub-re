@@ -47,8 +47,11 @@ server before testing and review.
 - The worker journal stores credentials by necessity. It is not a substitute
   for a transactional, generation-aware database design or encrypted backups.
 - Existing update tooling does not yet support preserving these opt-in flags. Fresh candidate installs provision identities but do not enable or configure the workers.
-- Port inventory adds the kernel socket UID where available. It does not claim
-  the PID or resolve every private/auxiliary listener.
+- Port inventory adds the kernel socket UID where available and a restricted
+  local service-account hint when the UID uniquely matches a non-login
+  Connect Hub account in the local passwd file. Shared panel/proxy/embedded
+  ownership is explicitly ambiguous. It does not claim the PID or resolve
+  every private/auxiliary listener.
 - The disposable CI fixture tests real service ownership, restart, failure and
   explicit stop. Debian 13 / Ubuntu LTS / arm64, real client interoperability
   and production install/update acceptance remain separate gates.

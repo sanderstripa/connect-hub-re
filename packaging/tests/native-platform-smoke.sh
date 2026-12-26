@@ -69,6 +69,30 @@ printf '%s' '{"username":"fixture","password":"native-platform-fixture-only-pass
     curl --noproxy '*' -fsS --max-time 10 -H "Origin: $origin" -H 'Content-Type: application/json' --data-binary @- --cookie-jar "$tmp/cookies" "$origin/api/v1/auth/login" |
     grep -q '"username":"fixture"'
 curl --noproxy '*' -fsS --cookie "$tmp/cookies" "$origin/api/v1/auth/session" | grep -q '"username":"fixture"'
+# Observe a real socket created by the provisioned account, not by the panel.
+# This is a local isolated fixture and makes no external network connections.
+python3 - "$origin" "$tmp/cookies" <<'PYPORT'
+import json
+import subprocess
+import sys
+import select
+origin, cookies = sys.argv[1:]
+worker = subprocess.Popen(
+    ["runuser", "-u", "connect-hub-re-xray", "--", "python3", "-c",
+     "import socket,sys;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();print(s.getsockname()[1],flush=True);sys.stdin.read()"],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+try:
+    assert select.select([worker.stdout], [], [], 10)[0], "worker socket not ready"
+    port = int(worker.stdout.readline())
+    report = json.loads(subprocess.check_output(
+        ["curl", "--noproxy", "*", "-fsS", "--max-time", "5", "--cookie", cookies, origin+"/api/v1/network/ports"]))
+    uid = int(subprocess.check_output(["id", "-u", "connect-hub-re-xray"]))
+    assert any(row["port"] == port and row["owner_uid"] == uid and row["owner_hint"] == "xray_account"
+               for row in report["tcp4"]), "observed worker account attribution absent"
+finally:
+    worker.stdin.close()
+    worker.wait(timeout=10)
+PYPORT
 systemctl restart "$name"
 health
 curl --noproxy '*' -fsS --cookie "$tmp/cookies" "$origin/api/v1/auth/session" | grep -q '"username":"fixture"'

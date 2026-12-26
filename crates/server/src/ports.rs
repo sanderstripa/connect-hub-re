@@ -1,7 +1,7 @@
 //! Read-only host socket observations and declared-config overlap diagnostics.
 //! No binds, process execution, PID inference or changes to firewall rules.
 use connect_hub_domain::{
-    ConfiguredPort, Connection, LocalPort, PortConflict, PortDiagnostics, PortTransport, Protocol,
+    ConfiguredPort, Connection, LocalPort, PortConflict, PortDiagnostics, PortOwnerHint, PortTransport, Protocol,
 };
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -51,6 +51,7 @@ fn parse_table(text: &str, transport: PortTransport, ipv6: bool) -> Option<Vec<L
             address: address(ip, ipv6)?,
             port,
             owner_uid: fields.nth(3).and_then(|uid| uid.parse().ok()),
+            owner_hint: None,
         });
     }
     sockets.sort();
@@ -107,6 +108,7 @@ fn claims(records: &[Connection]) -> Vec<ConfiguredPort> {
                     address: row.config.listen,
                     port: row.config.port,
                     owner_uid: None,
+                    owner_hint: None,
                 },
                 transport_known: known,
             });
@@ -161,15 +163,81 @@ fn conflicts(claims: &[ConfiguredPort]) -> (Vec<PortConflict>, bool) {
     (found, false)
 }
 
+type OwnerHints = std::collections::BTreeMap<u32, PortOwnerHint>;
+
+fn owner_hints(passwd: &str) -> Option<OwnerHints> {
+    use PortOwnerHint::*;
+    use std::collections::BTreeMap;
+    let mut owners: BTreeMap<u32, Option<PortOwnerHint>> = BTreeMap::new();
+    let mut names = std::collections::BTreeSet::new();
+    for row in passwd.lines().filter(|row| !row.is_empty() && !row.starts_with('#')) {
+        let fields: Vec<_> = row.split(':').collect();
+        if fields.len() != 7 || fields[0].is_empty() || !names.insert(fields[0]) {
+            return None;
+        }
+        let uid = fields[2].parse::<u32>().ok()?;
+        let gid = fields[3].parse::<u32>().ok()?;
+        let shell = fields[6];
+        let hint = if uid == 0 || gid == 0 || !matches!(shell, "/usr/sbin/nologin" | "/sbin/nologin" | "/bin/false") {
+            None
+        } else {
+            match fields[0] {
+                "connect-hub-re" => Some(SharedPanelAccount),
+                "connect-hub-re-xray" => Some(XrayAccount),
+                "connect-hub-re-sudoku" => Some(SudokuAccount),
+                "connect-hub-re-mtproto" => Some(MtprotoAccount),
+                "connect-hub-re-hy2" => Some(Hy2Account),
+                "connect-hub-re-tuic" => Some(TuicAccount),
+                _ => None,
+            }
+        };
+        // Any second local account with the same UID makes attribution ambiguous,
+        // even if the second name is not a Connect Hub account.
+        owners.entry(uid).and_modify(|previous| *previous = None).or_insert(hint);
+    }
+    Some(owners.into_iter().filter_map(|(uid, hint)| hint.map(|h| (uid, h))).collect())
+}
+
+fn local_owner_hints() -> OwnerHints {
+    #[cfg(target_os = "linux")]
+    {
+        use std::{io::Read, os::unix::fs::MetadataExt};
+        const MAX: u64 = 1024 * 1024;
+        let result = (|| {
+            let path = "/etc/passwd";
+            let meta = std::fs::symlink_metadata(path).ok()?;
+            if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+                return None;
+            }
+            let mut text = String::new();
+            if std::fs::File::open(path).ok()?.take(MAX+1).read_to_string(&mut text).ok()? as u64 > MAX {
+                return None;
+            }
+            owner_hints(&text)
+        })();
+        result.unwrap_or_default()
+    }
+    #[cfg(not(target_os = "linux"))]
+    { OwnerHints::new() }
+}
+
 pub(crate) fn diagnose(records: &[Connection]) -> PortDiagnostics {
     let configured = claims(records);
     let (potential_conflicts, conflicts_truncated) = conflicts(&configured);
+    let hints = local_owner_hints();
+    let observed = |path, transport, ipv6| {
+        let mut rows = table(path, transport, ipv6)?;
+        for row in &mut rows {
+            row.owner_hint = row.owner_uid.and_then(|uid| hints.get(&uid).copied());
+        }
+        Some(rows)
+    };
     PortDiagnostics {
         captured_at: crate::now(),
-        tcp4: table("/proc/net/tcp", PortTransport::Tcp, false),
-        tcp6: table("/proc/net/tcp6", PortTransport::Tcp, true),
-        udp4: table("/proc/net/udp", PortTransport::Udp, false),
-        udp6: table("/proc/net/udp6", PortTransport::Udp, true),
+        tcp4: observed("/proc/net/tcp", PortTransport::Tcp, false),
+        tcp6: observed("/proc/net/tcp6", PortTransport::Tcp, true),
+        udp4: observed("/proc/net/udp", PortTransport::Udp, false),
+        udp6: observed("/proc/net/udp6", PortTransport::Udp, true),
         configured,
         potential_conflicts,
         conflicts_truncated,
@@ -224,6 +292,24 @@ mod tests {
     }
 
     #[test]
+    fn account_hints_are_allowlisted_and_never_resolve_aliases_or_root() {
+        let text = concat!(
+            "root:x:0:0:root:/root:/bin/bash\n",
+            "connect-hub-re:x:900:900::/var/lib/connect-hub-re:/usr/sbin/nologin\n",
+            "connect-hub-re-xray:x:901:901::/var/lib/connect-hub-re-xray:/usr/sbin/nologin\n",
+            "connect-hub-re-sudoku:x:902:902::/var/lib/connect-hub-re-sudoku:/usr/sbin/nologin\n",
+            "unrelated:x:902:902::/home/alias:/bin/bash\n",
+            "connect-hub-re-mtproto:x:903:0::/var/lib/connect-hub-re-mtproto:/usr/sbin/nologin\n",
+            "connect-hub-re-tuic:x:904:904::/var/lib/connect-hub-re-tuic:/bin/bash\n"
+        );
+        let hints = owner_hints(text).unwrap();
+        assert_eq!(hints.len(), 2);
+        assert_eq!(hints.get(&900), Some(&PortOwnerHint::SharedPanelAccount));
+        assert_eq!(hints.get(&901), Some(&PortOwnerHint::XrayAccount));
+        assert!(owner_hints("malformed record").is_none());
+    }
+
+    #[test]
     fn parses_socket_tables_and_marks_invalid_tables_unknown() {
         let v4 = format!("{:08X}", u32::from_ne_bytes([127, 0, 0, 1]));
         let table = format!(
@@ -237,6 +323,7 @@ mod tests {
                 address: "127.0.0.1".parse().unwrap(),
                 port: 443,
                 owner_uid: Some(1234),
+                owner_hint: None,
             }]
         );
         assert_eq!(

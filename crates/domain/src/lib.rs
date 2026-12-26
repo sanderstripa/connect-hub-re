@@ -549,6 +549,11 @@ pub struct LocalNetworkSnapshot {
 #[serde(rename_all = "lowercase")]
 pub enum PortTransport { Tcp, Udp }
 
+/// Account attribution only, not a PID, executable or proof of service identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortOwnerHint { SharedPanelAccount, XrayAccount, SudokuAccount, MtprotoAccount, Hy2Account, TuicAccount }
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct LocalPort {
     pub transport: PortTransport,
@@ -557,6 +562,9 @@ pub struct LocalPort {
     /// Kernel-reported socket owner UID; absent for configured-only or unknown sockets.
     #[serde(default)]
     pub owner_uid: Option<u32>,
+    /// A unique non-root local account match, if available.
+    #[serde(default)]
+    pub owner_hint: Option<PortOwnerHint>,
 }
 
 /// A declared listener; this is not proof of effective upstream bind behavior.
