@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# First-time installation of the verified prebuilt Debian 13 package.
+# First-time installation of a verified native Linux candidate package.
 set -Eeuo pipefail
 umask 077
 name=connect-hub-re
@@ -12,7 +12,7 @@ public_host= public_port=18443 password= ready=0 admin_created=0 fully_ready=0 a
 file= url= artifact= checksum=
 usage() {
     cat <<'HELP'
-Connect Hub RE / Debian 13 amd64
+Connect Hub RE / native Linux candidate (amd64 or arm64)
 install.sh --sha256 HASH (--package FILE | --artifact-id ID | --url RELEASE_URL)
            [--port PORT] [--admin NAME] [--bbr] [--swap-gib 1..16] [--fail2ban]
            [--guided]
@@ -55,11 +55,20 @@ for source in "$file" "$url" "$artifact"; do [[ -z $source ]] || ((sources+=1));
 [[ $admin =~ ^[A-Za-z0-9._-]{3,64}$ ]] || die "укажи допустимое имя администратора"
 [[ $swap =~ ^(0|[1-9]|1[0-6])$ ]] || die "swap: размер от 1 до 16 ГиБ"
 [[ -z $artifact || $artifact =~ ^[1-9][0-9]{0,19}$ ]] || die "некорректный ID артефакта"
-[[ -z $url || $url =~ ^https://github\.com/sanderstripa/connect-hub-re/releases/download/[A-Za-z0-9_.-]+/connect-hub-re_amd64\.deb$ ]] || die "неверный адрес пакета GitHub Releases"
 ((EUID == 0)) || die "установку нужно запустить от root"
 # shellcheck disable=SC1091
 . /etc/os-release
-[[ $ID == debian && $VERSION_ID == 13 && $(dpkg --print-architecture) == amd64 ]] || die "пакет предназначен для Debian 13 amd64"
+arch=$(dpkg --print-architecture)
+case "$arch:$(uname -m)" in
+    amd64:x86_64|arm64:aarch64) ;;
+    *) die "нужна нативная архитектура amd64 или arm64" ;;
+esac
+case "$ID:$VERSION_ID" in
+    debian:13|ubuntu:22.04|ubuntu:24.04|ubuntu:26.04) ;;
+    *) die "неподдерживаемая версия Linux для кандидата" ;;
+esac
+package_name=connect-hub-re_${arch}.deb
+[[ -z $url || $url =~ ^https://github\.com/sanderstripa/connect-hub-re/releases/download/[A-Za-z0-9_.-]+/connect-hub-re_${arch}\.deb$ ]] || die "неверный адрес пакета GitHub Releases"
 [[ -d /run/systemd/system ]] || die "systemd не запущен"
 for required in curl sha256sum ss flock runuser; do command -v "$required" >/dev/null || die "нет команды $required"; done
 (: </dev/tty) 2>/dev/null || die "нужен интерактивный терминал для создания администратора"
@@ -86,6 +95,7 @@ if ((guided)); then
     public_port=${answer:-$public_port}
     [[ $public_port =~ ^[1-9][0-9]{3,4}$ ]] && ((public_port >= 1024 && public_port <= 65535 && public_port != port)) || die "укажи отдельный порт HTTPS от 1024 до 65535"
     if [[ ! $public_host =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+        [[ $ID == debian && $VERSION_ID == 13 && $arch == amd64 ]] || die 'доверенная публикация сетевых ядер ещё не проверена на этой платформе'
         printf '%s\n' 'Для автоматического сертификата домен должен указывать на этот сервер, TCP/80 должен быть свободен и доступен извне.'
         printf '%s\n' "Let's Encrypt запишет имя домена в публичный журнал сертификатов."
         read -r -p "Получать и продлевать сертификат через Let's Encrypt? [д/Н]: " answer </dev/tty
@@ -97,6 +107,9 @@ if ((guided)); then
     fi
     admin=hub-re-$(openssl rand -hex 4)
     password=$(openssl rand -hex 24)
+fi
+if ((guided)) && [[ -s /etc/letsencrypt/live/$public_host/fullchain.pem && -s /etc/letsencrypt/live/$public_host/privkey.pem ]]; then
+    [[ $ID == debian && $VERSION_ID == 13 && $arch == amd64 ]] || die 'доверенная публикация сетевых ядер ещё не проверена на этой платформе'
 fi
 origin=http://127.0.0.1:$port
 if ((guided)); then origin=https://$public_host:$public_port; fi
@@ -150,7 +163,7 @@ failed() {
     fi
 }
 trap failed EXIT
-pkg=$work/connect-hub-re_amd64.deb
+pkg=$work/$package_name
 curl_options=(--proto '=https' --proto-redir '=https' --fail --silent --show-error --connect-timeout 15 --max-time 180 --max-filesize 104857600)
 if [[ -n $file ]]; then
     install -m 0600 -- "$file" "$pkg"
@@ -176,13 +189,13 @@ else
     [[ $archive == https://* ]] || die "GitHub не предоставил ссылку на артефакт"
     curl "${curl_options[@]}" --location "$archive" -o "$work/artifact.zip"
     if command -v unzip >/dev/null; then
-        unzip -p "$work/artifact.zip" connect-hub-re_amd64.deb >"$pkg"
+        unzip -p "$work/artifact.zip" "$package_name" >"$pkg"
     else
-        python3 - "$work/artifact.zip" "$pkg" <<'PYZIP'
+        python3 - "$work/artifact.zip" "$pkg" "$package_name" <<'PYZIP'
 import shutil
 import sys
 import zipfile
-name = "connect-hub-re_amd64.deb"
+name = sys.argv[3]
 with zipfile.ZipFile(sys.argv[1]) as archive:
     entries = [item for item in archive.infolist() if item.filename == name]
     if len(entries) != 1 or entries[0].file_size > 100 * 1024 * 1024:
@@ -195,7 +208,7 @@ fi
 size=$(stat -c '%s' "$pkg")
 ((size > 0 && size <= 100*1024*1024)) || die "размер пакета вне допустимого диапазона"
 printf '%s  %s\n' "${checksum,,}" "$pkg" | sha256sum -c --status || die "контрольная сумма пакета не совпала"
-[[ $(dpkg-deb -f "$pkg" Package) == "$name" && $(dpkg-deb -f "$pkg" Architecture) == amd64 ]] || die "скачан не тот пакет"
+[[ $(dpkg-deb -f "$pkg" Package) == "$name" && $(dpkg-deb -f "$pkg" Architecture) == "$arch" ]] || die "скачан не тот пакет"
 # Preserve the exact checked package outside the disposable bootstrap
 # build directory. This root-only archive is never served by the panel.
 mkdir -m 0700 -- "$recovery"

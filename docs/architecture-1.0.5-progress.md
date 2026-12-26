@@ -46,7 +46,7 @@ It is not a release announcement. The current published source version remains
 - The packaged identity-provisioning helper validates existing service users and
   creates missing locked accounts without enabling any worker. Fresh candidate
   installs invoke it; the native matrix exercises collisions and idempotence.
-- This matrix tests panel/service startup and login only. The existing stable
+- This matrix tests panel/service startup, login and the local interactive installer. The existing stable
   bootstrap and guided installer are intentionally not advertised on any
   additional system until the full install, network and rollback gates pass.
 

@@ -59,7 +59,7 @@ jobs:
             docker build --build-arg BASE="$base" -t "$image" - <<'DOCKER'
           ARG BASE
           FROM ${BASE}
-          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd-sysv libgcc-s1 passwd curl util-linux ca-certificates && rm -rf /var/lib/apt/lists/*
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd-sysv libgcc-s1 passwd curl util-linux ca-certificates iproute2 python3 && rm -rf /var/lib/apt/lists/*
           DOCKER
             docker run -d --name "$box" --privileged --cgroupns=private --network none \
               --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" \
@@ -70,6 +70,20 @@ jobs:
               sleep 1
             done
             docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" bash /native-smoke.sh "/package/connect-hub-re_${{ matrix.architecture }}.deb"
+            docker rm -f "$box"
+            # Run the real interactive first-install script in another clean
+            # guest, not on the host or on the manually installed package.
+            docker run -d --name "$box" --privileged --cgroupns=private --network none \
+              --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" \
+              -v "$PWD/packaging/debian:/packaging:ro" "$image" /sbin/init
+            for i in {1..30}; do
+              docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
+              sleep 1
+            done
+            docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 \
+              -e CONNECT_HUB_RE_CI_PACKAGE="/package/connect-hub-re_${{ matrix.architecture }}.deb" \
+              "$box" python3 /packaging/installer-smoke.py
+            docker exec "$box" /usr/lib/connect-hub-re/provision-primary-accounts.sh
             docker rm -f "$box"
             trap - EXIT
             echo "::endgroup::"

@@ -272,4 +272,4 @@ if os.getenv("CONNECT_HUB_RE_CI_TEST_RECOVERY") == "1":
 
 subprocess.check_call(["systemctl", "disable", "--now", service])
 assert original.read_text() == "original deployment fixture"
-print("Debian 13 systemd: real installer, login, persisted restart, and stop succeeded")
+print(f"Native {subprocess.check_output(['dpkg', '--print-architecture'], text=True).strip()} systemd: real installer, login, persisted restart, and stop succeeded")

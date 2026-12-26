@@ -14,9 +14,11 @@ support. See https://ubuntu.com/security/esm for the vendor's lifecycle.
 
 The initial platform gate verifies actual package installation, panel service
 startup and restart, HTTPS-independent loopback login, persisted session and
-absence of unintended network-core activation. The workflow preserves
+absence of unintended network-core activation. A separate clean guest runs
+the actual interactive candidate installer with a verified native local
+package, checks login and restart, and revalidates the provisioned identities. The workflow preserves
 verified candidate files rather than publishing a release. This is not a
-claim that the public bootstrap, guided installer, update transaction, HTTPS
+claim that the public bootstrap, guided HTTPS installer, update transaction, HTTPS
 setup, or protocol-specific binary downloads are compatible on every
 platform. Their architecture-specific assets, hashes and integration tests
 must be completed before widening the stable installer's support declaration.

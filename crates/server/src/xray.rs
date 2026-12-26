@@ -358,6 +358,23 @@ pub async fn verify(binary_path: &Path, config: &Value) -> Result<(), EngineErro
 // Drain the trusted executable's diagnostic output, bounded per line and
 // separately from its access log. Validation output is still discarded.
 fn record_diagnostic(line:&str){
+    // Xray's startup failures can be a plain "Failed to start" line.
+    // Do not publish the raw exception: it may contain private paths,
+    // addresses or credentials from the generated configuration.
+    if line.starts_with("Failed to start:") {
+        let lower = line.to_ascii_lowercase();
+        let reason = if lower.contains("address already in use") {
+            "Xray startup failed: listener address already in use"
+        } else if lower.contains("operation not permitted") || lower.contains("permission denied") {
+            "Xray startup failed: operating system denied access"
+        } else if lower.contains("cannot assign requested address") {
+            "Xray startup failed: listener address unavailable"
+        } else {
+            "Xray startup failed: core rejected runtime initialization"
+        };
+        crate::security::engine_diagnostic(3,reason);
+        return;
+    }
     let priority=if line.contains("[Error]"){3}else if line.contains("[Warning]"){4}else if line.contains("[Info]"){6}else if line.contains("[Debug]"){7}else if line.starts_with("Xray "){6}else{return};
     crate::security::engine_diagnostic(priority,line);
 }
@@ -422,6 +439,14 @@ impl RunningEngine {
 mod tests {
     use super::*;
     use connect_hub_domain::{ClientDraft, ConnectionDraft};
+    #[test]
+    fn startup_diagnostic_is_classified_without_raw_exception() {
+        let marker = "fixture-do-not-disclose-9a7c";
+        record_diagnostic(&format!("Failed to start: listen unix /tmp/{marker}: socket: operation not permitted"));
+        let lines = crate::security::dashboard_logs().unwrap().lines;
+        assert!(lines.iter().any(|line| line.message == "Xray startup failed: operating system denied access"));
+        assert!(!lines.iter().any(|line| line.message.contains(marker)));
+    }
     fn record() -> (Connection, Vec<Client>) {
         let connection = Connection {
             id: "c1".into(),

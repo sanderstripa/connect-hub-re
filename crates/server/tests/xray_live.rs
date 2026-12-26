@@ -150,7 +150,14 @@ async fn start_fixture(binary: &std::path::Path, config: &Value) -> RunningEngin
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    RunningEngine::start(binary, config).await.unwrap()
+    RunningEngine::start(binary, config).await.unwrap_or_else(|error| {
+        let diagnostics = connect_hub_server::security::dashboard_logs()
+            .map(|logs| logs.lines.into_iter()
+                .filter(|line| line.source == "Xray" && line.message.starts_with("Xray startup failed:"))
+                .map(|line| line.message).collect::<Vec<_>>())
+            .unwrap_or_default();
+        panic!("synthetic Xray fixture could not start: {error}; classified startup failures: {diagnostics:?}")
+    })
 }
 fn binary() -> PathBuf {
     std::env::var_os("CONNECT_HUB_XRAY_TEST_BINARY")
@@ -519,9 +526,15 @@ async fn real_private_unix_per_client_byte_counters() {
         let socket = dir.path().join("stats.sock");
         let labels = ["fixture-first", "fixture-second"];
         let secrets = ["93640058-3f65-43d9-820f-668c361d3055", "6df9f303-899e-4e59-9ec8-0e93946eaa19"];
-        let server_port = free_port();
-        let mut client_port = free_port();
-        while client_port == server_port { client_port = free_port(); }
+        // Keep the intended ports reserved while allocating all fixture echo
+        // listeners. Previously the kernel could return a just-released
+        // server/client port to a target, or the second client could reuse a
+        // port still winding down from the first session.
+        let server_reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server_port = server_reservation.local_addr().unwrap().port();
+        let client_reservations: Vec<_> = (0..2).map(|_|
+            std::net::TcpListener::bind("127.0.0.1:0").unwrap()
+        ).collect();
         let (record, first) = records_with(server_port, Protocol::Vless, json!({"id":secrets[0]}), json!({}));
         let mut second = first.clone();
         second.id = "second".into();
@@ -540,6 +553,7 @@ async fn real_private_unix_per_client_byte_counters() {
         for (i, label) in labels.iter().enumerate() {
             config["inbounds"][0]["settings"]["users"][i]["email"] = json!(label);
         }
+        drop(server_reservation);
         let mut engine = start_fixture(&bin, &config).await;
         assert!(std::fs::symlink_metadata(&socket).unwrap().file_type().is_socket());
         let before = counters(&bin, &socket).await;
@@ -550,8 +564,10 @@ async fn real_private_unix_per_client_byte_counters() {
             for direction in ["uplink", "downlink"] { assert_eq!(count(&before, label, direction), 0); }
         }
         let mut baseline = before;
-        for (i, (account, (echo, task))) in [(first, (echo_first, task_first)), (second, (echo_second, task_second))].into_iter().enumerate() {
+        for (i, ((account, (echo, task)), reservation)) in [(first, (echo_first, task_first)), (second, (echo_second, task_second))].into_iter().zip(client_reservations).enumerate() {
+            let client_port = reservation.local_addr().unwrap().port();
             let client_config = xray::client_profile(&record, &[account.clone()], &account, "127.0.0.1", client_port, None, 0).unwrap();
+            drop(reservation);
             let mut client = start_fixture(&bin, &client_config).await;
             relay(client_port, echo, false).await;
             task.await.unwrap();
