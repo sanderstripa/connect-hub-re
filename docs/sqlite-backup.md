@@ -23,7 +23,7 @@ runuser -u connect-hub-re -- /usr/lib/connect-hub-re/connect-hub \
   --source /var/lib/connect-hub-re/snapshot-2026-12-22.sqlite
 ```
 
-The command verifies the known schema, database integrity and foreign keys,
+The command verifies the known schema, database integrity (full integrity_check) and foreign keys,
 and refuses to overwrite an existing file or link. A known older Rust Edition
 schema is upgraded only in the private destination copy; unknown migrations
 are refused. Saved subscription selections are retained. The output shows counts,

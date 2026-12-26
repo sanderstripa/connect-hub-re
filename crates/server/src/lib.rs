@@ -33,6 +33,7 @@ pub mod node_heartbeat;
 pub mod node_control;
 
 pub mod snapshot;
+pub mod pg_snapshot;
 
 mod host_metrics;
 

@@ -8,7 +8,6 @@ fn unavailable(state:&str)->ManagedBackupStatus {
 }
 
 pub fn backups(db:&Store)->ManagedBackupStatus {
-    if db.is_postgres(){return unavailable("unsupported_backend");}
     #[cfg(target_os="linux")]
     {linux::inventory(db).unwrap_or_else(|_|unavailable("unavailable"))}
     #[cfg(not(target_os="linux"))]
@@ -38,12 +37,12 @@ mod linux{
         Ok(())
     }
 
-    fn source(db:&Store)->anyhow::Result<(PathBuf,u32)>{
+    fn source(db:&Store)->anyhow::Result<(Option<PathBuf>,u32)>{
         let user=crate::local_worker::account("connect-hub-re").map_err(anyhow::Error::msg)?;
         anyhow::ensure!(crate::local_worker::euid()==user.uid && crate::local_worker::egid()==user.gid,
             "managed backup requires the dedicated packaged panel account");
         private_dir(Path::new(STATE),user.uid)?;
-        let pool=db.sqlite().ok_or_else(||anyhow::anyhow!("managed backups require SQLite"))?;
+        let Some(pool)=db.sqlite() else { return Ok((None,user.uid)); };
         let source=pool.connect_options().get_filename().to_path_buf();
         let name=source.file_name().and_then(|n|n.to_str()).unwrap_or_default();
         let managed=name=="connect-hub.sqlite" || name.strip_prefix("upgrade-").and_then(|s|s.strip_suffix(".sqlite"))
@@ -51,11 +50,11 @@ mod linux{
         let m=fs::symlink_metadata(&source)?;
         anyhow::ensure!(managed && source.parent()==Some(Path::new(STATE)) && source.canonicalize()?==source &&
             m.is_file() && m.uid()==user.uid && m.mode()&0o077==0,"not the fixed packaged SQLite database");
-        Ok((source,user.uid))
+        Ok((Some(source),user.uid))
     }
 
-    fn parse_filename(value:&str)->Option<i64>{
-        let (stamp,id)=value.strip_prefix("connect-hub-re-")?.strip_suffix(".sqlite")?.split_once('-')?;
+    fn parse_filename(value:&str,suffix:&str)->Option<i64>{
+        let (stamp,id)=value.strip_prefix("connect-hub-re-")?.strip_suffix(suffix)?.split_once('-')?;
         if stamp.is_empty() || stamp.len()>19 || !stamp.bytes().all(|b|b.is_ascii_digit()) ||
             id.len()!=32 || !id.bytes().all(|b|b.is_ascii_hexdigit()) {return None;}
         stamp.parse::<i64>().ok().filter(|n|*n>0)
@@ -63,6 +62,7 @@ mod linux{
 
     pub(super) fn inventory(db:&Store)->anyhow::Result<ManagedBackupStatus>{
         let (_,uid)=source(db)?;
+        let suffix=if db.is_postgres(){".pg.json"}else{".sqlite"};
         let mut entries=Vec::new();
         match fs::symlink_metadata(DIRECTORY){
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),
@@ -73,16 +73,16 @@ mod linux{
                     anyhow::ensure!(i<4096,"managed backup directory contains too many entries");
                     let item=item?;
                     let Some(name)=item.file_name().to_str().map(str::to_owned) else{continue;};
-                    let Some(created_at)=parse_filename(&name) else{continue;};
+                    let Some(created_at)=parse_filename(&name,suffix) else{continue;};
                     let m=fs::symlink_metadata(item.path())?;
                     anyhow::ensure!(m.is_file() && m.uid()==uid && m.mode()&0o077==0,"invalid private backup file");
                     entries.push(ManagedBackupEntry{filename:name,created_at,bytes:m.len()});
-                    anyhow::ensure!(entries.len()<=LIMIT,"managed backup capacity exceeded");
+                    anyhow::ensure!(entries.len()<=4096,"managed backup directory exceeds inspection bound");
                 }
             }
         }
         entries.sort_by(|a,b|b.created_at.cmp(&a.created_at).then_with(||b.filename.cmp(&a.filename)));
-        Ok(ManagedBackupStatus{state:"available".into(),can_create:entries.len()<LIMIT,entries,capacity:LIMIT})
+        Ok(ManagedBackupStatus{state:"available".into(),can_create:true,entries,capacity:LIMIT})
     }
 
     pub(super) async fn create(db:&Store)->anyhow::Result<ManagedBackupStatus>{
@@ -94,7 +94,8 @@ mod linux{
         }
         private_dir(Path::new(DIRECTORY),uid)?;
         anyhow::ensure!(inventory(db)?.can_create,"managed backup capacity reached");
-        crate::snapshot::managed(&source,Path::new(DIRECTORY)).await?;
+        if let Some(source)=source {crate::snapshot::managed(&source,Path::new(DIRECTORY)).await?;}
+        else {crate::pg_snapshot::managed(db,Path::new(DIRECTORY)).await?;}
         inventory(db)
     }
 
@@ -103,9 +104,9 @@ mod linux{
         use super::*;
         #[test]
         fn backup_name_requires_exact_private_format(){
-            assert_eq!(parse_filename("connect-hub-re-1234-0123456789abcdef0123456789abcdef.sqlite"),Some(1234));
-            assert!(parse_filename("../connect-hub-re-1234-0123456789abcdef0123456789abcdef.sqlite").is_none());
-            assert!(parse_filename("connect-hub-re-1234-anything.sqlite").is_none());
+            assert_eq!(parse_filename("connect-hub-re-1234-0123456789abcdef0123456789abcdef.sqlite",".sqlite"),Some(1234));
+            assert!(parse_filename("../connect-hub-re-1234-0123456789abcdef0123456789abcdef.sqlite",".sqlite").is_none());
+            assert!(parse_filename("connect-hub-re-1234-anything.sqlite",".sqlite").is_none());
         }
     }
 }

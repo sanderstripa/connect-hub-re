@@ -2,8 +2,7 @@
 
 The Debian package provides a daily backup timer for the Rust Edition's
 SQLite database. It is not enabled by installation. The existing original
-Connect Hub database is not involved. PostgreSQL uses its own backup process;
-the bundled unit refuses a PostgreSQL configuration.
+Connect Hub database is not involved. PostgreSQL uses a native logical backup with explicit PostgreSQL configuration; see [PostgreSQL](postgres.md).
 
 To run the bundled one-shot manually as the installed service account:
 
@@ -27,9 +26,7 @@ operating-system configuration. Snapshots still contain password verifiers,
 configuration, and VPN credentials. Keep them private and archive them to
 protected storage as needed.
 
-The timer does not delete or upload any file. At 14 managed snapshots the
-job stops creating more until an operator moves older copies; monitor the
-service status. Disable the timer without touching existing files using
+The timer retains the latest 14 managed snapshots per backend, deleting only older private managed files after the new copy is durably published. It never uploads files or deletes unrelated files. Monitor service status and keep independent off-host backups if needed. Disable the timer without touching existing files using
 `sudo systemctl disable --now connect-hub-re-backup.timer`.
 
 ## Restore drill, not a cutover

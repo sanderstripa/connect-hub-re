@@ -56,7 +56,7 @@ host = os.getenv("CONNECT_HUB_RE_CI_HOST", "127.0.0.1")
 complete_fixture = os.getenv("CONNECT_HUB_RE_CI_COMPLETE_INSTALL") == "1"
 expected_version = os.getenv("CONNECT_HUB_RE_CI_EXPECTED_VERSION", "1.0.0")
 if complete_fixture:
-    assert bootstrap and host == "192.0.2.10" and expected_version in {"1.0.1","1.0.2","1.0.3","1.0.4","1.0.5","1.0.6"}
+    assert bootstrap and host == "192.0.2.10" and expected_version in {"1.0.1","1.0.2","1.0.3","1.0.4","1.0.5","1.0.6","1.0.7"}
 publication = os.getenv("CONNECT_HUB_RE_CI_PUBLICATION") == "1"
 grpc_fixture = os.getenv("CONNECT_HUB_RE_CI_GRPC") == "1"
 coexist_fixture = os.getenv("CONNECT_HUB_RE_CI_COEXIST") == "1"
@@ -170,7 +170,7 @@ if bootstrap:
         assert package_tar.extractfile("./usr/share/connect-hub-re/BUILD_SOURCE").read().decode().strip() == pinned[1]
     assert subprocess.run(["runuser", "-u", "connect-hub-re", "--", "test", "-r", str(archive)]).returncode != 0
     print(f"Guided Debian bootstrap: prebuilt {expected_version}, all ten visible stages, exact package retained in private root archive; no compilation")
-    if expected_version == "1.0.6":
+    if expected_version in {"1.0.6", "1.0.7"}:
         assert label("УСТАНОВКА ЗАВЕРШЕНА", "INSTALLATION COMPLETE") in decoded
         assert label("Вход администратора проверен.", "Administrator login verified.") in decoded
         for unit in ("connect-hub-re.service", "connect-hub-re-https.service"):
@@ -359,7 +359,7 @@ if upgrade_drill:
         assert subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", "connect-hub-re"], text=True) == old_version
         failed_copies = set(base.glob("upgrade-*.sqlite")) - before_copies
         assert len(failed_copies) == 1
-        verify_schema(failed_copies.pop(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+        verify_schema(failed_copies.pop(), list(range(1,12)))
         verify_schema(old_db, [1, 2])
         opener = fresh_login()
         assert marker in json.load(opener.open(origin + "/api/v1/network/nodes", timeout=5))
@@ -383,10 +383,10 @@ if upgrade_drill:
     assert any(line.startswith(b"CONNECT_HUB_DATABASE=/var/lib/connect-hub-re/upgrade-") for line in upgraded.splitlines())
     if schema_upgrade:
         active_copy = Path(next(line.decode().split("=", 1)[1] for line in upgraded.splitlines() if line.startswith(b"CONNECT_HUB_DATABASE=")))
-        verify_schema(active_copy, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+        verify_schema(active_copy, list(range(1,12)))
         verify_schema(old_db, [1, 2])
         assert json.load(opener.open(origin + "/api/v1/subscriptions/saved", timeout=5)) == []
-        print("Guided Debian schema upgrade: exact prior binary upgraded schema 2 to 10, old database and HTTPS identity retained")
+        print("Guided Debian schema upgrade: exact prior binary upgraded schema 2 to 11, old database and HTTPS identity retained")
     current_after = pointer.read_bytes()
     assert current_after != retained
     assert current_after.decode().split()[1] == checksum(new_package)

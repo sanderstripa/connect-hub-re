@@ -9,17 +9,22 @@ struct Cli {
         long,
         global = true,
         env = "CONNECT_HUB_DATABASE",
-        conflicts_with = "postgres_socket"
+        conflicts_with_all = ["postgres_socket","postgres_host"]
     )]
     database: Option<PathBuf>,
     /// Local PostgreSQL Unix socket directory; defaults to SQLite if omitted.
-    #[arg(long,global=true,env="CONNECT_HUB_POSTGRES_SOCKET",requires_all=["postgres_database","postgres_user"])]
+    #[arg(long,global=true,env="CONNECT_HUB_POSTGRES_SOCKET",requires_all=["postgres_database","postgres_user"],conflicts_with="postgres_host")]
     postgres_socket:Option<PathBuf>,
-    #[arg(long,global=true,env="CONNECT_HUB_POSTGRES_DATABASE",requires="postgres_socket")]
+    /// Remote PostgreSQL DNS name or IP; requires verified TLS.
+    #[arg(long,global=true,env="CONNECT_HUB_POSTGRES_HOST",requires_all=["postgres_database","postgres_user","postgres_ca"])]
+    postgres_host:Option<String>,
+    #[arg(long,global=true,env="CONNECT_HUB_POSTGRES_CA",requires="postgres_host")]
+    postgres_ca:Option<PathBuf>,
+    #[arg(long,global=true,env="CONNECT_HUB_POSTGRES_DATABASE")]
     postgres_database:Option<String>,
-    #[arg(long,global=true,env="CONNECT_HUB_POSTGRES_USER",requires="postgres_socket")]
+    #[arg(long,global=true,env="CONNECT_HUB_POSTGRES_USER")]
     postgres_user:Option<String>,
-    #[arg(long,global=true,env="CONNECT_HUB_POSTGRES_PORT",requires="postgres_socket")]
+    #[arg(long,global=true,env="CONNECT_HUB_POSTGRES_PORT")]
     postgres_port:Option<u16>,
     #[command(subcommand)]
     command: Command,
@@ -247,18 +252,18 @@ enum Command {
         #[arg(long)]
         source:PathBuf,
     },
-    /// Back up a Rust Edition SQLite database to a new private file. No sessions are copied.
+    /// Back up SQLite or PostgreSQL to a new private file. No sessions are copied.
     BackupDb {
         #[arg(long)]
         destination: PathBuf,
     },
-    /// Create a private scheduled SQLite snapshot in an existing managed directory.
+    /// Create a private scheduled database snapshot in an existing managed directory.
     #[cfg(target_os = "linux")]
     BackupManaged {
         #[arg(long)]
         directory: PathBuf,
     },
-    /// Restore a Rust Edition SQLite backup to a new --database path, never in place.
+    /// Restore into a new SQLite file or an empty PostgreSQL schema, never in place.
     RestoreDb {
         #[arg(long)]
         source: PathBuf,
@@ -278,10 +283,12 @@ async fn main() -> anyhow::Result<()> {
         .init();
     let cli = Cli::parse();
     let explicit_database = cli.database.is_some();
-    let storage=match (cli.postgres_socket,cli.postgres_database,cli.postgres_user){
-        (Some(socket),Some(database),Some(user))=>Storage::Postgres{socket,database,user,port:cli.postgres_port.unwrap_or(5432)},
-        (None,None,None)=>Storage::Sqlite(cli.database.unwrap_or_else(||PathBuf::from("data/connect-hub.sqlite"))),
-        _=>anyhow::bail!("PostgreSQL requires socket, database and user"),
+    let port=cli.postgres_port.unwrap_or(5432);
+    let storage=match (cli.postgres_socket,cli.postgres_host,cli.postgres_ca,cli.postgres_database,cli.postgres_user){
+        (Some(socket),None,None,Some(database),Some(user))=>Storage::Postgres{socket,database,user,port},
+        (None,Some(host),Some(ca),Some(database),Some(user))=>Storage::PostgresTls{host,ca,database,user,port},
+        (None,None,None,None,None) if cli.postgres_port.is_none()=>Storage::Sqlite(cli.database.unwrap_or_else(||PathBuf::from("data/connect-hub.sqlite"))),
+        _=>anyhow::bail!("PostgreSQL requires socket or TLS host, database and user"),
     };
     match cli.command {
         #[cfg(target_os = "linux")]
@@ -373,32 +380,29 @@ async fn main() -> anyhow::Result<()> {
             println!("Administrator password recovered. Existing sessions have been revoked.");
         }
         Command::CopyToPostgres{source}=>{
-            anyhow::ensure!(matches!(&storage,Storage::Postgres{..}),"select a PostgreSQL destination explicitly");
+            anyhow::ensure!(matches!(&storage,Storage::Postgres{..}|Storage::PostgresTls{..}),"select a PostgreSQL destination explicitly");
             let db=storage.open(false).await?;
             let report=data::copy_sqlite_to_postgres(&source,&db).await?;
             println!("{}",serde_json::to_string_pretty(&report)?);
         }
         Command::BackupDb { destination } => {
-            let Storage::Sqlite(source) = storage else {
-                anyhow::bail!("backup-db only supports the SQLite storage backend");
-            };
-            let report = snapshot::copy_private(&source, &destination).await?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            match storage {
+                Storage::Sqlite(source)=>println!("{}",serde_json::to_string_pretty(&snapshot::copy_private(&source,&destination).await?)?),
+                other=>{let db=other.open(true).await?; println!("{}",serde_json::to_string_pretty(&connect_hub_server::pg_snapshot::backup(&db,&destination).await?)?);}
+            }
         }
         #[cfg(target_os = "linux")]
         Command::BackupManaged { directory } => {
-            let Storage::Sqlite(source) = storage else {
-                anyhow::bail!("backup-managed only supports the SQLite storage backend");
-            };
-            let report = snapshot::managed(&source, &directory).await?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            match storage {
+                Storage::Sqlite(source)=>println!("{}",serde_json::to_string_pretty(&snapshot::managed(&source,&directory).await?)?),
+                other=>{let db=other.open(true).await?; println!("{}",serde_json::to_string_pretty(&connect_hub_server::pg_snapshot::managed(&db,&directory).await?)?);}
+            }
         }
         Command::RestoreDb { source } => {
-            let Storage::Sqlite(destination) = storage else {
-                anyhow::bail!("restore-db only supports the SQLite storage backend");
-            };
-            let report = snapshot::copy_private(&source, &destination).await?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            match storage {
+                Storage::Sqlite(destination)=>println!("{}",serde_json::to_string_pretty(&snapshot::copy_private(&source,&destination).await?)?),
+                other=>{let db=other.open(false).await?; println!("{}",serde_json::to_string_pretty(&connect_hub_server::pg_snapshot::restore(&db,&source).await?)?);}
+            }
         }
         Command::InspectData { source } => {
             let inv = inspect::inventory(&source).await?;
@@ -555,12 +559,13 @@ async fn main() -> anyhow::Result<()> {
     }
     Ok(())
 }
-enum Storage {Sqlite(PathBuf),Postgres{socket:PathBuf,database:String,user:String,port:u16}}
+enum Storage {Sqlite(PathBuf),Postgres{socket:PathBuf,database:String,user:String,port:u16},PostgresTls{host:String,ca:PathBuf,database:String,user:String,port:u16}}
 impl Storage{
     async fn open(&self,existing:bool)->anyhow::Result<data::Store>{
         match self{
             Self::Sqlite(path)=>{if existing{anyhow::ensure!(path.is_file(),"configuration database does not exist");}data::open(path).await}
             Self::Postgres{socket,database,user,port}=>data::open_postgres(socket,*port,database,user).await,
+            Self::PostgresTls{host,ca,database,user,port}=>data::open_postgres_tls(host,*port,database,user,ca).await,
         }
     }
 }

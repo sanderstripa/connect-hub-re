@@ -176,7 +176,7 @@ async fn unsupported_source_leaves_no_destination() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn managed_snapshot_caps_output_without_pruning_or_following_links() {
+async fn managed_snapshot_rotates_only_safe_managed_files() {
     use std::{fs, os::unix::fs::{DirBuilderExt, symlink}};
     let dir = tempfile::tempdir().unwrap();
     let live = dir.path().join("live.sqlite");
@@ -193,13 +193,17 @@ async fn managed_snapshot_caps_output_without_pruning_or_following_links() {
         .unwrap().path();
     let original = fs::read(&first).unwrap();
     for index in 0..13 {
-        fs::write(vault.join(format!("connect-hub-re-1-{index:032x}.sqlite")), b"fixture").unwrap();
+        fs::copy(&first,vault.join(format!("connect-hub-re-1-{index:032x}.sqlite"))).unwrap();
     }
-    let capped = command(&live, "backup-managed", "--directory", &vault).await;
-    assert!(!capped.status.success());
-    assert!(String::from_utf8_lossy(&capped.stderr).contains("managed backup limit reached"));
-    assert_eq!(fs::read(&first).unwrap(), original);
-    assert_eq!(fs::read_dir(&vault).unwrap().count(), 15); // 14 snapshots plus the lock.
+    successful(command(&live,"backup-managed","--directory",&vault).await);
+    assert_eq!(fs::read(&first).unwrap(),original);
+    assert!(!vault.join(format!("connect-hub-re-1-{:032x}.sqlite",0)).exists());
+    assert_eq!(fs::read_dir(&vault).unwrap().count(),15); // 14 snapshots plus lock.
+    let bad=vault.join("connect-hub-re-2-00000000000000000000000000000000.sqlite");
+    symlink(&first,&bad).unwrap();
+    assert!(!command(&live,"backup-managed","--directory",&vault).await.status.success());
+    assert_eq!(fs::read(&first).unwrap(),original);
+
 }
 
 #[tokio::test]
@@ -217,6 +221,7 @@ async fn known_prior_schema_is_restored_into_a_new_file_without_modifying_source
     sqlx::query("DROP TABLE xray_observed_usage").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DROP TABLE subscription_access").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DROP TABLE saved_subscriptions").execute(previous.sqlite().unwrap()).await.unwrap();
+    for name in ["connections_created_id","clients_connection_created_id","sessions_administrator"] {sqlx::query(&format!("DROP INDEX {name}")).execute(previous.sqlite().unwrap()).await.unwrap();}
     sqlx::query("DELETE FROM _sqlx_migrations WHERE version>=3").execute(previous.sqlite().unwrap()).await.unwrap();
     // Explicitly checkpoint the disposable prior-schema fixture before
     // byte-comparing its main file. Pool shutdown alone does not guarantee
@@ -240,4 +245,25 @@ async fn known_prior_schema_is_restored_into_a_new_file_without_modifying_source
     assert_eq!((host, xray), (0, 0));
     let hash = auth::hash("dummy fixture password".into()).await.unwrap();
     assert!(auth::authenticate(&restored, "admin", PASSWORD.into(), &hash).await.is_ok());
+}
+
+#[tokio::test]
+async fn release_106_database_migrates_without_losing_records(){
+    let dir=tempfile::tempdir().unwrap();
+    let live=dir.path().join("live.sqlite");
+    let store=data::open(&live).await.unwrap();
+    auth::create_admin(&store,"admin",PASSWORD.into()).await.unwrap();
+    let pool=store.sqlite().unwrap();
+    for index in ["connections_created_id","clients_connection_created_id","sessions_administrator"] {
+        sqlx::query(&format!("DROP INDEX {index}")).execute(pool).await.unwrap();
+    }
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version=11").execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO overview_host_history(sampled_at,sample) VALUES(1,'{}')").execute(pool).await.unwrap();
+    store.close().await;
+    let upgraded=data::open(&live).await.unwrap();
+    let pool=upgraded.sqlite().unwrap();
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT max(version) FROM _sqlx_migrations").fetch_one(pool).await.unwrap(),11);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM overview_host_history").fetch_one(pool).await.unwrap(),1);
+    let hash=auth::hash("dummy fixture password".into()).await.unwrap();
+    assert!(auth::authenticate(&upgraded,"admin",PASSWORD.into(),&hash).await.is_ok());
 }

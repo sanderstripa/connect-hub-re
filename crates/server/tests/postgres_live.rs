@@ -287,3 +287,45 @@ async fn postgres_copy_api_runtime_and_reopen(){
     assert_eq!(auth::identity(&reopened, &current).await.unwrap(), "admin");
     reopened.close().await;
 }
+
+#[tokio::test]
+#[ignore="requires disposable PostgreSQL with TLS and an empty restore database"]
+async fn postgres_tls_backup_restore_and_rollback(){
+    let socket=PathBuf::from(std::env::var("CONNECT_HUB_PG_TEST_SOCKET").unwrap());
+    let port=std::env::var("CONNECT_HUB_PG_TEST_PORT").unwrap().parse().unwrap();
+    let ca=PathBuf::from(std::env::var("CONNECT_HUB_PG_TEST_CA").unwrap());
+    let source=data::open_postgres_tls("localhost",port,"ch_tls_db","ch_fixture",&ca).await.unwrap();
+    assert!(data::open_postgres_tls("127.0.0.1",port,"ch_tls_db","ch_fixture",&ca).await.is_err());
+    let other_ca=PathBuf::from(std::env::var("CONNECT_HUB_PG_TEST_WRONG_CA").unwrap());
+    assert!(data::open_postgres_tls("localhost",port,"ch_tls_db","ch_fixture",&other_ca).await.is_err());
+    auth::create_admin(&source,"admin",PASSWORD.into()).await.unwrap();
+    let dummy=auth::hash("dummy fixture password".into()).await.unwrap();
+    let token=auth::authenticate(&source,"admin",PASSWORD.into(),&dummy).await.unwrap();
+    let draft=ConnectionDraft{name:"database fixture".into(),protocol:Protocol::Vless,listen:"127.0.0.1".parse().unwrap(),port:23333,enabled:false,settings:json!({"fixture":"original"})};
+    let conn=data::create_connection(&source,draft).await.unwrap();
+    let client=data::create_client(&source,&conn.id,ClientDraft{name:"test".into(),enabled:true,quota_bytes:Some(9_000_000_000),expires_at:None,credentials:json!({"key":"fixture-only"})}).await.unwrap();
+    sqlx::query("INSERT INTO overview_host_history(sampled_at,sample) VALUES(1,'{}')").execute(source.postgres().unwrap()).await.unwrap();
+    let dir=tempfile::tempdir().unwrap();
+    let archive=dir.path().join("snapshot.pg.json");
+    let report=connect_hub_server::pg_snapshot::backup(&source,&archive).await.unwrap();
+    assert_eq!(report["administrators"],1);assert_eq!(report["clients"],1);
+    assert!(connect_hub_server::pg_snapshot::backup(&source,&archive).await.is_err());
+    let dest=data::open_postgres(&socket,port,"ch_restore_db","ch_fixture").await.unwrap();
+    let pool=dest.postgres().unwrap();
+    sqlx::query("ALTER TABLE clients ADD CONSTRAINT fixture_reject CHECK(false)").execute(pool).await.unwrap();
+    assert!(connect_hub_server::pg_snapshot::restore(&dest,&archive).await.is_err());
+    assert_eq!(data::admin_count(&dest).await.unwrap(),0);
+    sqlx::query("ALTER TABLE clients DROP CONSTRAINT fixture_reject").execute(pool).await.unwrap();
+    assert_eq!(connect_hub_server::pg_snapshot::restore(&dest,&archive).await.unwrap(),report);
+    assert_eq!(serde_json::to_value(data::get_client(&dest,&conn.id,&client.id).await.unwrap().config).unwrap(),serde_json::to_value(client.config).unwrap());
+    assert!(auth::identity(&dest,&token).await.is_err());
+    assert!(auth::authenticate(&dest,"admin",PASSWORD.into(),&dummy).await.is_ok());
+    assert!(connect_hub_server::pg_snapshot::restore(&dest,&archive).await.is_err());
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM overview_host_history").fetch_one(pool).await.unwrap(),1);
+    let broken=dir.path().join("broken.pg.json");
+    let mut bytes=std::fs::read(&archive).unwrap();let last=bytes.len()-1;bytes[last]=b'!';
+    std::fs::write(&broken,bytes).unwrap();
+    #[cfg(unix)] {use std::os::unix::fs::PermissionsExt;std::fs::set_permissions(&broken,std::fs::Permissions::from_mode(0o600)).unwrap();}
+    assert!(connect_hub_server::pg_snapshot::restore(&dest,&broken).await.is_err());
+    assert_eq!(auth::identity(&source,&token).await.unwrap(),"admin");
+}

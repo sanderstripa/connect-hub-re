@@ -44,7 +44,7 @@ async fn validate_schema(db: &mut SqliteConnection, accept_known_prefix: bool) -
             == 0,
         "database has unsupported triggers or views"
     );
-    let check: Vec<String> = sqlx::query_scalar("PRAGMA quick_check")
+    let check: Vec<String> = sqlx::query_scalar("PRAGMA integrity_check")
         .fetch_all(&mut *db)
         .await?;
     ensure!(check == ["ok"], "SQLite integrity check failed");
@@ -167,67 +167,65 @@ pub async fn copy_private(source: &Path, destination: &Path) -> Result<SnapshotR
 #[cfg(target_os = "linux")]
 const MANAGED_MAX: usize = 14;
 
-#[cfg(target_os = "linux")]
-pub async fn managed(source: &Path, directory: &Path) -> Result<SnapshotReport> {
-    use rustix::fs::{FileType, FlockOperation, Mode, OFlags, flock, fstat, open};
-    use std::os::unix::fs::PermissionsExt;
-
-    let metadata = std::fs::symlink_metadata(directory).context("open private backup directory")?;
-    ensure!(
-        metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0,
-        "managed backup directory must be a private directory, not a symlink"
-    );
-    let directory = directory.canonicalize()?;
-    let lock = open(
-        directory.join(".backup-lock"),
-        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::RUSR | Mode::WUSR,
-    )?;
-    let info = fstat(&lock)?;
-    ensure!(
-        FileType::from_raw_mode(info.st_mode) == FileType::RegularFile && info.st_mode & 0o077 == 0,
-        "managed backup lock must be a private regular file"
-    );
-    flock(&lock, FlockOperation::NonBlockingLockExclusive)
-        .context("another managed backup is running")?;
-
-    let mut previous = 0;
-    for (index, item) in std::fs::read_dir(&directory)?.enumerate() {
-        ensure!(
-            index < 4096,
-            "managed backup directory has too many entries"
-        );
-        let item = item?;
-        if item.file_name().to_str().is_some_and(managed_name) {
-            previous += 1;
-            ensure!(
-                previous < MANAGED_MAX,
-                "managed backup limit reached; move older backups to a protected location"
-            );
-        }
-    }
-    let destination = directory.join(format!(
-        "connect-hub-re-{}-{}.sqlite",
-        crate::now(),
-        uuid::Uuid::new_v4().simple()
-    ));
-    // Keep the lock across the durable copy. No managed snapshot is ever overwritten
-    // or pruned automatically; an operator chooses how and where to archive it.
-    let result = copy_private(source, &destination).await;
-    drop(lock);
-    result
+#[cfg(target_os="linux")]
+pub(crate) struct Rotation {
+    _lock:std::os::fd::OwnedFd,
+    directory:std::path::PathBuf,
+    suffix:String,
+    older:Vec<(std::path::PathBuf,u64,u64)>,
 }
-
-#[cfg(target_os = "linux")]
-fn managed_name(filename: &str) -> bool {
-    filename
-        .strip_prefix("connect-hub-re-")
-        .and_then(|name| name.strip_suffix(".sqlite"))
-        .and_then(|parts| parts.split_once('-'))
-        .is_some_and(|(stamp, id)| {
-            stamp.bytes().all(|b| b.is_ascii_digit())
-                && !stamp.is_empty()
-                && id.len() == 32
-                && id.bytes().all(|b| b.is_ascii_hexdigit())
-        })
+#[cfg(target_os="linux")]
+impl Rotation {
+    pub(crate) fn destination(&self)->std::path::PathBuf {
+        self.directory.join(format!("connect-hub-re-{}-{}.{}",crate::now(),uuid::Uuid::new_v4().simple(),self.suffix))
+    }
+    pub(crate) fn finish(self)->Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        // A new durable backup exists now; remove only old managed regular files
+        // whose identities still match those observed under the directory lock.
+        for (path,dev,ino) in self.older.iter().take(self.older.len().saturating_add(1).saturating_sub(MANAGED_MAX)) {
+            let m=std::fs::symlink_metadata(path)?;
+            ensure!(m.is_file()&&m.dev()==*dev&&m.ino()==*ino&&m.nlink()==1,"backup file changed during rotation");
+            std::fs::remove_file(path)?;
+        }
+        std::fs::File::open(&self.directory)?.sync_all()?;
+        Ok(())
+    }
+}
+#[cfg(target_os="linux")]
+pub(crate) fn rotation(directory:&Path,suffix:&str)->Result<Rotation>{
+    use rustix::fs::{FileType,FlockOperation,Mode,OFlags,flock,fstat,open};
+    use std::os::unix::fs::MetadataExt;
+    let metadata=std::fs::symlink_metadata(directory).context("open private backup directory")?;
+    ensure!(metadata.is_dir()&&metadata.mode()&0o077==0,"managed backup directory must be private, not a symlink");
+    let directory=directory.canonicalize()?;
+    let lock=open(directory.join(".backup-lock"),OFlags::RDWR|OFlags::CREATE|OFlags::NOFOLLOW|OFlags::CLOEXEC|OFlags::NONBLOCK,Mode::RUSR|Mode::WUSR)?;
+    let info=fstat(&lock)?;
+    ensure!(FileType::from_raw_mode(info.st_mode)==FileType::RegularFile&&info.st_mode&0o077==0,"managed backup lock must be private");
+    flock(&lock,FlockOperation::NonBlockingLockExclusive).context("another managed backup is running")?;
+    let mut candidates=Vec::new();
+    for (index,item) in std::fs::read_dir(&directory)?.enumerate(){
+        ensure!(index<4096,"managed backup directory has too many entries");
+        let item=item?;
+        let filename=item.file_name(); let Some(name)=filename.to_str() else {continue;};
+        let Some(stamp)=managed_stamp(name,suffix) else {continue;};
+        let m=std::fs::symlink_metadata(item.path())?;
+        ensure!(m.is_file()&&m.uid()==metadata.uid()&&m.mode()&0o077==0&&m.nlink()==1,"invalid managed backup file; rotation refused");
+        candidates.push((stamp,item.path(),m.dev(),m.ino()));
+    }
+    candidates.sort_by(|a,b|a.0.cmp(&b.0).then_with(||a.1.cmp(&b.1)));
+    Ok(Rotation{_lock:lock,directory,suffix:suffix.into(),older:candidates.into_iter().map(|(_,p,d,i)|(p,d,i)).collect()})
+}
+#[cfg(target_os="linux")]
+pub async fn managed(source:&Path,directory:&Path)->Result<SnapshotReport>{
+    let guard=rotation(directory,"sqlite")?;
+    let result=copy_private(source,&guard.destination()).await?;
+    guard.finish()?;
+    Ok(result)
+}
+#[cfg(target_os="linux")]
+fn managed_stamp(filename:&str,suffix:&str)->Option<i64>{
+    let (stamp,id)=filename.strip_prefix("connect-hub-re-")?.strip_suffix(suffix)?.strip_suffix('.')?.split_once('-')?;
+    if id.len()!=32||!id.bytes().all(|b|b.is_ascii_hexdigit())||stamp.is_empty()||!stamp.bytes().all(|b|b.is_ascii_digit()){return None;}
+    stamp.parse::<i64>().ok().filter(|n|*n>0)
 }

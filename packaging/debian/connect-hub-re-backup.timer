@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily private SQLite backup for Connect Hub Rust Edition
+Description=Daily private database backup for Connect Hub Rust Edition
 
 [Timer]
 OnCalendar=daily

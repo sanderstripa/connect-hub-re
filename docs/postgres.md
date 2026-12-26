@@ -20,4 +20,40 @@ This transfer is **not** a migration from any earlier panel database. The separa
 
 CI starts a disposable actual PostgreSQL instance with no TCP listeners in a private Unix socket directory. It creates a restricted fixture role/database, checks rollback on a fixture-induced destination insert failure, copies all 13 protocol record types with credentials and wide integers, tests copy refusal for a nonempty destination, inspects source immutability, validates authentication/logout, API mutations, cascade deletes, reopening and real native TCP forwarding from a PostgreSQL-backed runtime snapshot. Existing SQLite and other engine jobs provide the regression suite. The private fixture uses trust authentication only inside the isolated temporary directory for the CI job, not in application configuration or production instructions.
 
-Still needed: verified TLS for remote PostgreSQL, production database backup/restore and operational maintenance, large-scale performance and multi-process deployment. No live database migration or production release is performed by this development stage.
+The 1.0.7 additions below provide verified remote TLS and native backup/restore. Large-scale performance and concurrent multi-process deployment remain outside this single-panel release.
+
+## 1.0.7: verified TCP/TLS and native logical snapshots
+
+Remote PostgreSQL is explicit: use `--postgres-host db.example.net
+--postgres-ca /absolute/path/ca.pem --postgres-database connecthub
+--postgres-user connecthub` instead of `--postgres-socket`. The equivalents are
+`CONNECT_HUB_POSTGRES_HOST` and `CONNECT_HUB_POSTGRES_CA`; existing database,
+user and port variables still apply. The selected restricted role must own its
+schema. The PostgreSQL server must offer TLS, and the host must match its
+certificate. Use a protected `PGPASSWORD` environment setting if required.
+A wrong certificate, wrong hostname or plaintext service is refused.
+
+For a packaged server deliberately configured for PostgreSQL, use a root-owned
+systemd drop-in to unset `CONNECT_HUB_DATABASE` and set the explicit PostgreSQL
+environment variables. For TCP only allow the selected database IP in
+`IPAddressAllow` on both the panel and scheduled backup service; retain the
+existing deny-by-default policy. Enable the required TCP address families and
+disable `PrivateNetwork` only for the backup service if using a remote server.
+Do not place passwords in shell history or on the command line. Existing
+SQLite installations are never automatically switched.
+
+The native `backup-db --destination /private/new.pg.json` command now takes a
+consistent repeatable-read logical snapshot, with a schema/version manifest and
+SHA-256 integrity check. Password hashes and VPN keys remain sensitive.
+Sessions, delegated subscription grants and ephemeral node grants/jobs are
+excluded. Restore with `restore-db --source /private/new.pg.json` only into an
+explicitly selected **empty** PostgreSQL database/schema. The destination is
+locked and the inserts and count checks commit together or roll back. The
+source and original instance are unchanged; no automatic production cutover.
+The current format supports the exact known schema and a bounded snapshot;
+a future schema needs an explicit compatibility migration.
+
+The daily backup timer remains opt-in. The native managed command and the
+packaged Settings backup action rotate to the latest 14 private snapshots per
+backend, only after a new successful durable copy. No unrelated files are
+pruned. Remote timer access needs the explicit systemd configuration above.

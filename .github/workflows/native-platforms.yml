@@ -9,11 +9,22 @@ on:
       - 'rust-toolchain.toml'
       - 'packaging/debian/**'
       - 'packaging/tests/native-platform-smoke.sh'
+      - 'packaging/tests/database-smoke.sh'
       - '.github/workflows/native-platforms.yml'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      - name: Verify SQLite and PostgreSQL migration, TLS, backups and recovery
+        run: bash packaging/tests/database-smoke.sh
   browser-assets:
     # WASM/JS assets are browser-targeted and do not depend on host CPU or
     # glibc. Build them once on a host compatible with the pinned bindgen tool.
@@ -157,7 +168,7 @@ jobs:
             docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_TEST_PRIMARY_UPDATE=1 \
               -e CONNECT_HUB_RE_CI_PACKAGE="/package/connect-hub-re_${{ matrix.architecture }}.deb" "$box" python3 /packaging/update-smoke.py
             docker rm -f "$box"
-            if [[ "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.6 ]]; then
+            if [[ "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.6 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.7 ]]; then
             # Public loader with exact native digest and real TLS download/redirect.
             mkdir -p out/bootstrap
             cp "out/connect-hub-re_${{ matrix.architecture }}.deb" out/bootstrap/
@@ -166,7 +177,7 @@ jobs:
             guide=$(sha256sum out/bootstrap/install-guided.sh | cut -d' ' -f1)
             amd=$(printf '%064d' 0); arm=$amd
             if [[ "${{ matrix.architecture }}" == amd64 ]]; then amd=$digest; else arm=$digest; fi
-            sed -e "s/__SOURCE_SHA__/$GITHUB_SHA/g" -e "s/__AMD64_SHA__/$amd/" -e "s/__ARM64_SHA__/$arm/" -e "s/__GUIDE_SHA__/$guide/" packaging/debian/install-1.0.6.template > out/bootstrap/install.sh
+            sed -e "s/__SOURCE_SHA__/$GITHUB_SHA/g" -e "s/__AMD64_SHA__/$amd/" -e "s/__ARM64_SHA__/$arm/" -e "s/__GUIDE_SHA__/$guide/" "packaging/debian/install-$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version).template" > out/bootstrap/install.sh
             lang=en; complete=0; domain=0
             if [[ "$base" == ubuntu:24.04 ]]; then domain=1; fi
             if [[ "$base" == debian:13-slim ]]; then lang=ru; complete=1; fi

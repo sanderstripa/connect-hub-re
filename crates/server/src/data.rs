@@ -87,11 +87,22 @@ pub async fn open(path: &Path) -> anyhow::Result<Store> {
         .create_if_missing(false)
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
+        .pragma("trusted_schema","OFF")
         .busy_timeout(Duration::from_secs(5));
     let pool = SqlitePoolOptions::new()
         .max_connections(5)
         .connect_with(options)
         .await?;
+    let tables:i64=sqlx::query_scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetch_one(&pool).await?;
+    let has_migrations:i64=sqlx::query_scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='_sqlx_migrations'").fetch_one(&pool).await?;
+    anyhow::ensure!(tables==0 || has_migrations==1,"refusing an existing non-RE database");
+    if has_migrations==1 {
+        let version:i64=sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations").fetch_one(&pool).await?;
+        if version < sqlx::migrate!().iter().count() as i64 {
+            anyhow::ensure!(sqlx::query_scalar::<_,String>("PRAGMA quick_check").fetch_all(&pool).await?==["ok"],"database integrity check failed before migration");
+            anyhow::ensure!(sqlx::query("PRAGMA foreign_key_check").fetch_optional(&pool).await?.is_none(),"database foreign-key check failed before migration");
+        }
+    }
     sqlx::migrate!().run(&pool).await?;
     Ok(Store::Sqlite(pool))
 }
@@ -105,15 +116,35 @@ pub async fn open_postgres(socket:&Path,port:u16,database:&str,user:&str)->anyho
     let options=PgConnectOptions::new_without_pgpass().socket(socket).port(port).database(database).username(user)
         .ssl_mode(PgSslMode::Disable).application_name("connect-hub-re")
         .options([("search_path","connect_hub_re,pg_catalog"),("statement_timeout","10000"),("lock_timeout","5000")]);
+    open_postgres_options(options, database, user, true).await
+}
+
+/// Explicit TCP PostgreSQL: certificate chain and hostname/IP verified, never
+/// downgrade to unencrypted TCP or a local Unix socket.
+pub async fn open_postgres_tls(host:&str,port:u16,database:&str,user:&str,ca:&Path)->anyhow::Result<Store>{
+    anyhow::ensure!(!host.is_empty() && host.len()<=253 && !host.starts_with('/') &&
+        host.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'.'|b'-'|b':')) && port!=0,
+        "select a valid PostgreSQL DNS name or IP address and nonzero port");
+    anyhow::ensure!(!database.is_empty()&&!matches!(database,"postgres"|"template0"|"template1")&&!user.is_empty(),"select a dedicated PostgreSQL database and restricted role");
+    anyhow::ensure!(ca.is_absolute() && ca.is_file(),"select an absolute PostgreSQL CA certificate file");
+    let options=PgConnectOptions::new_without_pgpass().host(host).port(port).database(database).username(user)
+        .ssl_mode(PgSslMode::VerifyFull).ssl_root_cert(ca).application_name("connect-hub-re")
+        .options([("search_path","connect_hub_re,pg_catalog"),("statement_timeout","10000"),("lock_timeout","5000")]);
+    open_postgres_options(options,database,user,false).await
+}
+
+async fn open_postgres_options(options:PgConnectOptions,database:&str,user:&str,local_required:bool)->anyhow::Result<Store>{
     let pool=PgPoolOptions::new().max_connections(5).acquire_timeout(Duration::from_secs(8))
         .after_connect(|conn,_|Box::pin(async move{
             sqlx::query("SET search_path TO connect_hub_re, pg_catalog").execute(&mut *conn).await?;
             Ok(())
-        })).connect_with(options).await.map_err(|_|anyhow::anyhow!("could not connect to the configured local PostgreSQL database"))?;
+        })).connect_with(options).await.map_err(|_|anyhow::anyhow!("could not connect to the configured PostgreSQL database"))?;
     let (local,actual_db,role,restricted):(bool,String,String,bool)=sqlx::query_as(
         "SELECT pg_catalog.inet_server_addr() IS NULL, pg_catalog.current_database()::text, current_user::text, NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls) FROM pg_catalog.pg_roles WHERE rolname=current_user")
         .fetch_one(&pool).await?;
-    anyhow::ensure!(local&&actual_db==database&&role==user&&restricted,"PostgreSQL requires a local socket, the selected database and an unprivileged owner role");
+    let secure:bool=sqlx::query_scalar("SELECT COALESCE((SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid=pg_catalog.pg_backend_pid()),false)").fetch_one(&pool).await?;
+    anyhow::ensure!(local==local_required && (local_required || secure) && actual_db==database && role==user && restricted,
+        "PostgreSQL requires the selected secure transport, database and unprivileged owner role");
     sqlx::query("CREATE SCHEMA IF NOT EXISTS connect_hub_re").execute(&pool).await?;
     let owned:bool=sqlx::query_scalar("SELECT nspowner=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=current_user) FROM pg_catalog.pg_namespace WHERE nspname='connect_hub_re'")
         .fetch_one(&pool).await?;
@@ -447,6 +478,7 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
     let has_access = versions.len() >= 4;
     let has_usage = versions.len() >= 5;
     let has_policy = versions.len() >= 7;
+    let has_history = versions.len() >= 10;
     // Every supported historical migration prefix must still match exactly.
     let supported_length = (1..=current).contains(&versions.len());
     let known_migrations = versions.iter().zip(migrator.iter()).all(|((version, success, checksum), m)| {
@@ -457,6 +489,8 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
     anyhow::ensure!(a<=1024&&c<=10000&&p<=100000,"source inventory exceeds the initial offline copy limits");
     let bytes:i64=sqlx::query_scalar("SELECT COALESCE((SELECT SUM(length(CAST(settings AS BLOB))) FROM connections),0)+COALESCE((SELECT SUM(length(CAST(credentials AS BLOB))) FROM clients),0)+COALESCE((SELECT SUM(length(CAST(password_hash AS BLOB))) FROM administrators),0)").fetch_one(&mut *read).await?;
     anyhow::ensure!(bytes<=64*1024*1024,"source credential and settings inventory exceeds 64 MiB limit");
+    anyhow::ensure!(sqlx::query_scalar::<_,String>("PRAGMA quick_check").fetch_all(&mut *read).await? == ["ok"],"source SQLite integrity check failed");
+    anyhow::ensure!(sqlx::query("PRAGMA foreign_key_check").fetch_optional(&mut *read).await?.is_none(),"source SQLite foreign-key check failed");
     let admins=sqlx::query_as::<_,AdminRow>("SELECT id,username,password_hash,created_at FROM administrators ORDER BY id").fetch_all(&mut *read).await?;
     let connections=sqlx::query_as::<_,ConnectionRow>("SELECT * FROM connections ORDER BY id").fetch_all(&mut *read).await?;
     let clients=sqlx::query_as::<_,ClientRow>("SELECT * FROM clients ORDER BY id").fetch_all(&mut *read).await?;
@@ -504,6 +538,16 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
         sqlx::query_scalar("SELECT policy FROM xray_network_policy WHERE slot=1").fetch_optional(&mut *read).await?
     } else {None};
     if let Some(raw)=&policy {crate::network_policy::decode(raw).map_err(|_|anyhow::anyhow!("invalid source Xray network policy"))?;}
+    let mut history=Vec::new();
+    if has_history {
+        for table in ["overview_host_history","overview_xray_history"] {
+            let count:i64=sqlx::query_scalar(&format!("SELECT count(*) FROM {table}")).fetch_one(&mut *read).await?;
+            anyhow::ensure!(count<=100000,"overview history exceeds copy bound");
+            let rows:Vec<(i64,String)>=sqlx::query_as(&format!("SELECT sampled_at,sample FROM {table} ORDER BY sampled_at")).fetch_all(&mut *read).await?;
+            anyhow::ensure!(rows.iter().all(|(_,v)|v.len()<=4096),"invalid overview history");
+            history.push((table,rows));
+        }
+    }
     read.rollback().await?;
     let ids:std::collections::HashSet<&str>=connections.iter().map(|r|r.id.as_str()).collect();
     for r in &connections{let _:Connection=r.clone().try_into().map_err(|_|anyhow::anyhow!("invalid source connection record"))?;}
@@ -519,8 +563,8 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
     let mut write=pool.begin().await?;
     // Lock all destination tables before determining emptiness: another process
     // cannot insert into any of them between this check and commit.
-    sqlx::query("LOCK TABLE administrators, sessions, connections, clients, network_nodes, saved_subscriptions, subscription_access, xray_observed_usage, node_heartbeat, xray_network_policy, node_control IN EXCLUSIVE MODE").execute(&mut *write).await?;
-    let empty:bool=sqlx::query_scalar("SELECT NOT (EXISTS(SELECT 1 FROM administrators) OR EXISTS(SELECT 1 FROM sessions) OR EXISTS(SELECT 1 FROM connections) OR EXISTS(SELECT 1 FROM clients) OR EXISTS(SELECT 1 FROM network_nodes) OR EXISTS(SELECT 1 FROM saved_subscriptions) OR EXISTS(SELECT 1 FROM subscription_access) OR EXISTS(SELECT 1 FROM xray_observed_usage) OR EXISTS(SELECT 1 FROM node_heartbeat) OR EXISTS(SELECT 1 FROM xray_network_policy) OR EXISTS(SELECT 1 FROM node_control))").fetch_one(&mut *write).await?;
+    sqlx::query("LOCK TABLE administrators, sessions, connections, clients, network_nodes, saved_subscriptions, subscription_access, xray_observed_usage, node_heartbeat, xray_network_policy, node_control, overview_host_history, overview_xray_history IN EXCLUSIVE MODE").execute(&mut *write).await?;
+    let empty:bool=sqlx::query_scalar("SELECT NOT (EXISTS(SELECT 1 FROM administrators) OR EXISTS(SELECT 1 FROM sessions) OR EXISTS(SELECT 1 FROM connections) OR EXISTS(SELECT 1 FROM clients) OR EXISTS(SELECT 1 FROM network_nodes) OR EXISTS(SELECT 1 FROM saved_subscriptions) OR EXISTS(SELECT 1 FROM subscription_access) OR EXISTS(SELECT 1 FROM xray_observed_usage) OR EXISTS(SELECT 1 FROM node_heartbeat) OR EXISTS(SELECT 1 FROM xray_network_policy) OR EXISTS(SELECT 1 FROM node_control) OR EXISTS(SELECT 1 FROM overview_host_history) OR EXISTS(SELECT 1 FROM overview_xray_history))").fetch_one(&mut *write).await?;
     anyhow::ensure!(empty,"PostgreSQL destination is not empty; copy refused");
     if let Some(raw)=policy {
         sqlx::query("INSERT INTO xray_network_policy(slot,policy) VALUES(1,$1)").bind(raw).execute(&mut *write).await
@@ -557,6 +601,14 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
         sqlx::query("INSERT INTO xray_observed_usage(client_id,generation,uplink_total,downlink_total,uplink_last,downlink_last,sampled_at) VALUES($1,$2,$3,$4,$5,$6,$7)")
             .bind(&row.client_id).bind(&row.generation).bind(row.uplink_total).bind(row.downlink_total).bind(row.uplink_last).bind(row.downlink_last).bind(row.sampled_at)
             .execute(&mut *write).await.map_err(|_|anyhow::anyhow!("observed usage copy failed; transaction rolled back"))?;
+    }
+    for (table,rows) in &history {
+        for (stamp,sample) in rows {
+            sqlx::query(&format!("INSERT INTO {table}(sampled_at,sample) VALUES($1,$2)"))
+                .bind(stamp).bind(sample).execute(&mut *write).await.map_err(|_|anyhow::anyhow!("overview history copy failed; transaction rolled back"))?;
+        }
+        let count:i64=sqlx::query_scalar(&format!("SELECT count(*) FROM {table}")).fetch_one(&mut *write).await?;
+        anyhow::ensure!(count==rows.len() as i64,"overview history count mismatch");
     }
     let actual:(i64,i64,i64,i64,i64,i64)=sqlx::query_as("SELECT (SELECT COUNT(*) FROM administrators),(SELECT COUNT(*) FROM connections),(SELECT COUNT(*) FROM clients),(SELECT COUNT(*) FROM network_nodes),(SELECT COUNT(*) FROM saved_subscriptions),(SELECT COUNT(*) FROM xray_observed_usage)").fetch_one(&mut *write).await?;
     anyhow::ensure!(actual==(a,c,p,nodes.len() as i64,groups.len() as i64,usage.len() as i64),"destination counts differ; transaction rolled back");

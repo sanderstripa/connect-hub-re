@@ -282,7 +282,7 @@ pub(crate) fn BackupCard()->impl IntoView{
                         on:click=move|_|refresh(true)>"Создать копию"</button>
                 </div>
             </div>
-            <p class="muted">"Копии хранятся на сервере в приватном каталоге. Браузер не скачивает базу с ключами и паролями. Сессии в копию не включены, старые файлы автоматически не удаляются."</p>
+            <p class="muted">"Копии хранятся на сервере в приватном каталоге. Браузер не скачивает базу с ключами и паролями. Сессии в копию не включены, после успешной проверки сохраняются 14 последних управляемых копий каждого формата."</p>
             <p class="error" role="alert">{move||error.get()}</p><p role="status">{move||notice.get()}</p>
             {move||data.get().map(|v|if v.state=="available"{
                 view!{
@@ -297,10 +297,10 @@ pub(crate) fn BackupCard()->impl IntoView{
                     </div>
                 }.into_any()
             }else{
-                view!{<p data-backups-state=v.state class="muted">"Управляемые копии SQLite недоступны для этой конфигурации сервера."</p>}.into_any()
+                view!{<p data-backups-state=v.state class="muted">"Управляемые копии базы данных недоступны для этой конфигурации сервера."</p>}.into_any()
             })}
             <details><summary>"Автоматические копии и восстановление"</summary>
-                <p>"Администратор Debian может включить ежедневный таймер. Восстановление выполняется только в отдельный новый файл, после проверки и локального согласования."</p>
+                <p>"Администратор Debian может включить ежедневный таймер. Восстановление выполняется только в отдельный новый файл SQLite или пустую схему PostgreSQL, после проверки и локального согласования."</p>
                 <code class="settings-command">"systemctl enable --now connect-hub-re-backup.timer"</code>
                 <code class="settings-command">"systemctl list-timers connect-hub-re-backup.timer"</code>
                 <a href="https://github.com/sanderstripa/connect-hub-re/blob/main/docs/debian-backup.md" target="_blank" rel="noopener noreferrer">"Инструкция восстановления"</a>
