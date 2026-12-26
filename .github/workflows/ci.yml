@@ -166,6 +166,34 @@ jobs:
         run: |
           cargo build --locked -p connect-hub-server
           sudo env CONNECT_HUB_DISPOSABLE_CI=1 python3 packaging/tests/primary-worker-smoke.py mtproto target/debug/connect-hub "$CONNECT_HUB_TELEMT_TEST_BINARY"
+  primary-independence:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      - name: Fetch the same pinned upstream engines as individual jobs
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP"/{xray,sudoku,telemt}
+          curl --fail --location --silent --show-error https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o "$RUNNER_TEMP/xray.zip"
+          curl --fail --location --silent --show-error https://github.com/SUDOKU-ASCII/sudoku/releases/download/v0.5.2-2/sudoku-linux-amd64.tar.gz -o "$RUNNER_TEMP/sudoku.tar.gz"
+          curl --fail --location --silent --show-error https://github.com/telemt/telemt/releases/download/3.5.17/telemt-x86_64-linux-musl.tar.gz -o "$RUNNER_TEMP/telemt.tar.gz"
+          (cd "$RUNNER_TEMP" && printf '%s\n' \
+            'b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  xray.zip' \
+            '60d7332cce3e7487d05b053a59e34d757e0aec9641739a16b97a550d13dfb876  sudoku.tar.gz' \
+            'f1591635849e0aad31f147692b21726da2f49499aae3ece79f8760c92925133a  telemt.tar.gz' | sha256sum --check)
+          unzip -q "$RUNNER_TEMP/xray.zip" xray -d "$RUNNER_TEMP/xray"
+          tar -xzf "$RUNNER_TEMP/sudoku.tar.gz" -C "$RUNNER_TEMP/sudoku"
+          tar -xzf "$RUNNER_TEMP/telemt.tar.gz" -C "$RUNNER_TEMP/telemt"
+      - name: Verify all three actual controllers running independently
+        run: |
+          cargo build --locked -p connect-hub-server
+          sudoku=$(find "$RUNNER_TEMP/sudoku" -type f -name sudoku -print -quit)
+          telemt=$(find "$RUNNER_TEMP/telemt" -type f -name telemt -print -quit)
+          test -n "$sudoku" && test -n "$telemt"
+          sudo env CONNECT_HUB_DISPOSABLE_CI=1 python3 packaging/tests/primary-independence-smoke.py target/debug/connect-hub "$RUNNER_TEMP/xray/xray" "$sudoku" "$telemt"
   local-tuic:
     runs-on: ubuntu-latest
     steps:

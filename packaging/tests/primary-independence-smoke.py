@@ -1,0 +1,149 @@
+"""Simultaneous real controllers, scoped configuration and isolated failure.
+Run ONLY on an empty disposable root CI host; each core has its own netns.
+"""
+import http.cookiejar
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+assert os.getenv("CONNECT_HUB_DISPOSABLE_CI") == "1" and os.geteuid() == 0
+binary, *cores = sys.argv[1:]
+kinds = ("xray", "sudoku", "mtproto")
+assert len(cores) == len(kinds)
+repo = Path(__file__).resolve().parents[2]
+name = "connect-hub-re"
+app, config, state = (Path(root)/name for root in ("/usr/lib", "/etc", "/var/lib"))
+accounts = [name, *(f"{name}-{kind}" for kind in kinds)]
+units = Path("/etc/systemd/system")
+files = [units/f"{account}.service" for account in accounts]
+drops = [units/f"{account}.service.d" for account in accounts]
+state_dirs = [Path("/var/lib")/account for account in accounts]
+origin = "http://127.0.0.1:18080"
+password = "disposable-independence-fixture"
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+def run(*args, **kw):
+    return subprocess.run(args, check=True, text=True, **kw)
+def ctl(*args):
+    return run("systemctl", *args, capture_output=True).stdout.strip()
+def pid(kind):
+    return int(ctl("show","-p","MainPID","--value",f"{name}-{kind}"))
+def request(path, data=None, method=None):
+    raw = json.dumps(data).encode() if data is not None else None
+    headers = {"Origin":origin}
+    if raw is not None: headers["Content-Type"]="application/json"
+    with opener.open(urllib.request.Request(origin+path, raw, headers, method=method),timeout=130) as result:
+        body = result.read()
+        return json.loads(body) if body else None
+def wait_for(fn, label, timeout=100):
+    end = time.monotonic()+timeout
+    while time.monotonic()<end:
+        try:
+            if fn(): return
+        except (OSError,ValueError,urllib.error.HTTPError): pass
+        time.sleep(.5)
+    raise RuntimeError(f"timeout: {label}")
+def write(path, data, mode=0o600):
+    path.write_text(data)
+    path.chmod(mode)
+def copy(src,dst,mode):
+    shutil.copyfile(src,dst)
+    dst.chmod(mode)
+def runtime(kind, action=None):
+    return request(f"/api/v1/runtime/{kind}",action)
+def assert_running(*targets):
+    for kind in targets:
+        assert runtime(kind)["phase"]=="running", kind
+
+for p in (app,config,*state_dirs,*files,*drops,*(Path("/run")/a for a in accounts)):
+    assert not p.exists() and not p.is_symlink(), f"refusing existing {p}"
+for account in accounts:
+    for database in ("passwd","group"):
+        assert subprocess.run(["getent",database,account],stdout=subprocess.DEVNULL).returncode != 0
+created = []
+try:
+    for account in accounts:
+        run("useradd","--system","--user-group","--no-create-home","--shell","/usr/sbin/nologin",account)
+        created.append(account)
+    app.mkdir(mode=0o755)
+    config.mkdir(mode=0o755)
+    state.mkdir(mode=0o700)
+    run("chown",f"{name}:{name}",str(state))
+    copy(binary,app/"connect-hub",0o755)
+    settings = f"CONNECT_HUB_BIND=127.0.0.1:18080\nCONNECT_HUB_ORIGIN={origin}\nCONNECT_HUB_ALLOW_SUDOKU_WILDCARD=true\n"
+    copy(repo/"packaging/debian/connect-hub-re.service",files[0],0o644)
+    drops[0].mkdir()
+    write(drops[0]/"fixture.conf","[Service]\nExecStart=\nExecStart=/usr/lib/connect-hub-re/connect-hub serve --api-only\n",0o644)
+    for index,(kind,core) in enumerate(zip(kinds,cores),1):
+        flag=kind.upper()
+        binflag="TELEMT" if kind=="mtproto" else flag
+        copy(core,app/kind,0o755)
+        copy(repo/f"packaging/debian/{accounts[index]}.service",files[index],0o644)
+        drops[index].mkdir()
+        write(drops[index]/"fixture.conf","[Service]\nPrivateNetwork=yes\n",0o644)
+        args="--allow-sudoku-wildcard" if kind=="sudoku" else ""
+        write(config/f"primary-{kind}",f"ENGINE_BINARY={app/kind}\nENGINE_ARGS={args}\n")
+        settings+=f"CONNECT_HUB_{binflag}_BINARY={app/kind}\nCONNECT_HUB_{flag}_WORKER=true\n"
+    write(config/"environment",settings)
+    run("runuser","-u",name,"--",str(app/"connect-hub"),"--database",str(state/"connect-hub.sqlite"),"create-admin","--username","fixture","--password-stdin",input=password+"\n")
+    ctl("daemon-reload")
+    ctl("start",*accounts[1:])
+    ctl("start",name)
+    wait_for(lambda:request("/api/v1/auth/login",{"username":"fixture","password":password})["username"]=="fixture","panel login")
+    sudoku=request("/api/v1/runtime/sudoku/keys",{})
+    telemt=request("/api/v1/runtime/mtproto/secret",{})
+    definitions={
+      "xray":("vless","127.0.0.1",24443,{"transport":{"network":"xhttp","path":"/test","mode":"packet-up"}},{"id":"93640058-3f65-43d9-820f-668c361d3055"}),
+      "sudoku":("sudoku","::",24444,{"master_public_key":sudoku["master_public_key"],"httpmask":{"mode":"off"}},{"key":sudoku["client_private_key"]}),
+      "mtproto":("mtproto","127.0.0.1",24445,{"fake_tls_domain":"example.test"},{"secret":telemt["secret"]}),
+    }
+    records={}
+    for kind,(protocol,listen,port,options,credentials) in definitions.items():
+        draft={"name":kind,"protocol":protocol,"listen":listen,"port":port,"enabled":True,"settings":options}
+        record=request("/api/v1/connections",draft)
+        client=request(f'/api/v1/connections/{record["id"]}/clients',{"name":"fixture","enabled":True,"credentials":credentials})
+        records[kind]=(record,client,draft,credentials)
+        assert runtime(kind,"validate")["phase"]=="stopped"
+    for kind in kinds:
+        assert runtime(kind,"start")["phase"]=="running"
+    assert_running(*kinds)
+    before={kind:pid(kind) for kind in kinds}
+    # Crash only one supervisor. The other process groups must stay running.
+    ctl("kill","--kill-whom=main","--signal=KILL",f"{name}-sudoku")
+    assert_running("xray","mtproto")
+    wait_for(lambda:pid("sudoku")>0 and pid("sudoku")!=before["sudoku"] and runtime("sudoku")["phase"]=="running","Sudoku crash recovery")
+    assert pid("xray")==before["xray"] and pid("mtproto")==before["mtproto"]
+    # Stop one core; edits for that stopped scope are allowed, while edits
+    # to the other two active scopes must produce HTTP 409.
+    assert runtime("xray","stop")["phase"]=="stopped"
+    for kind in ("mtproto","sudoku"):
+        record,client,_,_=records[kind]
+        try:
+            request(f'/api/v1/connections/{record["id"]}/clients/{client["id"]}',method="DELETE")
+            raise AssertionError(f"active {kind} credential was deleted")
+        except urllib.error.HTTPError as error:
+            assert error.code==409
+    record,client,draft,credentials=records["xray"]
+    request(f'/api/v1/connections/{record["id"]}/clients/{client["id"]}',{"name":"updated fixture","enabled":True,"credentials":credentials},method="PUT")
+    assert runtime("xray","start")["phase"]=="running"
+    assert_running(*kinds)
+    assert pid("xray")==before["xray"] and pid("mtproto")==before["mtproto"]
+    for kind in kinds: assert runtime(kind,"stop")["phase"]=="stopped"
+    print("Three actual cores: simultaneous XHTTP/Sudoku/MTProto listeners, independent failure recovery, scoped edits and explicit stop verified.")
+except Exception:
+    run("journalctl", "--no-pager", "-n", "200", *(item for account in accounts for item in ("-u",account)))
+    raise
+finally:
+    for account in accounts:
+        subprocess.run(["systemctl","stop",account],check=False)
+    for p in files: p.unlink(missing_ok=True)
+    for p in (*drops,app,config,*state_dirs):
+        if p.is_dir(): shutil.rmtree(p)
+    subprocess.run(["systemctl","daemon-reload"],check=False)
+    for account in reversed(created): subprocess.run(["userdel",account],check=False)

@@ -96,6 +96,16 @@ It is not a release announcement. The current published source version remains
   active generation maintenance, and HTTPS/private topology are not yet
   accepted.
 
+## Simultaneous controller acceptance checkpoint
+
+- Added CI with the checksum-pinned Xray, Sudoku, and Telemt executables
+  running simultaneously in separate loopback-only service namespaces.
+  The fixture starts a VLESS/XHTTP listener and both other cores, kills only
+  the Sudoku supervisor, verifies the other controllers' PIDs and running
+  state, exercises scoped edits on stopped Xray and active-scope rejection
+  on the other cores, then stops all three. This scenario is not a public
+  data-plane or cross-client interoperability test and must pass CI.
+
 ## Required before 1.0.5 can be considered complete
 
 | Acceptance area | Remaining work |
