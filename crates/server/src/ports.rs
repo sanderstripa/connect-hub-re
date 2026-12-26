@@ -241,7 +241,93 @@ pub(crate) fn diagnose(records: &[Connection]) -> PortDiagnostics {
         configured,
         potential_conflicts,
         conflicts_truncated,
+        dedicated_workers: vec![],
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn namespace_identity() -> Option<(u64,u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata("/proc/self/ns/net").ok()?;
+    Some((metadata.dev(),metadata.ino()))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn worker_observation(owner: PortOwnerHint, uid: u32) -> connect_hub_domain::WorkerPortObservation {
+    let report = diagnose(&[]);
+    let mut truncated = false;
+    let mut own = |rows: Option<Vec<LocalPort>>| rows.map(|rows| {
+        let mut rows: Vec<_> = rows.into_iter().filter(|row| row.owner_uid == Some(uid)).collect();
+        if rows.len() > 512 {
+            rows.truncate(512);
+            truncated = true;
+        }
+        for row in &mut rows { row.owner_hint = Some(owner); }
+        rows
+    });
+    let (tcp4,tcp6,udp4,udp6) = (own(report.tcp4),own(report.tcp6),own(report.udp4),own(report.udp6));
+    connect_hub_domain::WorkerPortObservation {
+        owner, available: true, same_namespace_as_panel: None,
+        captured_at: Some(report.captured_at), tcp4,tcp6,udp4,udp6,truncated,
+    }
+}
+
+/// Verify exact TCP listeners using socket inode membership in the launched
+/// child, not merely a connect probe which could reach another process.
+#[cfg(target_os = "linux")]
+pub(crate) fn child_tcp_ready(pid: u32, expected: &[std::net::SocketAddr]) -> bool {
+    use std::{collections::BTreeSet, io::Read};
+    if pid == 0 || expected.is_empty() || expected.len() > 128 {
+        return false;
+    }
+    let Ok(fds)=std::fs::read_dir(format!("/proc/{pid}/fd")) else { return false; };
+    let mut owned=BTreeSet::new();
+    for (count,fd) in fds.enumerate() {
+        if count >= 4096 { return false; }
+        let Ok(fd)=fd else { continue; };
+        let Ok(target)=std::fs::read_link(fd.path()) else { continue; };
+        if let Some(inode)=target.to_str().and_then(|s|s.strip_prefix("socket:[")).and_then(|s|s.strip_suffix(']')).and_then(|s|s.parse::<u64>().ok()) {
+            owned.insert(inode);
+        }
+    }
+    let mut listening=BTreeSet::new();
+    for (name,v6) in [("tcp",false),("tcp6",true)] {
+        let path=format!("/proc/{pid}/net/{name}");
+        let Ok(file)=std::fs::File::open(path) else { continue; };
+        let mut table=String::new();
+        const MAX:u64=4*1024*1024;
+        if file.take(MAX+1).read_to_string(&mut table).is_err() || table.len() as u64>MAX { continue; }
+        for line in table.lines().skip(1) {
+            let fields:Vec<_>=line.split_whitespace().take(10).collect();
+            if fields.len()!=10 || fields[3]!="0A" || !fields[9].parse::<u64>().is_ok_and(|inode|owned.contains(&inode)) { continue; }
+            let Some((ip,port))=fields[1].split_once(':') else { continue; };
+            let (Some(ip),Ok(port))=(address(ip,v6),u16::from_str_radix(port,16)) else { continue; };
+            listening.insert((normalized(ip),port));
+        }
+    }
+    expected.iter().all(|socket| listening.contains(&(normalized(socket.ip()),socket.port())))
+}
+
+/// Reject a positively observed conflicting bind within the controller's own
+/// network namespace. Unknown tables remain unknown; the core's actual bind
+/// and readiness check are authoritative. Only a known currently running
+/// dedicated controller may ignore its own UID when validating a restart.
+#[cfg(target_os = "linux")]
+pub(crate) fn check_activation(records: &[Connection], replacing_uid: Option<u32>) -> Result<(), String> {
+    let report = diagnose(records);
+    let observed = [&report.tcp4, &report.tcp6, &report.udp4, &report.udp6]
+        .into_iter().filter_map(|table| table.as_ref()).flatten();
+    for socket in observed {
+        if replacing_uid.is_some() && socket.owner_uid == replacing_uid {
+            continue;
+        }
+        if report.configured.iter().any(|claim| claim.transport_known &&
+            claim.socket.transport == socket.transport && claim.socket.port == socket.port &&
+            overlap(claim.socket.address, socket.address)) {
+            return Err(format!("observed conflicting {:?} socket on port {} in controller network namespace", socket.transport, socket.port));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -352,6 +438,42 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exact_socket_inode_readiness_distinguishes_owner() {
+        let tcp=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address=tcp.local_addr().unwrap();
+        assert!(child_tcp_ready(std::process::id(), &[address]));
+        let mut child=std::process::Command::new("sleep").arg("3").spawn().unwrap();
+        assert!(!child_tcp_ready(child.id(), &[address]));
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn worker_report_is_bounded_and_account_scoped() {
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let uid=crate::local_worker::euid();
+        let report=worker_observation(PortOwnerHint::XrayAccount,uid);
+        assert!(report.available);
+        let rows=report.tcp4.unwrap();
+        assert!(rows.len()<=512);
+        assert!(rows.iter().all(|row| row.owner_uid==Some(uid) && row.owner_hint==Some(PortOwnerHint::XrayAccount)));
+        assert!(rows.iter().any(|row| row.port==tcp.local_addr().unwrap().port()));
+        assert!(namespace_identity().is_some());
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn activation_checks_real_socket_and_transport() {
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        let mut candidate = row("candidate", "127.0.0.1", Protocol::Vless, true);
+        candidate.config.port = port;
+        assert!(check_activation(&[candidate.clone()], None).is_err());
+        assert!(check_activation(&[candidate.clone()], Some(crate::local_worker::euid())).is_ok());
+        candidate.config.protocol = Protocol::Wireguard;
+        assert!(check_activation(&[candidate], None).is_ok());
+    }
     #[cfg(target_os = "linux")]
     #[test]
     fn sees_actual_tcp_and_udp_binds() {

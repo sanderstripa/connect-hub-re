@@ -47,6 +47,8 @@ pub enum EngineError {
     Rejected,
     #[error("engine process exited during startup")]
     Startup,
+    #[error("engine did not establish all expected owned TCP listeners")]
+    ListenerReadiness,
     #[error("the client expiry deadline is out of range")]
     Deadline,
     #[error("a client expiry deadline passed before startup")]
@@ -390,6 +392,8 @@ impl RunningEngine {
         if let Some(output)=child.stderr.take(){tokio::spawn(crate::security::drain_core_diagnostics(crate::security::CoreLog::Xray,output));}
         Ok(Self { child, _config: file })
     }
+    #[cfg(target_os="linux")]
+    pub(crate) fn pid(&self)->Option<u32>{ self.child.id() }
     pub fn exited(&mut self) -> Result<bool, EngineError> { Ok(self.child.try_wait()?.is_some()) }
     pub async fn wait(&mut self) -> Result<ExitStatus, EngineError> {
         Ok(self.child.wait().await?)

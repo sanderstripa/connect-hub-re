@@ -31,6 +31,10 @@ pub enum Kind {
     Xray,
 }
 impl Kind {
+    pub(crate) fn port_owner(self) -> connect_hub_domain::PortOwnerHint {
+        use connect_hub_domain::PortOwnerHint::*;
+        match self { Self::Xray=>XrayAccount, Self::Sudoku=>SudokuAccount, Self::Mtproto=>MtprotoAccount }
+    }
     fn account(self) -> &'static str {
         match self {
             Self::Sudoku => "connect-hub-re-sudoku",
@@ -90,6 +94,7 @@ enum Request {
     Stats {},
     Describe {},
     Logs {},
+    Ports {},
     Usage {},
     Online {},
     Metrics {},
@@ -113,6 +118,7 @@ enum Reply {
         allow_sudoku_wildcard: bool,
     },
     Logs(Vec<DashboardLogLine>),
+    Ports { namespace: Option<(u64,u64)>, observation: connect_hub_domain::WorkerPortObservation },
     Usage(Option<XrayUsage>),
     Online(Option<Vec<String>>),
     Metrics(Option<DashboardXrayMetrics>),
@@ -580,6 +586,11 @@ impl Supervisor {
         }
         self.intent = Some(intent.clone());
         self.next_retry = Instant::now() + Duration::from_secs(10 * u64::from(intent.attempts));
+        let records: Vec<_> = intent.rows.iter().map(|(record,_)| record.clone()).collect();
+        if crate::ports::check_activation(&records, None).is_err() {
+            self.event(4, "Dedicated engine recovery blocked by observed port conflict");
+            return;
+        }
         if self
             .engine
             .action(&intent.rows, intent.policy.as_ref(), RuntimeAction::Start)
@@ -615,6 +626,11 @@ impl Supervisor {
                 publication: self.publication.clone(),
                 allow_sudoku_wildcard: self.allow_sudoku_wildcard,
             }),
+            Request::Ports {} => {
+                let owner=self.kind.port_owner();
+                let observation=crate::ports::worker_observation(owner,euid());
+                Ok(Reply::Ports { namespace: crate::ports::namespace_identity(), observation })
+            },
             Request::Logs {} => {
                 let source = match self.kind {
                     Kind::Xray => crate::security::CoreLog::Xray,
@@ -669,6 +685,10 @@ impl Supervisor {
                 self.engine
                     .action(&rows, policy.as_ref(), RuntimeAction::Validate)
                     .await?;
+                let records: Vec<_> = rows.iter().map(|(record,_)| record.clone()).collect();
+                let replacing_uid = (matches!(action, RuntimeAction::Restart) &&
+                    self.engine.status().phase == RuntimePhase::Running).then(euid);
+                crate::ports::check_activation(&records, replacing_uid)?;
                 let desired_fingerprint = fingerprint(self.kind, &rows, policy.as_ref(), self.publication.as_ref())?;
                 let previous = self.intent.clone().filter(|old| {
                     old.fingerprint().is_ok_and(|hash| hash == desired_fingerprint)
@@ -989,6 +1009,17 @@ impl WorkerClient {
             Reply::Mtproto(r) => Ok(r),
             _ => Err("unexpected worker statistics response".into()),
         }
+    }
+    pub(crate) async fn ports(&self) -> connect_hub_domain::WorkerPortObservation {
+        let owner=self.kind.port_owner();
+        if let Ok(Reply::Ports { namespace, mut observation })=self.call(Request::Ports {}).await {
+            if observation.owner==owner {
+                observation.same_namespace_as_panel=namespace.zip(crate::ports::namespace_identity()).map(|(a,b)|a==b);
+                return observation;
+            }
+        }
+        connect_hub_domain::WorkerPortObservation{owner,available:false,same_namespace_as_panel:None,
+            captured_at:None,tcp4:None,tcp6:None,udp4:None,udp6:None,truncated:false}
     }
     pub(crate) async fn logs(&self) -> Result<Vec<DashboardLogLine>> {
         match self.call(Request::Logs {}).await? {

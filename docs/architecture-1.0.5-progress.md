@@ -104,7 +104,17 @@ It is not a release announcement. The current published source version remains
   the Sudoku supervisor, verifies the other controllers' PIDs and running
   state, exercises scoped edits on stopped Xray and active-scope rejection
   on the other cores, then stops all three. This scenario is not a public
-  data-plane or cross-client interoperability test and must pass CI.
+  data-plane or cross-client interoperability test. The initial combined
+  real-controller scenario passed (run 51968482970, primary-independence);
+  the expanded socket-conflict scenario still requires CI.
+- Added account-scoped socket observations from each authenticated worker,
+  with a namespace relationship to the panel, and bounded per-table results.
+  A candidate activation rejects a positively observed socket conflict before
+  invalidating the old intent. The combined fixture binds a conflicting
+  listener in Xray's actual service namespace, verifies rejection and
+  unchanged other cores, then removes the fixture and starts Xray normally.
+  Xray startup on Linux also checks exact child-owned TCP listeners before
+  reporting success; the expiry task is active during this readiness check.
 
 ## Required before 1.0.5 can be considered complete
 

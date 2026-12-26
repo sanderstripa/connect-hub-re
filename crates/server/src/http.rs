@@ -1110,8 +1110,20 @@ async fn network_ports(
             ApiError(StatusCode::TOO_MANY_REQUESTS, "host diagnostics busy".into())
         })?;
         let records = data::list_connections(&s.db).await?;
-        tokio::task::spawn_blocking(move || crate::ports::diagnose(&records))
-            .await.map_err(|_| ApiError::internal())
+        let mut report=tokio::task::spawn_blocking(move || crate::ports::diagnose(&records))
+            .await.map_err(|_| ApiError::internal())?;
+        #[cfg(target_os="linux")]
+        {
+            let xray=s.runtime.xray.lock().await.remote_worker();
+            let sudoku=s.runtime.sudoku.lock().await.remote_worker();
+            let mtproto=s.runtime.mtproto.lock().await.remote_worker();
+            async fn observation(worker:Option<crate::primary_worker::WorkerClient>)->Option<connect_hub_domain::WorkerPortObservation>{
+                match worker { Some(worker)=>Some(worker.ports().await), None=>None }
+            }
+            let (x,s,m)=tokio::join!(observation(xray),observation(sudoku),observation(mtproto));
+            report.dedicated_workers.extend([x,s,m].into_iter().flatten());
+        }
+        Ok::<_, ApiError>(report)
     });
     Ok(Json(task.await.map_err(|_| ApiError::internal())??))
 }

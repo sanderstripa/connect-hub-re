@@ -87,9 +87,20 @@ server before testing and review.
   and general production installation remain unsupported by this helper.
 - Port inventory adds the kernel socket UID where available and a restricted
   local service-account hint when the UID uniquely matches a non-login
-  Connect Hub account in the local passwd file. Shared panel/proxy/embedded
-  ownership is explicitly ambiguous. It does not claim the PID or resolve
-  every private/auxiliary listener.
+  Connect Hub account in the local passwd file. Each configured dedicated
+  controller also returns bounded, authenticated account-scoped observations
+  from its own namespace, including auxiliary TCP/UDP sockets. A namespace
+  comparison distinguishes shared and separate spaces; unavailable tables
+  remain unknown. Shared panel/proxy/embedded ownership remains ambiguous.
+  Before committing a start/restart, the worker rejects positively observed
+  overlapping known ports in its own namespace; only a currently running
+  dedicated controller's UID may be ignored on restart. Recovery likewise
+  checks for observed conflicts. A missing table or a successful precheck
+  cannot establish availability, and the actual engine bind still decides.
+  On Linux, Xray startup now waits for every expected TCP listener to be
+  associated with the launched child's actual socket inodes; a merely live
+  process or another process answering on the port is insufficient. The
+  expiry supervisor remains active throughout readiness verification.
 - The disposable CI fixture tests real service ownership, restart, failure and
   explicit stop. Debian 13 / Ubuntu LTS / arm64, real client interoperability
   and production install/update acceptance remain separate gates.

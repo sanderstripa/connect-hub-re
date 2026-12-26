@@ -586,8 +586,24 @@ pub struct PortConflict {
     pub port: u16,
 }
 
-/// Observations in the panel's Linux network namespace only. An unavailable
-/// socket table is None, not an empty list. No process ownership is inferred.
+/// Bounded account-scoped observations made by an authenticated controller
+/// inside its own namespace. A missing table/worker is not an empty table.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerPortObservation {
+    pub owner: PortOwnerHint,
+    pub available: bool,
+    pub same_namespace_as_panel: Option<bool>,
+    pub captured_at: Option<i64>,
+    pub tcp4: Option<Vec<LocalPort>>,
+    pub tcp6: Option<Vec<LocalPort>>,
+    pub udp4: Option<Vec<LocalPort>>,
+    pub udp6: Option<Vec<LocalPort>>,
+    pub truncated: bool,
+}
+
+/// Main tables observe the panel's Linux network namespace. Dedicated worker
+/// observations are separately scoped. An unavailable socket table is None,
+/// not an empty list. No process ownership is inferred.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PortDiagnostics {
     pub captured_at: i64,
@@ -599,6 +615,8 @@ pub struct PortDiagnostics {
     pub potential_conflicts: Vec<PortConflict>,
     /// A bounded report can omit additional configured conflicts.
     pub conflicts_truncated: bool,
+    #[serde(default)]
+    pub dedicated_workers: Vec<WorkerPortObservation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

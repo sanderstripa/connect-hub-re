@@ -130,10 +130,19 @@ impl SupervisedEngine {
         let deadline = unix_cutoff
             .map(|cutoff| Deadline::new(cutoff, effective_now))
             .transpose()?;
+        #[cfg(target_os="linux")]
+        let expected = config["inbounds"].as_array().ok_or(EngineError::ListenerReadiness)?
+            .iter().map(|inbound| {
+                let ip=inbound["listen"].as_str().and_then(|s|s.parse().ok()).ok_or(EngineError::ListenerReadiness)?;
+                let port=inbound["port"].as_u64().and_then(|p|u16::try_from(p).ok()).filter(|p|*p>0).ok_or(EngineError::ListenerReadiness)?;
+                Ok::<_,EngineError>(std::net::SocketAddr::new(ip,port))
+            }).collect::<Result<Vec<_>,_>>()?;
         let mut child = RunningEngine::launch(binary, config, || {
             deadline.as_ref().is_none_or(|cutoff| !cutoff.elapsed())
         })
         .await?;
+        #[cfg(target_os="linux")]
+        let pid=child.pid().ok_or(EngineError::Startup)?;
         let (stop, mut stop_requested) = oneshot::channel();
         let (report, end) = watch::channel(None);
         // Own the child independently of the HTTP/configuration mutex. No API read,
@@ -163,7 +172,7 @@ impl SupervisedEngine {
             report.send_replace(Some(reason));
             reason
         });
-        let result = Self {
+        let mut result = Self {
             stop: Some(stop),
             end,
             task,
@@ -171,6 +180,26 @@ impl SupervisedEngine {
             generation: Arc::new(()),
             statistics,
         };
+        #[cfg(target_os="linux")]
+        {
+            // The supervisor already enforces expiry while readiness is
+            // inspected. A socket must belong to this exact child PID.
+            let until=tokio::time::Instant::now()+Duration::from_secs(3);
+            loop {
+                if let Some(reason)=result.observed_end() {
+                    return Err(if reason==End::Expired {EngineError::CutoffReached} else {EngineError::Startup});
+                }
+                let sockets=expected.clone();
+                let ready=tokio::task::spawn_blocking(move||crate::ports::child_tcp_ready(pid,&sockets)).await.unwrap_or(false);
+                if ready { break; }
+                if tokio::time::Instant::now()>=until {
+                    let reason=result.stop().await;
+                    return Err(if matches!(reason,Ok(End::Expired)) {EngineError::CutoffReached} else {EngineError::ListenerReadiness});
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        }
+        #[cfg(not(target_os="linux"))]
         sleep(Duration::from_millis(300)).await;
         if let Some(reason) = result.observed_end() {
             return Err(if reason == End::Expired {

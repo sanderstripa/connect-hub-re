@@ -128,11 +128,28 @@ fn PortInventory() -> impl IntoView {
                                 if row.transport_known {""} else {" · транспорт не подтверждён"})}</li>
                         }).collect_view()}</ul>
                     </details>
-                    <h3>"Наблюдаемые системные сокеты"</h3>
+                    <h3>"Сокеты в сетевом пространстве панели"</h3>
                     <SocketTable label="TCP IPv4" sockets=report.tcp4/>
                     <SocketTable label="TCP IPv6" sockets=report.tcp6/>
                     <SocketTable label="UDP IPv4" sockets=report.udp4/>
                     <SocketTable label="UDP IPv6" sockets=report.udp6/>
+                    {report.dedicated_workers.into_iter().map(|worker| {
+                        let scope=match worker.same_namespace_as_panel {
+                            Some(true)=>"общее сетевое пространство с панелью",
+                            Some(false)=>"отдельное сетевое пространство",
+                            None=>"сетевое пространство не подтверждено",
+                        };
+                        view! {
+                            <details>
+                                <summary>{format!("{} · {}",owner_hint(Some(worker.owner)),if worker.available {scope} else {"контроллер недоступен"})}</summary>
+                                {if worker.truncated {view!{<p class="muted">"Список ограничен."</p>}.into_any()} else {().into_any()}}
+                                <SocketTable label="TCP IPv4" sockets=worker.tcp4/>
+                                <SocketTable label="TCP IPv6" sockets=worker.tcp6/>
+                                <SocketTable label="UDP IPv4" sockets=worker.udp4/>
+                                <SocketTable label="UDP IPv6" sockets=worker.udp6/>
+                            </details>
+                        }
+                    }).collect_view()}
                     <p class="muted">"Занятый сокет может принадлежать самому подключению. Определяется только известная системная учётная запись, а не конкретный процесс. Совпадения не означают гарантированный конфликт."</p>
                 }
             })}

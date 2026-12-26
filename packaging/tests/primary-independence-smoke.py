@@ -113,6 +113,13 @@ try:
     for kind in kinds:
         assert runtime(kind,"start")["phase"]=="running"
     assert_running(*kinds)
+    inventory=request("/api/v1/network/ports")
+    observed={row["owner"]:row for row in inventory["dedicated_workers"]}
+    for kind in kinds:
+        worker=observed[kind+"_account"]
+        assert worker["available"] and worker["same_namespace_as_panel"] is False
+        sockets=[row for table in ("tcp4","tcp6") for row in (worker[table] or [])]
+        assert any(row["port"]==definitions[kind][2] for row in sockets), kind
     before={kind:pid(kind) for kind in kinds}
     # Crash only one supervisor. The other process groups must stay running.
     ctl("kill","--kill-whom=main","--signal=KILL",f"{name}-sudoku")
@@ -131,6 +138,25 @@ try:
             assert error.code==409
     record,client,draft,credentials=records["xray"]
     request(f'/api/v1/connections/{record["id"]}/clients/{client["id"]}',{"name":"updated fixture","enabled":True,"credentials":credentials},method="PUT")
+    # Bind the actual candidate port inside Xray's network namespace from an
+    # unrelated UID. Reject before committing an intent. The other cores and
+    # panel remain untouched. Remove the fixture and activate normally.
+    blocker=subprocess.Popen(["nsenter","--target",str(pid("xray")),"--net","python3","-u","-c",
+        "import socket,time; s=socket.socket(); s.bind(('127.0.0.1',24443)); s.listen(); print('ready',flush=True); time.sleep(60)"],
+        stdout=subprocess.PIPE,text=True)
+    try:
+        assert blocker.stdout.readline().strip()=="ready"
+        try:
+            runtime("xray","start")
+            raise AssertionError("occupied port was accepted")
+        except urllib.error.HTTPError as error:
+            assert error.code==409
+            assert b"observed conflicting" in error.read()
+        assert not (Path("/var/lib")/f"{name}-xray"/"intent.json").exists()
+        assert_running("sudoku","mtproto")
+    finally:
+        blocker.terminate()
+        blocker.wait(timeout=10)
     assert runtime("xray","start")["phase"]=="running"
     assert_running(*kinds)
     assert pid("xray")==before["xray"] and pid("mtproto")==before["mtproto"]
