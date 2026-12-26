@@ -86,6 +86,9 @@ class Handler(BaseHTTPRequestHandler):
             observed.append("redirect")
             self.send_response(302)
             self.send_header("Location","https://release-assets.githubusercontent.com"+asset_path)
+            # Curl/OpenSSL in Ubuntu 22.04 requires an explicitly framed
+            # empty redirect body rather than reading to a TLS EOF.
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
         if host == "release-assets.githubusercontent.com" and path == asset_path:
