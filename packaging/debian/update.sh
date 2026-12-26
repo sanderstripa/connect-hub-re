@@ -15,7 +15,7 @@ pkg= hash= previous= prev_hash=
 usage() {
     echo 'Usage: update.sh --package NEXT.deb --sha256 HASH [--rollback-package INSTALLED.deb --rollback-sha256 HASH]'
     echo 'Optional explicit rollback is required for legacy installs without a current package cache.'
-    echo 'Debian 13 amd64, fresh-install alpha only. Stops only connect-hub-re, never the older Connect Hub.'
+    echo 'Isolated Debian 13 and standard-support Ubuntu LTS, amd64/arm64 candidates. Advanced HTTPS/private topology: Debian 13 amd64 only.'
 }
 die() { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
 while (($#)); do
@@ -41,7 +41,13 @@ fi
 ((EUID == 0)) || die "обновление нужно запустить от root"
 # shellcheck disable=SC1091
 . /etc/os-release
-[[ $ID == debian && $VERSION_ID == 13 && $(dpkg --print-architecture) == amd64 ]] || die "нужна Debian 13 amd64"
+arch=$(dpkg --print-architecture)
+case "$ID:$VERSION_ID:$arch" in
+    debian:13:amd64|debian:13:arm64|ubuntu:22.04:amd64|ubuntu:22.04:arm64|ubuntu:24.04:amd64|ubuntu:24.04:arm64|ubuntu:26.04:amd64|ubuntu:26.04:arm64) ;;
+    *) die "unsupported candidate OS or architecture" ;;
+esac
+advanced_platform=0
+if [[ $ID == debian && $VERSION_ID == 13 && $arch == amd64 ]]; then advanced_platform=1; fi
 [[ -d /run/systemd/system ]] || die "systemd не запущен"
 for required in curl sha256sum flock runuser; do command -v "$required" >/dev/null || die "нет команды $required"; done
 exec 9>/run/lock/connect-hub-re-install.lock
@@ -187,6 +193,12 @@ file=${active#"$state/"}
 if ((primary_xray)); then primary_units+=(xray); fi
 if ((primary_sudoku)); then primary_units+=(sudoku); fi
 if ((primary_mtproto)); then primary_units+=(mtproto); fi
+if ((!advanced_platform)); then
+    [[ $origin == "http://127.0.0.1:$port" && -z $panel_dropins &&
+        $private_mode$hy2$tuic$worker_mode$tuic_worker$vless$trojan$vmess$urls$grpc == 0000000000 &&
+        $engine == "$primary_xray" ]] ||
+        die "only standard isolated candidate upgrades are supported on this platform"
+fi
 ca=()
 owned_file() {
     [[ -f $1 && ! -L $1 && $(stat -c '%u:%a' "$1") == "$2" ]]
@@ -755,8 +767,8 @@ install -m 0600 -- "$previous" "$tx/previous.deb"
 printf '%s  %s\n%s  %s\n' "${hash,,}" "$tx/next.deb" "${prev_hash,,}" "$tx/previous.deb" |
     sha256sum -c --status || die "контрольные суммы не совпали"
 for candidate in "$tx/next.deb" "$tx/previous.deb"; do
-    [[ $(dpkg-deb -f "$candidate" Package) == "$name" && $(dpkg-deb -f "$candidate" Architecture) == amd64 ]] ||
-        die "это не пакет Connect Hub RE amd64"
+    [[ $(dpkg-deb -f "$candidate" Package) == "$name" && $(dpkg-deb -f "$candidate" Architecture) == "$arch" ]] ||
+        die "это не нативный пакет Connect Hub RE для $arch"
 done
 for candidate in "$tx/next.deb" "$tx/previous.deb"; do
     if ((${#primary_units[@]})); then

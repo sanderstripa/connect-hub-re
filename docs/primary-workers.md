@@ -66,13 +66,15 @@ server before testing and review.
 - The worker journal stores credentials by necessity. It is not a substitute
   for a transactional, generation-aware database design or encrypted backups.
 - Candidate update tooling now accepts the standard isolated primary flags
-  on Debian 13 amd64, only when every configured worker is authenticated idle.
+  on Debian 13 and standard-support Ubuntu LTS amd64/arm64 candidates, only
+  when every configured worker is authenticated idle.
   It protects the transaction with a persistent root maintenance marker, denies
   panel API requests except health and refuses new worker activation, rechecks
   idle after stopping the panel, preserves exact core and unit identities, and
   retains the prior package/database on failure. If rollback cannot be proved,
   maintenance remains blocked pending operator recovery. The new isolated
-  upgrade/rollback fixture must pass in CI. Fresh candidate installs provision identities but do not enable the workers.
+  upgrade/rollback fixture passed on Debian 13 amd64 (run 51968218868).
+  The expanded native upgrade matrix must still pass. Fresh candidate installs provision identities but do not enable the workers.
   A root operator of a stopped, standard isolated candidate can explicitly run
   `/usr/lib/connect-hub-re/setup-primary-worker.sh KIND FILE SHA256` for Xray
   or MTProto; Sudoku also requires `--allow-sudoku-wildcard`. The file and

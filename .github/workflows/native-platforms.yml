@@ -48,7 +48,7 @@ jobs:
           - runner: ubuntu-22.04-arm
             architecture: arm64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -72,6 +72,20 @@ jobs:
           test "$(dpkg-deb -f "$file" Architecture)" = "${{ matrix.architecture }}"
           test "$(dpkg-deb --fsys-tarfile "$file" | tar -xOf - ./usr/share/connect-hub-re/BUILD_SOURCE)" = "$GITHUB_SHA"
           (cd out && sha256sum --strict -c SHA256SUMS)
+      - name: Prepare native exact-source upgrade and forced-failure fixtures
+        run: |
+          set -Eeuo pipefail
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
+          file="out/connect-hub-re_${{ matrix.architecture }}.deb"
+          version=$(dpkg-deb -f "$file" Version)
+          dpkg-deb -R "$file" "$stage/before"
+          sed -i 's/^Version:.*/Version: 0.1.0~alpha1+git000000000000/' "$stage/before/DEBIAN/control"
+          dpkg-deb --root-owner-group --build "$stage/before" out/fixture-primary-before.deb
+          dpkg-deb -R "$file" "$stage/broken"
+          sed -i "s/^Version:.*/Version: $version+testfailed/" "$stage/broken/DEBIAN/control"
+          rm -- "$stage/broken/usr/share/connect-hub-re/web/index.html"
+          dpkg-deb --root-owner-group --build "$stage/broken" out/fixture-broken.deb
       - name: Exercise actual packaged systemd service across standard-support Linux platforms
         run: |
           set -Eeuo pipefail
@@ -108,6 +122,19 @@ jobs:
               -e CONNECT_HUB_RE_CI_PACKAGE="/package/connect-hub-re_${{ matrix.architecture }}.deb" \
               "$box" python3 /packaging/installer-smoke.py
             docker exec "$box" /usr/lib/connect-hub-re/provision-primary-accounts.sh
+            docker rm -f "$box"
+            # Fresh native previous-package installation, then successful
+            # isolated primary upgrade and forced rollback with exact data.
+            docker run -d --name "$box" --privileged --cgroupns=private --network none \
+              --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" \
+              -v "$PWD/packaging/debian:/packaging:ro" "$image" /sbin/init
+            for i in {1..30}; do
+              docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
+              sleep 1
+            done
+            docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_PACKAGE=/package/fixture-primary-before.deb "$box" python3 /packaging/installer-smoke.py
+            docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_TEST_PRIMARY_UPDATE=1 \
+              -e CONNECT_HUB_RE_CI_PACKAGE="/package/connect-hub-re_${{ matrix.architecture }}.deb" "$box" python3 /packaging/update-smoke.py
             docker rm -f "$box"
             trap - EXIT
             echo "::endgroup::"

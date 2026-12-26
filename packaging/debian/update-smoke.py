@@ -1,4 +1,4 @@
-"""Prove upgrade and automatic rollback on a disposable Debian systemd host."""
+"""Prove upgrade and automatic rollback on a disposable supported systemd host."""
 import hashlib
 import http.cookiejar
 import json
@@ -17,7 +17,7 @@ service = "connect-hub-re.service"
 base = Path("/var/lib/connect-hub-re")
 primary_test = os.getenv("CONNECT_HUB_RE_CI_TEST_PRIMARY_UPDATE") == "1"
 old_package = Path("/package/fixture-primary-before.deb" if primary_test else "/package/fixture-before.deb")
-new_package = Path("/package/connect-hub-re_amd64.deb")
+new_package = Path(os.getenv("CONNECT_HUB_RE_CI_PACKAGE", "/package/connect-hub-re_amd64.deb"))
 bad_package = Path("/package/fixture-broken.deb")
 env = Path("/etc/connect-hub-re/environment")
 old_data = base / "connect-hub.sqlite"
@@ -162,4 +162,4 @@ verify_primary(session())
 assert verify_archive(new_package) == new_pointer
 print("Installed Debian package cache: root-only exact archive, invalid pointer refusal, implicit rollback and retained prior package verified")
 assert Path("/etc/connect-hub/fixture").read_text() == "original deployment fixture"
-print("Debian 13 systemd: checksum rejection, retained-data upgrade, forced-start failure and automatic rollback succeeded")
+print(f"Native {subprocess.check_output(['dpkg', '--print-architecture'], text=True).strip()} systemd: checksum rejection, retained-data upgrade, forced-start failure and automatic rollback succeeded")

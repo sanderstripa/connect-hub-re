@@ -22,7 +22,11 @@ verified candidate files rather than publishing a release. An earlier candidate
 server compilation succeeded but browser post-processing failed because the
 prebuilt wasm-bindgen executable required glibc 2.38; the separate common
 browser build avoids that build-tool dependency on the ARM64 server host.
-The restructured workflow subsequently passed both native package matrices on the four standard-support target Linux systems (run 51964588814). The expanded worker setup matrix still requires acceptance. On run 51967692162, ARM64 completed setup on Debian 13 and Ubuntu 22.04/24.04, then the Ubuntu 26.04 fixture supplied a symbolic link rather than the required regular executable. The fixture now resolves the source path; production input checks remain strict. This is not a
+The restructured workflow subsequently passed both native package matrices on the four standard-support target Linux systems (run 51964588814). The expanded worker setup matrix still requires acceptance. On run 51967692162, ARM64 completed setup on Debian 13 and Ubuntu 22.04/24.04, then the Ubuntu 26.04 fixture supplied a symbolic link rather than the required regular executable. The fixture now resolves the source path; production input checks remain strict.
+The updated workflow adds an exact-native source package upgrade and a
+forced-failure rollback fixture on every target OS/architecture. Advanced HTTPS
+and private-network upgrade paths remain gated to Debian 13 amd64; other
+platforms accept only the standard isolated topology pending further tests. This is not a
 claim that the public bootstrap, guided HTTPS installer, update transaction, HTTPS
 setup, or protocol-specific binary downloads are compatible on every
 platform. Their architecture-specific assets, hashes and integration tests

@@ -92,9 +92,12 @@ It is not a release announcement. The current published source version remains
   verifies exact packaged units and preserved core bytes, and confirms the
   previous package and database after a forced candidate failure.
 - CI now includes a disposable three-controller candidate upgrade/rollback
-  fixture with inert executables. Additional OS/architecture upgrade tests,
-  active generation maintenance, and HTTPS/private topology are not yet
-  accepted.
+  fixture with inert executables. The Debian 13 amd64 three-controller
+  upgrade and forced rollback step passed in run 51968218868.
+  The isolated updater now recognizes Debian 13 and standard-support Ubuntu
+  LTS on both amd64 and arm64; the expanded native matrix must pass.
+  Active generation maintenance and advanced HTTPS/private topology remain
+  separate gates.
 
 ## Simultaneous controller acceptance checkpoint
 
