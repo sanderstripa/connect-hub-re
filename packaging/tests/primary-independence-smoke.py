@@ -83,7 +83,21 @@ try:
     for index,(kind,core) in enumerate(zip(kinds,cores),1):
         flag=kind.upper()
         binflag="TELEMT" if kind=="mtproto" else flag
-        copy(core,app/kind,0o755)
+        if kind=="xray":
+            copy(core,app/"xray-real",0o755)
+            write(app/kind,'''#!/usr/bin/python3
+import json,os,sys
+args=sys.argv[1:]
+if "run" in args and "-test" not in args and "-config" in args:
+    with open(args[args.index("-config")+1]) as source:
+        configuration=json.load(source)
+    if any(u.get("id")=="1fedcd9e-f468-4964-b413-5412282124b2" for i in configuration.get("inbounds",[]) for u in i.get("settings",{}).get("users",[])):
+        sys.exit(1)
+real="/usr/lib/connect-hub-re/xray-real"
+os.execv(real,[real,*args])
+''',0o755)
+        else:
+            copy(core,app/kind,0o755)
         copy(repo/f"packaging/debian/{accounts[index]}.service",files[index],0o644)
         drops[index].mkdir()
         write(drops[index]/"fixture.conf","[Service]\nPrivateNetwork=yes\n",0o644)
@@ -162,6 +176,23 @@ try:
     assert runtime("xray","start")["phase"]=="running"
     assert_running(*kinds)
     assert pid("xray")==before["xray"] and pid("mtproto")==before["mtproto"]
+    apply_path=f'/api/v1/connections/{xray_record["id"]}/clients/apply'
+    # Valid candidate that the synthetic wrapper rejects only on real start.
+    # Previous generation must resume; the added record remains disabled.
+    failed=request(apply_path,{"client_id":None,"draft":{"name":"failed fixture","enabled":True,"credentials":{"id":"1fedcd9e-f468-4964-b413-5412282124b2"}}})
+    assert failed["rolled_back"] and not failed["saved_enabled"] and not failed["restart_needed"], failed
+    assert request(f'/api/v1/connections/{xray_record["id"]}/clients/{failed["client_id"]}')["enabled"] is False
+    assert_running(*kinds)
+    # Successful create followed by credential replacement while active.
+    added=request(apply_path,{"client_id":None,"draft":{"name":"live add","enabled":True,"credentials":{"id":"dce210b5-706e-4495-8dae-31a73422d0ac"}}})
+    assert added["saved_enabled"] and not added["rolled_back"] and not added["restart_needed"], added
+    changed=request(apply_path,{"client_id":added["client_id"],"draft":{"name":"live replace","enabled":True,"credentials":{"id":"bc4d681a-655d-4ed1-ba71-e4461ad587ce"}}})
+    assert changed["client_id"]==added["client_id"] and changed["saved_enabled"] and not changed["restart_needed"], changed
+    updated=request(f'/api/v1/connections/{xray_record["id"]}/clients/{changed["client_id"]}')
+    assert updated["credentials"]["id"]=="bc4d681a-655d-4ed1-ba71-e4461ad587ce"
+    result=request(f'/api/v1/connections/{xray_record["id"]}/clients/{changed["client_id"]}/revoke',{})
+    assert result["restarted"] and not result["restart_needed"],result
+    assert_running(*kinds)
     first=records["xray"][1]
     result=request(f'/api/v1/connections/{xray_record["id"]}/clients/{first["id"]}/revoke',{})
     assert result["client_id"]==first["id"] and result["restarted"] and not result["restart_needed"], result

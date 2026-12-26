@@ -134,6 +134,23 @@ It is not a release announcement. The current published source version remains
   two active keys and then the final key. CI must still confirm the active
   revocation path and storage parity.
 
+## Explicit scoped key application checkpoint
+
+- Added a separately confirmed, authenticated key create/replace operation.
+  In the supported dedicated topology the panel validates the exact candidate
+  before durable Stop, uses a scoped compare-and-swap for replacement and
+  confirms the committed desired identity before Start. On additive startup
+  failure it can disable only the newly added key and restore the old exact
+  desired generation; replacement never restores old credentials. Lost
+  responses and unverified restart are reported separately.
+- Ordinary stopped-scope key creation and replacement continue to work.
+  SQLite API and persistence tests passed locally, and a PostgreSQL and
+  real simultaneous-core failure-injection test are wired into CI. The
+  expanded test checks both successful application and additive rollback.
+- Updated the installed HTTPS integration fixture to verify sanitized
+  fixed-category Xray diagnostic messages instead of raw engine text.
+  The older assertion failed at precisely this boundary in run 51968218868.
+
 ## Required before 1.0.5 can be considered complete
 
 | Acceptance area | Remaining work |

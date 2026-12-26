@@ -1064,6 +1064,13 @@ impl WorkerClient {
             _ => Err("unexpected worker reconciliation response".into()),
         }
     }
+    pub(crate) fn snapshot_identity(&self,snapshot:&Rows,policy:Option<&XrayNetworkPolicy>)->Result<[u8;32]> {
+        fingerprint(self.kind,&selected_rows(self.kind,snapshot)?,policy,self.publication.as_ref())
+    }
+    pub(crate) async fn desired_identity(&self,db:&crate::data::Store)->Result<[u8;32]> {
+        let (snapshot,policy)=crate::data::runtime_snapshot_with_policy(db,self.is_xray()).await.map_err(|_|"cannot read desired configuration")?;
+        self.snapshot_identity(&snapshot,policy.as_ref())
+    }
     pub(crate) async fn validate_snapshot(&self,snapshot:&Rows,policy:Option<XrayNetworkPolicy>)->Result<()> {
         let rows=selected_rows(self.kind,snapshot)?;
         match self.call(Request::Action{action:RuntimeAction::Validate,rows,policy}).await? {

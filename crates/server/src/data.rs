@@ -311,6 +311,28 @@ pub async fn update_client(
     }
     get_client(db, connection, id).await
 }
+/// Save the exact prevalidated candidate, using internally allocated IDs
+/// and a full row compare-and-swap for replacement. No caller-supplied SQL.
+pub async fn save_client_candidate(db:&Store,candidate:&Client,previous:Option<&Client>)->Result<(),StoreError>{
+    candidate.config.validate()?;
+    let draft=&candidate.config;
+    let affected=if let Some(old)=previous {
+        if old.id!=candidate.id||old.connection_id!=candidate.connection_id||old.created_at!=candidate.created_at {
+            return Err(StoreError::Conflict);
+        }
+        let prior=&old.config;
+        with_pool!(db,|pool|sqlx::query("UPDATE clients SET name=$1, enabled=$2, quota_bytes=$3, expires_at=$4, credentials=$5, updated_at=$6 WHERE connection_id=$7 AND id=$8 AND updated_at=$9 AND created_at=$10 AND name=$11 AND enabled=$12 AND quota_bytes IS NOT DISTINCT FROM $13 AND expires_at IS NOT DISTINCT FROM $14 AND credentials=$15")
+            .bind(&draft.name).bind(draft.enabled).bind(draft.quota_bytes).bind(draft.expires_at).bind(draft.credentials.to_string()).bind(candidate.updated_at).bind(&candidate.connection_id).bind(&candidate.id)
+            .bind(old.updated_at).bind(old.created_at).bind(&prior.name).bind(prior.enabled).bind(prior.quota_bytes).bind(prior.expires_at).bind(prior.credentials.to_string())
+            .execute(pool).await.map(|r|r.rows_affected()))?
+    } else {
+        with_pool!(db,|pool|sqlx::query("INSERT INTO clients (id, connection_id, name, enabled, quota_bytes, expires_at, credentials, created_at, updated_at) SELECT $1,id,$2,$3,$4,$5,$6,$7,$8 FROM connections WHERE id=$9")
+            .bind(&candidate.id).bind(&draft.name).bind(draft.enabled).bind(draft.quota_bytes).bind(draft.expires_at).bind(draft.credentials.to_string()).bind(candidate.created_at).bind(candidate.updated_at).bind(&candidate.connection_id)
+            .execute(pool).await.map(|r|r.rows_affected()))?
+    };
+    if affected==1 {Ok(())} else {Err(StoreError::Conflict)}
+}
+
 /// Revocation changes only the enabled bit; it never replaces credentials
 /// from a stale draft. Both backends enforce the connection scope.
 pub async fn revoke_client(db:&Store,connection:&str,id:&str)->Result<(),StoreError>{

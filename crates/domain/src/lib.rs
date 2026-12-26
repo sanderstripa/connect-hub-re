@@ -260,6 +260,22 @@ pub struct RuntimeStatus {
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeAction { Validate, Start, Stop, Restart }
 
+/// Explicit candidate application; ordinary CRUD retains the stopped-scope guard.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientApplyRequest {
+    pub client_id: Option<String>,
+    pub draft: ClientDraft,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientApplyResult {
+    pub client_id: String,
+    pub saved_enabled: bool,
+    pub rolled_back: bool,
+    pub restart_needed: bool,
+    pub runtime: Option<RuntimeStatus>,
+}
+
 /// A committed key revocation never rolls back the disabled credential.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientRevocation {

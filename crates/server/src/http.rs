@@ -89,6 +89,17 @@ impl Engines {
             _=>false,
         }
     }
+    #[cfg(target_os="linux")]
+    async fn isolated_primary(&self,protocol:connect_hub_domain::Protocol)->Option<crate::primary_worker::WorkerClient>{
+        use connect_hub_domain::Protocol::*;
+        if !self.isolated_dedicated(protocol,false).await{return None;}
+        match protocol{
+            Vless|Vmess|Trojan|Shadowsocks|Socks|Http=>self.xray.lock().await.remote_worker(),
+            Sudoku=>self.sudoku.lock().await.remote_worker(),
+            Mtproto=>self.mtproto.lock().await.remote_worker(),
+            _=>None,
+        }
+    }
     // Call while holding an exclusive configuration lease. No engine lock
     // may be held by the caller, because this checks each engine in turn.
     async fn running(&self) -> bool {
@@ -485,6 +496,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
             "/connections/{id}/clients",
             get(clients).post(client_create),
         )
+        .route("/connections/{id}/clients/apply",post(client_apply).layer(DefaultBodyLimit::max(131072)))
         .route("/connections/{id}/clients/{client}/revoke",post(client_revoke))
         .route(
             "/connections/{id}/clients/{client}",
@@ -911,6 +923,96 @@ async fn client_update(
     guard_connection_write(&s,Some(&old),None).await?;
     Ok(Json(data::update_client(&s.db, &id, &client, input).await?))
 }
+/// Apply an explicitly confirmed enabled key candidate without affecting
+/// unrelated cores. Old credentials are never restored after a replacement
+/// has committed. An additive failure may disable just the newly added key
+/// and recover an exactly matching old desired generation.
+async fn client_apply(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(connection):Path<String>,
+    Json(input):Json<connect_hub_domain::ClientApplyRequest>)->Result<Json<connect_hub_domain::ClientApplyResult>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    let task=tokio::spawn(async move{
+        use connect_hub_domain::{ClientApplyResult,RuntimePhase};
+        let _lease=s.configuration.write().await;
+        let record=data::get_connection(&s.db,&connection).await?;
+        let previous=match input.client_id.as_deref(){
+            Some(id)=>Some(data::get_client(&s.db,&connection,id).await?),
+            None=>None,
+        };
+        let mut draft=input.draft;
+        draft.validate().map_err(data::StoreError::Validation)?;
+        draft.name=draft.name.trim().into();
+        if !draft.enabled {
+            return Err(ApiError(StatusCode::BAD_REQUEST,"use explicit key revocation to disable a key, or ordinary stopped-scope editing".into()));
+        }
+        let now=crate::now();
+        let candidate=Client{id:previous.as_ref().map(|c|c.id.clone()).unwrap_or_else(||uuid::Uuid::new_v4().to_string()),
+            connection_id:connection.clone(),config:draft,created_at:previous.as_ref().map(|c|c.created_at).unwrap_or(now),updated_at:now};
+        #[cfg(target_os="linux")]
+        if let Some(worker)=s.runtime.isolated_primary(record.config.protocol).await {
+            let conflict=|e:String|ApiError(StatusCode::CONFLICT,e);
+            worker.reconcile(&s.db).await.map_err(conflict)?;
+            let before=worker.status().await.map_err(conflict)?;
+            if before.phase==RuntimePhase::Running {
+                let (mut prospective,policy)=data::runtime_snapshot_with_policy(&s.db,worker.is_xray()).await?;
+                let before_identity=worker.snapshot_identity(&prospective,policy.as_ref()).map_err(conflict)?;
+                let clients=&mut prospective.iter_mut().find(|(r,_)|r.id==connection).ok_or(data::StoreError::NotFound)?.1;
+                if let Some(old)=&previous {
+                    let current=clients.iter_mut().find(|c|c.id==old.id).ok_or(data::StoreError::NotFound)?;
+                    if current!=old{return Err(data::StoreError::Conflict.into());}
+                    *current=candidate.clone();
+                } else {clients.push(candidate.clone());}
+                let expected=worker.snapshot_identity(&prospective,policy.as_ref()).map_err(conflict)?;
+                worker.validate_snapshot(&prospective,policy).await.map_err(conflict)?;
+                let stopped=worker.action(&s.db,RuntimeAction::Stop).await.map_err(conflict)?;
+                if stopped.phase!=RuntimePhase::Stopped||stopped.active_connections!=0 {
+                    return Err(ApiError(StatusCode::CONFLICT,"prior generation not confirmed stopped; candidate not committed".into()));
+                }
+                data::save_client_candidate(&s.db,&candidate,previous.as_ref()).await?;
+                let mut rolled_back=false;
+                let mut saved_enabled=true;
+                let mut observed=RuntimeStatus{phase:RuntimePhase::Failed,active_connections:0,started_at:None,message:Some("candidate committed; desired state or worker status could not be verified".into())};
+                if worker.desired_identity(&s.db).await.ok()==Some(expected) {
+                    if let Ok(status)=worker.action(&s.db,RuntimeAction::Start).await {
+                        observed=status;
+                    } else if let Ok(status)=worker.status().await {
+                        observed=status;
+                        if observed.phase==RuntimePhase::Running {
+                            // A lost response is not a failed apply if the
+                            // worker proves the current committed generation.
+                            if worker.reconcile(&s.db).await.is_err() {
+                                observed=RuntimeStatus{phase:RuntimePhase::Failed,active_connections:0,started_at:None,message:Some("candidate result unknown".into())};
+                            } else {
+                                observed=worker.status().await.unwrap_or(RuntimeStatus{phase:RuntimePhase::Failed,active_connections:0,started_at:None,message:Some("candidate result unknown".into())});
+                            }
+                        } else if previous.is_none() {
+                            // Only additive rollback is automatic. Disable
+                            // the new record, keep its audit identity, and
+                            // recover only the exact old desired set.
+                            if worker.action(&s.db,RuntimeAction::Stop).await.is_ok_and(|s|s.phase==RuntimePhase::Stopped&&s.active_connections==0)
+                                && data::get_client(&s.db,&connection,&candidate.id).await.is_ok_and(|row|row==candidate)
+                                && data::revoke_client(&s.db,&connection,&candidate.id).await.is_ok() {
+                                rolled_back=true;saved_enabled=false;
+                                if worker.desired_identity(&s.db).await.ok()==Some(before_identity) {
+                                    observed=worker.action(&s.db,RuntimeAction::Start).await.unwrap_or_else(|_|RuntimeStatus{phase:RuntimePhase::Failed,active_connections:0,started_at:None,message:Some("new key disabled; previous generation recovery unconfirmed".into())});
+                                } else {observed=RuntimeStatus{phase:RuntimePhase::Stopped,active_connections:0,started_at:None,message:Some("new key disabled; desired configuration changed".into())};}
+                            }
+                        }
+                    }
+                }
+                return Ok(ClientApplyResult{client_id:candidate.id,saved_enabled,rolled_back,
+                    restart_needed:observed.phase!=RuntimePhase::Running,runtime:Some(observed)});
+            }
+            if before.phase!=RuntimePhase::Stopped {
+                return Err(ApiError(StatusCode::CONFLICT,"stop or recover the dedicated worker before applying a key".into()));
+            }
+        }
+        guard_connection_write(&s,Some(&record),None).await?;
+        data::save_client_candidate(&s.db,&candidate,previous.as_ref()).await?;
+        Ok::<_,ApiError>(ClientApplyResult{client_id:candidate.id,saved_enabled:true,rolled_back:false,restart_needed:false,runtime:None})
+    });
+    Ok(Json(task.await.map_err(|_|ApiError::internal())??))
+}
+
 /// Explicit revocation is irreversible with respect to the enabled bit:
 /// invalidate the old committed generation before saving the disabled key.
 /// If the replacement fails, keep the desired revocation and stop safely,
@@ -919,18 +1021,12 @@ async fn client_revoke(State(s):State<Arc<AppState>>,headers:HeaderMap,
     Path((connection,id)):Path<(String,String)>)->Result<Json<connect_hub_domain::ClientRevocation>,ApiError>{
     authorize_write(&s,&headers).await?;
     let task=tokio::spawn(async move{
-        use connect_hub_domain::{ClientRevocation,Protocol,RuntimePhase};
+        use connect_hub_domain::{ClientRevocation,RuntimePhase};
         let _lease=s.configuration.write().await;
         let record=data::get_connection(&s.db,&connection).await?;
         let current=data::get_client(&s.db,&connection,&id).await?;
         #[cfg(target_os="linux")]
-        if s.runtime.isolated_dedicated(record.config.protocol,false).await {
-            let worker=match record.config.protocol {
-                Protocol::Vless|Protocol::Vmess|Protocol::Trojan|Protocol::Shadowsocks|Protocol::Socks|Protocol::Http=>s.runtime.xray.lock().await.remote_worker(),
-                Protocol::Sudoku=>s.runtime.sudoku.lock().await.remote_worker(),
-                Protocol::Mtproto=>s.runtime.mtproto.lock().await.remote_worker(),
-                _=>None,
-            }.ok_or_else(||ApiError(StatusCode::CONFLICT,"dedicated worker unavailable".into()))?;
+        if let Some(worker)=s.runtime.isolated_primary(record.config.protocol).await {
             let before=worker.status().await.map_err(|e|ApiError(StatusCode::CONFLICT,e))?;
             let was_running=before.phase==RuntimePhase::Running;
             if !current.config.enabled {

@@ -21,7 +21,7 @@ mod security;
 mod xray_usage;
 use settings::{Settings, SettingsSection, Theme};
 use connect_hub_domain::{
-    ForwardStats, Hy2Credentials, Hy2Profile, Hy2ProfileRequest, Hy2UserStats, AwgCredentials, AwgPeerStats, AwgProfile, AwgProfileRequest, Client, ClientDraft, ClientRevocation, Connection, ConnectionDraft, Identity, LoginRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, Protocol, RuntimeAction, RuntimeStatus, RuntimePhase, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKey, SudokuDeviceKeyRequest, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
+    ForwardStats, Hy2Credentials, Hy2Profile, Hy2ProfileRequest, Hy2UserStats, AwgCredentials, AwgPeerStats, AwgProfile, AwgProfileRequest, Client, ClientDraft, ClientRevocation, ClientApplyRequest, ClientApplyResult, Connection, ConnectionDraft, Identity, LoginRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, Protocol, RuntimeAction, RuntimeStatus, RuntimePhase, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKey, SudokuDeviceKeyRequest, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
 };
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
@@ -344,7 +344,7 @@ fn Connections(initial_all_keys:bool,search_target:RwSignal<Option<(String,Optio
           let is_hy2=list.get_untracked().iter().any(|r|&r.id==id&&r.config.protocol==Protocol::Hysteria2);
           let is_wg=list.get_untracked().iter().any(|r|&r.id==id&&r.config.protocol==Protocol::Wireguard);
           let client_protocol=list.get_untracked().iter().find(|r|&r.id==id).map(|r|r.config.protocol);
-          view!{<ClientEditor value editor=client_editor reload is_sudoku is_mtproto is_tuic is_awg is_hy2 is_wg client_protocol/>}
+          view!{<ClientEditor value editor=client_editor reload parent_error=error is_sudoku is_mtproto is_tuic is_awg is_hy2 is_wg client_protocol/>}
       })}
       {move||export_editor.get().map(|(client,proto)|view!{<ExportEditor client proto editor=export_editor/>})}
       {move||profile_editor.get().map(|client|{let proto=list.get_untracked().iter().find(|r|r.id==client.connection_id).map(|r|r.config.protocol);match proto{Some(Protocol::Wireguard)=>view!{<WgProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Hysteria2)=>view!{<Hy2ProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Amneziawg)=>view!{<AwgProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Tuic)=>view!{<TuicProfileEditor client editor=profile_editor/>}.into_any(),Some(Protocol::Mtproto)=>view!{<MtprotoProfileEditor client editor=profile_editor/>}.into_any(),_=>view!{<ProfileEditor client editor=profile_editor/>}.into_any()}})}
@@ -498,6 +498,7 @@ fn ClientEditor(
     value: ClientEdit,
     editor: RwSignal<Option<ClientEdit>>,
     reload: RwSignal<u64>,
+    parent_error: RwSignal<String>,
     is_sudoku:bool,
     is_mtproto:bool,
     is_tuic:bool,
@@ -540,7 +541,9 @@ fn ClientEditor(
         RwSignal::new(serde_json::to_string_pretty(&initial.credentials).unwrap_or_default());
     let error = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
-    view! {<div class="overlay"><form class="card modal" on:submit=move|event|{event.prevent_default();if busy.get_untracked(){return;}let draft=(||->Result<ClientDraft,String>{fn number(s:String)->Result<Option<i64>,String>{if s.trim().is_empty(){Ok(None)}else{s.parse::<i64>().map(Some).map_err(|_|"Некорректное число".into())}}let draft=ClientDraft{name:name.get_untracked(),enabled:enabled.get_untracked(),quota_bytes:number(quota.get_untracked())?,expires_at:number(expires.get_untracked())?,credentials:serde_json::from_str(&credentials.get_untracked()).map_err(|e|e.to_string())?};draft.validate().map_err(|e|e.to_string())?;Ok(draft)})();match draft{Err(e)=>error.set(e),Ok(draft)=>{let path=format!("/connections/{connection}/clients");let id=id.clone();busy.set(true);spawn_local(async move{let result:Result<Client,String>=if let Some(id)=id{api::put(&format!("{path}/{id}"),&draft).await}else{api::post(&path,&draft).await};match result{Ok(_)=>{editor.set(None);reload.update(|n|*n+=1);},Err(e)=>error.set(e)}busy.set(false);});}}}>
+    let apply = RwSignal::new(false);
+    let can_apply=client_protocol.is_some_and(|p|matches!(p,Protocol::Vless|Protocol::Vmess|Protocol::Trojan|Protocol::Shadowsocks|Protocol::Socks|Protocol::Http|Protocol::Sudoku|Protocol::Mtproto));
+    view! {<div class="overlay"><form class="card modal" on:submit=move|event|{event.prevent_default();if busy.get_untracked(){return;}let draft=(||->Result<ClientDraft,String>{fn number(s:String)->Result<Option<i64>,String>{if s.trim().is_empty(){Ok(None)}else{s.parse::<i64>().map(Some).map_err(|_|"Некорректное число".into())}}let draft=ClientDraft{name:name.get_untracked(),enabled:enabled.get_untracked(),quota_bytes:number(quota.get_untracked())?,expires_at:number(expires.get_untracked())?,credentials:serde_json::from_str(&credentials.get_untracked()).map_err(|e|e.to_string())?};draft.validate().map_err(|e|e.to_string())?;Ok(draft)})();match draft{Err(e)=>error.set(e),Ok(draft)=>{let path=format!("/connections/{connection}/clients");let id=id.clone();let live=can_apply&&apply.get_untracked()&&draft.enabled;if live&&!confirm("Применить ключ с возможным перезапуском выбранного ядра?"){return;}busy.set(true);spawn_local(async move{if live{match api::post::<ClientApplyResult,_>(&format!("{path}/apply"),&ClientApplyRequest{client_id:id,draft}).await{Ok(result)=>{editor.set(None);reload.update(|n|*n+=1);parent_error.set(if result.rolled_back{if result.restart_needed{"Новый ключ отключён после ошибки применения; восстановление ядра не подтверждено.".into()}else{"Новый ключ отключён после ошибки применения; прежняя конфигурация восстановлена.".into()}}else if result.restart_needed{"Ключ сохранён, но работа ядра не подтверждена. Проверьте состояние ядра.".into()}else{String::new()});},Err(e)=>error.set(e)}busy.set(false);return;}let result:Result<Client,String>=if let Some(id)=id{api::put(&format!("{path}/{id}"),&draft).await}else{api::post(&path,&draft).await};match result{Ok(_)=>{editor.set(None);reload.update(|n|*n+=1);},Err(e)=>error.set(e)}busy.set(false);});}}}>
       <h2>"Конфигурация клиента"</h2><label>"Название"<input required prop:value=move||name.get() on:input=move|e|name.set(event_target_value(&e))/></label><label class="check"><input type="checkbox" prop:checked=move||enabled.get() on:change=move|e|enabled.set(event_target_checked(&e))/>"Включён"</label>
       <label>"Лимит, байт (необязательно)"<input type="number" min="0" prop:value=move||quota.get() on:input=move|e|quota.set(event_target_value(&e))/></label><label>"Истечение, Unix-время (необязательно)"<input type="number" min="0" prop:value=move||expires.get() on:input=move|e|expires.set(event_target_value(&e))/></label>
       {if is_sudoku{Some(view!{
@@ -653,6 +656,7 @@ fn ClientEditor(
         }>"Создать UUID и пароль TUIC"</button>
       })}else{None}}
       <config_controls::CredentialControls raw=credentials protocol=client_protocol/><details class="advanced-config"><summary>"Дополнительные учётные данные (JSON)"</summary><label>"Учетные данные (JSON)"<textarea data-advanced-json="credentials" rows="5" prop:value=move||credentials.get() on:input=move|e|credentials.set(event_target_value(&e))></textarea></label></details><p class="error" role="alert">{move||error.get()}</p>
+      {can_apply.then(||view!{<label class="check"><input type="checkbox" disabled=move||busy.get()||!enabled.get() prop:checked=move||apply.get()&&enabled.get() on:change=move|e|apply.set(event_target_checked(&e))/>"Применить к запущенному ядру"</label>})}
       <div class="actions"><button type="button" disabled=move||busy.get() on:click=move|_|editor.set(None)>"Отмена"</button><button class="primary" disabled=move||busy.get()>"Сохранить"</button></div>
     </form></div>}
 }

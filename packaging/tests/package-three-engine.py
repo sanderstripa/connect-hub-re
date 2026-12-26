@@ -169,7 +169,14 @@ if phase=="prepare":
         journal=api("/dashboard/logs")
         if any(l.get("source")=="Xray" for l in journal["lines"]):break
         time.sleep(0.5)
-    assert any(l.get("source")=="Xray" and ("Xray " in l["message"] or "[Warning]" in l["message"]) for l in journal["lines"]), journal
+    # Core output is now classified, never returned as a raw log line.
+    allowed_xray_messages = {
+        "Xray: core reported a warning", "Xray: core reported an error",
+        "Xray: listener address already in use", "Xray: operating system denied access",
+        "Xray: listener address unavailable", "Xray startup failed: core rejected runtime initialization",
+    }
+    core_lines = [l for l in journal["lines"] if l.get("source") == "Xray"]
+    assert core_lines and all(l["message"] in allowed_xray_messages for l in core_lines), journal
 
     configure(b"",prompt=False);unchanged()
     assert api("/runtime/xray")["phase"]=="running"

@@ -223,6 +223,14 @@ async fn postgres_copy_api_runtime_and_reopen(){
     let links:Value=body(response).await;
     let native=connect_hub_server::mtproto::profile(&sub_c,&sub_p,&connect_hub_domain::MtprotoProfileRequest{server_host:"example.test".into()},connect_hub_server::now()).unwrap().link+"\n";
     assert!(links["data"].as_str()==Some(native.as_str()),"export must preserve native link");
+    let apply_path=format!("/api/v1/connections/{}/clients/apply",sub_c.id);
+    let mut replacement=sub_p.config.clone();
+    replacement.name="replacement".into();
+    let resp=call(&app,"POST",&apply_path,Some(&cookie),Some(ORIGIN),Some(json!({"client_id":sub_p.id,"draft":replacement}))).await;
+    assert_eq!(resp.status(),StatusCode::OK);
+    let applied:connect_hub_domain::ClientApplyResult=body(resp).await;
+    assert_eq!(applied.client_id,sub_p.id);
+    assert_eq!(data::get_client(&pg,&sub_c.id,&sub_p.id).await.unwrap().config.name,"replacement");
     let revoke_path=format!("/api/v1/connections/{}/clients/{}/revoke",sub_c.id,sub_p.id);
     let response=call(&app,"POST",&revoke_path,Some(&cookie),Some(ORIGIN),None).await;
     assert_eq!(response.status(),StatusCode::OK);

@@ -77,6 +77,29 @@ fn connection(name: &str) -> Value {
 }
 
 #[tokio::test]
+async fn explicit_client_apply_saves_exact_scoped_candidate_when_stopped() {
+    let (_directory,app,db)=app().await;
+    let cookie=login(&app).await;
+    let record=data::create_connection(&db,serde_json::from_value(connection("apply")).unwrap()).await.unwrap();
+    let path=format!("/api/v1/connections/{}/clients/apply",record.id);
+    let input=json!({"client_id":null,"draft":{"name":" initial ","enabled":true,"credentials":{"id":"synthetic"},"quota_bytes":123}});
+    assert_eq!(call(&app,"POST",&path,None,Some(ORIGIN),Some(input.clone())).await.status(),StatusCode::UNAUTHORIZED);
+    let result:connect_hub_domain::ClientApplyResult=body(call(&app,"POST",&path,Some(&cookie),Some(ORIGIN),Some(input)).await).await;
+    assert!(result.saved_enabled&&!result.rolled_back&&!result.restart_needed);
+    let old=data::get_client(&db,&record.id,&result.client_id).await.unwrap();
+    assert_eq!(old.config.name,"initial");
+    let mut changed=old.clone();
+    changed.config.name="replacement".into();
+    data::save_client_candidate(&db,&changed,Some(&old)).await.unwrap();
+    assert!(data::save_client_candidate(&db,&old,Some(&old)).await.is_err());
+    let update=json!({"client_id":old.id,"draft":{"name":" final ","enabled":true,"credentials":{"id":"new-synthetic"}}});
+    let result:connect_hub_domain::ClientApplyResult=body(call(&app,"POST",&path,Some(&cookie),Some(ORIGIN),Some(update)).await).await;
+    let current=data::get_client(&db,&record.id,&result.client_id).await.unwrap();
+    assert_eq!(current.config.name,"final");
+    assert_eq!(current.config.credentials["id"],"new-synthetic");
+}
+
+#[tokio::test]
 async fn explicit_client_revocation_is_authenticated_scoped_and_preserves_credentials() {
     let (_directory, app, db)=app().await;
     let cookie=login(&app).await;

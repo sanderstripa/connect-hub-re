@@ -52,8 +52,15 @@ server before testing and review.
   invalid or startup fails, the key stays revoked and the UI reports that
   restart is unconfirmed. Revoking the final eligible client leaves the
   controller stopped. A repeated request reconciles an already-disabled key
-  instead of needlessly restarting a matching generation. General arbitrary
-  live editing/rollback and coordinated offline restore remain gates.
+  instead of needlessly restarting a matching generation. An explicitly confirmed key application can validate an enabled
+  candidate, durably stop the controller and commit an exact scoped create or
+  compare-and-swap replacement. If additive startup fails, the new key may
+  remain disabled and the previous exact desired set may be restored.
+  Replacement never automatically restores old credentials. A failure to
+  confirm durable Stop prevents committing the candidate; a database failure
+  after Stop otherwise leaves the core stopped. The operation is limited to
+  the isolated dedicated topology. General connection/policy live editing
+  and coordinated offline restore remain gates.
 - Recovery is bounded to three attempts. Timed credentials can be restored
   after a worker-only restart when the persisted Linux boot identifier and
   elapsed boot clock prove continuity with the last observed wall time.
