@@ -402,8 +402,8 @@ impl Runtime {
     }
     pub(crate) async fn observed_status(&mut self)->RuntimeStatus{
         #[cfg(target_os="linux")]
-        if let Some(worker)=&self.worker{return worker.status().await.unwrap_or_else(|_|RuntimeStatus{
-            phase:RuntimePhase::Failed,active_connections:0,started_at:None,message:Some("dedicated Xray worker unavailable; state unknown".into())});}
+        if let Some(worker)=&self.worker{return worker.status().await.unwrap_or_else(|error|RuntimeStatus{
+            phase:RuntimePhase::Failed,active_connections:0,started_at:None,message:Some(format!("dedicated Xray worker unavailable; state unknown: {error}"))});}
         self.status()
     }
     pub(crate) async fn running_or_unknown(&mut self)->bool{

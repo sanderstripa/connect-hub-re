@@ -816,6 +816,42 @@ mod tests {
         vec![(r, vec![c])]
     }
     #[test]
+    fn typed_handshake_and_status_roundtrip() {
+        let request = serde_json::to_vec(&Request::Describe {}).unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<Request>(&request).unwrap(),
+            Request::Describe {}
+        ));
+        let reply = Reply::Description {
+            binary: "/usr/lib/connect-hub-re/core".into(),
+            publication: None,
+            allow_sudoku_wildcard: true,
+        };
+        let encoded = serde_json::to_vec(&reply).unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<Reply>(&encoded).unwrap(),
+            Reply::Description {
+                allow_sudoku_wildcard: true,
+                publication: None,
+                ..
+            }
+        ));
+        let reply = Reply::Status(RuntimeStatus {
+            phase: RuntimePhase::Stopped,
+            active_connections: 0,
+            started_at: None,
+            message: None,
+        });
+        let encoded = serde_json::to_vec(&reply).unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<Reply>(&encoded).unwrap(),
+            Reply::Status(RuntimeStatus {
+                phase: RuntimePhase::Stopped,
+                ..
+            })
+        ));
+    }
+    #[test]
     fn scope_and_atomic_intent() {
         let dir = tempfile::tempdir().unwrap();
         let journal = Journal {

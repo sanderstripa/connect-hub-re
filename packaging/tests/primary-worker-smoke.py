@@ -108,6 +108,8 @@ try:
     systemctl("start",name)
     wait_for(lambda: login().get("username")=="fixture","panel login")
     path=f"/api/v1/runtime/{kind}"
+    observed=request(path)
+    assert observed["phase"]=="stopped", f"initial worker status: {observed}"
     if kind=="xray":
         protocol,listen,settings,credentials="socks","127.0.0.1",{},{"username":"fixture","password":"fixture-password"}
     elif kind=="sudoku":
@@ -149,6 +151,9 @@ try:
     wait_for(lambda: request(path)["phase"]=="stopped","explicit stop remains stopped")
     assert not (Path("/var/lib")/worker/"intent.json").exists()
     print(f"{kind}: actual systemd ownership, panel restart, worker restart, crash recovery and explicit stop verified")
+except Exception:
+    subprocess.run(["journalctl","-u",name,"-u",worker,"--no-pager","-n","100"],check=False)
+    raise
 finally:
     for unit in (name, worker):
         subprocess.run(["systemctl","stop",unit],check=False)
