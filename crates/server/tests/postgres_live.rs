@@ -101,20 +101,13 @@ async fn postgres_copy_api_runtime_and_reopen(){
     assert_eq!(call(&source_app,"PUT","/api/v1/network/xray-policy",Some(&source_cookie),Some(ORIGIN),Some(policy.clone())).await.status(),StatusCode::OK);
     let before_with_policy=data::runtime_snapshot_with_policy(&sqlite,true).await.unwrap();
     let before=before_with_policy.0.clone();
-    // Stop the fixture panel and close its pool before taking the byte
-    // baseline: the host-history sampler can otherwise commit between the
-    // checkpoint and pool shutdown. Flush using a separate owned connection
-    // after pool closure, not via a pool shared with the background sampler.
+    // Copy an actual consistent offline backup, never the active WAL file:
+    // the overview sampler can write to the live fixture until shutdown.
+    let backup=tempfile::Builder::new().prefix("copy-fixture-").suffix(".sqlite").tempfile_in(dir.path()).unwrap();
+    sqlx::query("VACUUM INTO ?1").bind(backup.path().to_str().unwrap()).execute(sqlite.sqlite().unwrap()).await.unwrap();
     drop(source_app);
     sqlite.close().await;
-    {
-        use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
-        let opts = SqliteConnectOptions::new().filename(&source).create_if_missing(false);
-        let mut closed_fixture = SqliteConnection::connect_with(&opts).await.unwrap();
-        let checkpoint:(i64,i64,i64)=sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)").fetch_one(&mut closed_fixture).await.unwrap();
-        assert_eq!(checkpoint.0,0,"fixture WAL checkpoint was busy");
-        closed_fixture.close().await.unwrap();
-    }
+    let source=backup.path().to_path_buf();
     let original=std::fs::read(&source).unwrap();
 
     // Force a destination insert failure after administrators and connection rows
