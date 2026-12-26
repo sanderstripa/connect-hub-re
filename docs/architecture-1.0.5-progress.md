@@ -151,6 +151,21 @@ It is not a release announcement. The current published source version remains
   fixed-category Xray diagnostic messages instead of raw engine text.
   The older assertion failed at precisely this boundary in run 51968218868.
 
+## Native real core test checkpoint
+
+- Official release metadata run 51970941694 independently confirmed the
+  previous amd64 archives and obtained the ARM64 archive SHA-256 digests for
+  Xray v26.11.9, Sudoku v0.5.2-2 and Telemt 3.5.17. The new download helper
+  pins those exact assets, verifies the digests before extraction, and checks
+  the native executable architecture. The official latest stable Xray was
+  v26.12.22 at this check; that is not the previously validated candidate.
+- A separate native workflow compiles exact-source protocol test executables
+  and runs them as an unprivileged user in loopback-only Debian 13,
+  Ubuntu 22.04, 24.04 and 26.04 guests on each CPU architecture. It also
+  exercises the actual combined systemd controllers in separate disposable
+  guests. Results are pending; real Telegram production services and every
+  third-party client application are not part of this test.
+
 ## Required before 1.0.5 can be considered complete
 
 | Acceptance area | Remaining work |

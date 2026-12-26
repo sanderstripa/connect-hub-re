@@ -1,0 +1,83 @@
+name: Native primary core traffic candidates
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'packaging/tests/fetch-primary-test-cores.sh'
+      - 'packaging/tests/primary-independence-smoke.py'
+      - 'packaging/debian/**'
+      - '.github/workflows/primary-native-live.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-live:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            architecture: amd64
+          - runner: ubuntu-22.04-arm
+            architecture: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      - name: Pin and verify official native core archives
+        run: bash packaging/tests/fetch-primary-test-cores.sh "${{ matrix.architecture }}" "$PWD/verified-cores"
+      - name: Build exact-source native client-protocol test harnesses
+        run: |
+          set -Eeuo pipefail
+          mkdir native-tests
+          cargo test --locked -p connect-hub-server --test xray_live --test sudoku_live --test mtproto_live --no-run --message-format=json > "$RUNNER_TEMP/native-test-binaries.json"
+          for test in xray_live sudoku_live mtproto_live; do
+            path=$(jq -er --arg name "$test" 'select(.reason=="compiler-artifact" and .target.name==$name and .executable!=null)|.executable' "$RUNNER_TEMP/native-test-binaries.json")
+            install -m 755 "$path" "native-tests/$test"
+          done
+          cargo build --locked -p connect-hub-server
+          install -m 755 target/debug/connect-hub native-tests/connect-hub
+          git diff --exit-code -- Cargo.lock
+      - name: Prove actual traffic and independent controller lifecycle on each native OS
+        run: |
+          set -Eeuo pipefail
+          for base in debian:13-slim ubuntu:22.04 ubuntu:24.04 ubuntu:26.04; do
+            echo "::group::${base} ${{ matrix.architecture }}"
+            image=re-primary-native-live
+            box=re-primary-native-lifecycle
+            docker build --build-arg BASE="$base" -t "$image" - <<'DOCKER'
+          ARG BASE
+          FROM ${BASE}
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd-sysv libgcc-s1 passwd curl util-linux ca-certificates iproute2 python3 openssl && rm -rf /var/lib/apt/lists/*
+          DOCKER
+            # The network namespace contains only loopback; the test traffic
+            # never reaches external clients or Telegram data centers.
+            docker run --rm --network none --user 65534:65534 -e HOME=/tmp -v "$PWD/verified-cores:/cores:ro" -v "$PWD/native-tests:/tests:ro" \
+              -e CONNECT_HUB_XRAY_TEST_BINARY=/cores/xray/xray \
+              -e CONNECT_HUB_SUDOKU_TEST_BINARY=/cores/sudoku \
+              -e CONNECT_HUB_TELEMT_TEST_BINARY=/cores/telemt \
+              "$image" sh -ec 'for test in xray_live sudoku_live mtproto_live; do /tests/"$test" --ignored --test-threads=1; done'
+            # The separately privileged disposable guest tests the real
+            # systemd units, not an inert executable or a mocked supervisor.
+            docker run -d --name "$box" --privileged --cgroupns=private --network none --tmpfs /run --tmpfs /run/lock \
+              -v "$PWD/verified-cores:/cores:ro" -v "$PWD/native-tests:/tests:ro" -v "$PWD/packaging:/source/packaging:ro" "$image" /sbin/init
+            trap 'docker exec "$box" journalctl --no-pager -n 100 || true; docker rm -f "$box" || true' EXIT
+            for i in {1..30}; do
+              docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
+              sleep 1
+            done
+            docker exec -e CONNECT_HUB_DISPOSABLE_CI=1 "$box" python3 /source/packaging/tests/primary-independence-smoke.py /tests/connect-hub /cores/xray/xray /cores/sudoku /cores/telemt
+            docker rm -f "$box"
+            trap - EXIT
+            echo "::endgroup::"
+          done
