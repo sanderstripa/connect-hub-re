@@ -134,6 +134,7 @@ jobs:
           trap 'rm -rf "$stage"; docker logs re-update-test || true; docker rm -f re-update-test || true' EXIT
           dpkg-deb -R out/connect-hub-re_amd64.deb "$stage/before"
           sed -i 's/^Version:.*/Version: 0.1.0~alpha1+git000000000000/' "$stage/before/DEBIAN/control"
+          dpkg-deb --root-owner-group --build "$stage/before" out/fixture-primary-before.deb
           sed -i -e '/^Environment=CONNECT_HUB_DATABASE=/d' -e 's@connect-hub serve@connect-hub --database /var/lib/connect-hub-re/connect-hub.sqlite serve@' \
             "$stage/before/usr/lib/systemd/system/connect-hub-re.service"
           dpkg-deb --root-owner-group --build "$stage/before" out/fixture-before.deb
@@ -154,6 +155,20 @@ jobs:
             docker exec re-update-test journalctl -u connect-hub-re.service --no-pager || true
             exit 1
           fi
+      - name: Verify isolated three-controller package upgrade and rollback
+        run: |
+          set -Eeuo pipefail
+          box=re-primary-update-test
+          trap 'docker exec "$box" journalctl -u connect-hub-re.service -u connect-hub-re-xray.service -u connect-hub-re-sudoku.service -u connect-hub-re-mtproto.service --no-pager || true; docker rm -f "$box" || true' EXIT
+          docker run -d --name "$box" --privileged --cgroupns=private --network none \
+            --tmpfs /run --tmpfs /run/lock -v "$PWD/out:/package:ro" \
+            -v "$PWD/packaging/debian:/packaging:ro" connect-hub-re-test /sbin/init
+          for i in {1..20}; do
+            docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_PACKAGE=/package/fixture-primary-before.deb "$box" python3 /packaging/installer-smoke.py
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_TEST_PRIMARY_UPDATE=1 "$box" python3 /packaging/update-smoke.py
       - name: Verify the exact published 1.0.3 to 1.0.4 guided HTTPS upgrade and rollback
         run: |
           curl -fsSL --retry 2 https://github.com/sanderstripa/connect-hub-re/releases/download/v1.0.3/connect-hub-re_amd64.deb -o out/fixture-before.deb

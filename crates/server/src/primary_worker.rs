@@ -644,6 +644,9 @@ impl Supervisor {
                     self.configuration_mismatch = false;
                     return self.durable_stop().await.map(Reply::Status);
                 }
+                if maintenance() && !matches!(action, RuntimeAction::Validate) {
+                    return Err("primary worker package maintenance is active".into());
+                }
                 if !allowed(self.kind, &rows) || (self.kind == Kind::Xray) != policy.is_some() {
                     return Err("invalid worker candidate scope".into());
                 }
@@ -878,6 +881,15 @@ pub async fn serve(
     drop(listener);
     drop(guard);
     Ok(())
+}
+
+/// Root-only persistent maintenance marker; errors fail closed.
+pub(crate) fn maintenance() -> bool {
+    match std::fs::symlink_metadata("/etc/connect-hub-re/primary-maintenance") {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
 }
 
 /// Root-managed maintenance runs this as the panel account. Identity,

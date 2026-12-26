@@ -366,6 +366,16 @@ pub fn start_primary_reconciliation(state: &Arc<AppState>, xray: bool, sudoku: b
         });
     }
 }
+#[cfg(target_os="linux")]
+async fn primary_maintenance_gate(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    if crate::primary_worker::maintenance() &&
+        !(request.method() == axum::http::Method::GET &&
+          matches!(request.uri().path(), "/health" | "/api/v1/health")) {
+        return ApiError(StatusCode::SERVICE_UNAVAILABLE, "primary worker package maintenance is active".into()).into_response();
+    }
+    next.run(request).await
+}
+
 pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
     arm_observed_usage(&state);
     let api = Router::new()
@@ -477,6 +487,8 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
             get(client_get).put(client_update).delete(client_delete),
         )
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "endpoint not found".into()) });
+    #[cfg(target_os="linux")]
+    let api = api.layer(axum::middleware::from_fn(primary_maintenance_gate));
     let app = Router::new().nest("/api/v1", api).with_state(state);
     let app = if let Some(dir) = ui_dir {
         app.fallback_service(ServeDir::new(dir))

@@ -107,6 +107,11 @@ done
 
 # Only the installer-managed environment declaration, not arbitrary shell code.
 port= origin= active=$state/connect-hub.sqlite seen_db=0
+primary_xray=0 primary_sudoku=0 primary_sudoku_binary=0 primary_mtproto=0 primary_telemt_binary=0 primary_wildcard=0
+primary_units=()
+primary_frozen=0
+primary_marker=$config_dir/primary-maintenance
+[[ ! -e $primary_marker && ! -L $primary_marker ]] || die "primary maintenance already active; inspect recovery first"
 engine=0 vless=0 trojan=0 vmess=0 urls=0 grpc=0 hy2=0 worker_mode=0 tuic=0 tuic_worker=0
 while IFS= read -r line || [[ -n $line ]]; do
     case $line in
@@ -123,6 +128,24 @@ while IFS= read -r line || [[ -n $line ]]; do
         CONNECT_HUB_XRAY_BINARY=/usr/lib/connect-hub-re/xray)
             ((engine == 0)) || die "повторяющийся параметр Xray"
             engine=1 ;;
+        CONNECT_HUB_XRAY_WORKER=true)
+            ((primary_xray == 0)) || die "duplicate Xray worker"
+            primary_xray=1 ;;
+        CONNECT_HUB_SUDOKU_BINARY=/usr/lib/connect-hub-re/sudoku)
+            ((primary_sudoku_binary == 0)) || die "duplicate Sudoku binary"
+            primary_sudoku_binary=1 ;;
+        CONNECT_HUB_SUDOKU_WORKER=true)
+            ((primary_sudoku == 0)) || die "duplicate Sudoku worker"
+            primary_sudoku=1 ;;
+        CONNECT_HUB_ALLOW_SUDOKU_WILDCARD=true)
+            ((primary_wildcard == 0)) || die "duplicate Sudoku acknowledgement"
+            primary_wildcard=1 ;;
+        CONNECT_HUB_TELEMT_BINARY=/usr/lib/connect-hub-re/telemt)
+            ((primary_telemt_binary == 0)) || die "duplicate Telemt binary"
+            primary_telemt_binary=1 ;;
+        CONNECT_HUB_MTPROTO_WORKER=true)
+            ((primary_mtproto == 0)) || die "duplicate MTProto worker"
+            primary_mtproto=1 ;;
         CONNECT_HUB_XRAY_PUBLISHED_WS=true)
             ((vless == 0)) || die "повторяющийся параметр VLESS"
             vless=1 ;;
@@ -159,6 +182,11 @@ done <"$config"
 file=${active#"$state/"}
 [[ $active == "$state/$file" && $file =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*\.sqlite$ && -f $active && ! -L $active ]] || die "не найден отдельный SQLite RE"
 ((!tuic_worker || (worker_mode && !hy2 && !tuic))) || die "отдельная служба TUIC требует проверенной совместной конфигурации"
+(((!primary_xray || engine) && primary_sudoku == primary_sudoku_binary && primary_sudoku == primary_wildcard && primary_mtproto == primary_telemt_binary)) ||
+    die "inconsistent dedicated primary configuration"
+if ((primary_xray)); then primary_units+=(xray); fi
+if ((primary_sudoku)); then primary_units+=(sudoku); fi
+if ((primary_mtproto)); then primary_units+=(mtproto); fi
 ca=()
 owned_file() {
     [[ -f $1 && ! -L $1 && $(stat -c '%u:%a' "$1") == "$2" ]]
@@ -406,8 +434,58 @@ worker_idle() {
            $(cat "/sys/fs/cgroup$cg/cgroup.procs") == "$main" ]] || return 1
     done
 }
+# Root configuration and exact core bytes must survive both upgrade and
+# rollback. Only the standard isolated topology is supported here.
+primary_spec() {
+    case "$1" in
+      xray) primary_core=xray; primary_args=; primary_hash=b271cd520cbd970f4dad69792aa0acf186e8ced7681f52c37ac92d56d6853f77 ;;
+      sudoku) primary_core=sudoku; primary_args=--allow-sudoku-wildcard; primary_hash=91e2d9a7031c02aa05b939112dbab529f0237a6ad844e39ccecb35781def6caa ;;
+      mtproto) primary_core=telemt; primary_args=; primary_hash=58f605ebed603c3a623200d86c5e950547fbcde5e0bdfffdb7f8e93f411577ad ;;
+      *) return 1 ;;
+    esac
+    primary_binary=/usr/lib/$name/$primary_core
+    primary_unit=$name-$1.service
+}
+primary_files() {
+    local kind file
+    for kind in "${primary_units[@]}"; do
+        primary_spec "$kind" || return 1
+        file=/usr/lib/systemd/system/$primary_unit
+        known_dropin "$file" "$primary_hash" &&
+          owned_file "$primary_binary" 0:755 &&
+          owned_file "$config_dir/primary-$kind" 0:600 &&
+          cmp -s "$config_dir/primary-$kind" <(printf 'ENGINE_BINARY=%s\nENGINE_ARGS=%s\n' "$primary_binary" "$primary_args") || return 1
+        sha256sum "$file" "$primary_binary" "$config_dir/primary-$kind" || return 1
+        id "$name-$kind" || return 1
+    done
+}
+primary_idle() {
+    local kind
+    for kind in "${primary_units[@]}"; do
+        primary_spec "$kind" || return 1
+        [[ $(systemctl show -p FragmentPath --value "$primary_unit" | xargs -r readlink -f) == /usr/lib/systemd/system/$primary_unit &&
+           -z $(systemctl show -p DropInPaths --value "$primary_unit") &&
+           $(systemctl is-enabled "$primary_unit") == enabled ]] || return 1
+        systemctl is-active --quiet "$primary_unit" || return 1
+        local args=()
+        if [[ -n $primary_args ]]; then args+=("$primary_args"); fi
+        runuser -u "$name" -- env -i PATH=/usr/bin:/bin "$bin" check-primary-worker "$kind" --binary "$primary_binary" "${args[@]}" >/dev/null || return 1
+        [[ ! -e /var/lib/$name-$kind/intent.json && ! -L /var/lib/$name-$kind/intent.json ]] || return 1
+    done
+}
+primary_fingerprint=$(primary_files) || die "unknown primary worker configuration"
+primary_unchanged() {
+    local actual
+    actual=$(primary_files) || return 1
+    [[ $actual == "$primary_fingerprint" ]]
+}
 if [[ $origin == "http://127.0.0.1:$port" ]]; then
-    [[ $engine$vless$trojan$vmess$urls$grpc$worker_mode == 0000000 ]] || die "нестандартная настройка локальной службы"
+    [[ $engine == "$primary_xray" && $vless$trojan$vmess$urls$grpc$worker_mode == 000000 ]] || die "нестандартная настройка локальной службы"
+    if ((${#primary_units[@]})); then
+        ((private_mode == 0 && hy2 == 0 && tuic == 0 && tuic_worker == 0)) &&
+          known_dropin /usr/lib/systemd/system/connect-hub-re.service 50458bb311ad8bd019308ccd86f4bff6270c09074329b722631437acf3a2f9cf &&
+          primary_idle || die "stop all dedicated primary cores before isolated update"
+    fi
     ((hy2 + tuic <= 1)) || die "одновременные локальные TUIC и Hysteria2 не поддерживаются"
     if ((tuic)); then
         [[ $panel_dropins == "$tuic_dropin" ]] && check_tuic_loaded && check_tuic_deployment && tuic_idle ||
@@ -423,6 +501,7 @@ if [[ $origin == "http://127.0.0.1:$port" ]]; then
     fi
 elif [[ $origin =~ ^https://([a-z0-9.-]+):([1-9][0-9]{3,4})$ ]]; then
     ((hy2 == 0 && tuic == 0)) || die "совместное обновление локальных управляемых ядер и HTTPS пока не поддерживается"
+    ((${#primary_units[@]} == 0)) || die "dedicated primary HTTPS upgrade is not supported"
     https=1
     host=${BASH_REMATCH[1]} public_port=${BASH_REMATCH[2]}
     [[ ${#host} -le 253 && $host =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] &&
@@ -531,7 +610,7 @@ probe() {
         current_geodata=$(geodata_files) || return 1
         [[ $current_geodata == "$geodata_fingerprint" ]] || return 1
     fi
-    worker_ready || return 1
+    worker_ready && primary_unchanged && primary_idle || return 1
     if ((https)); then
         systemctl is-active --quiet "$proxy" || return 1
         health=$(curl --noproxy '*' -fsS --max-time 2 "${ca[@]}" \
@@ -544,6 +623,10 @@ stop_panel() {
     systemctl stop "$service" || return 1
     if ((worker_mode)); then systemctl stop "$worker" || return 1; fi
     if ((tuic_worker)); then systemctl stop "$tw" || return 1; fi
+    local kind
+    for kind in "${primary_units[@]}"; do
+        systemctl stop "$name-$kind.service" || return 1
+    done
 }
 reset_start_budget() {
     local unit=$1 loaded diagnostic
@@ -565,10 +648,13 @@ start_panel() {
     if ((https)); then units+=("$proxy"); fi
     if ((worker_mode)); then units+=("$worker"); fi
     if ((tuic_worker)); then units+=("$tw"); fi
-    local unit
+    local unit kind
+    for kind in "${primary_units[@]}"; do units+=("$name-$kind.service"); done
     for unit in "${units[@]}"; do reset_start_budget "$unit" || return 1; done
     if ((worker_mode)); then systemctl start "$worker" || return 1; fi
     if ((tuic_worker)); then systemctl start "$tw" || return 1; fi
+    for kind in "${primary_units[@]}"; do systemctl start "$name-$kind.service" || return 1; done
+    primary_unchanged && primary_idle || return 1
     systemctl start "$service" || return 1
     if ((https)); then systemctl start "$proxy" || return 1; fi
 }
@@ -619,6 +705,14 @@ recover() {
     trap '' HUP INT TERM
     if [[ $phase == prepare ]]; then
         rm -rf -- "$tx"
+    elif [[ $phase == quiescing ]]; then
+        # The panel was stopped but no worker/package/DB change occurred.
+        # A core that was activated just before maintenance must stay running.
+        if reset_start_budget "$service" && systemctl start "$service"; then
+            rm -rf -- "$tx"
+        else
+            result=2
+        fi
     elif [[ $phase == updating ]]; then
         echo 'Обновление не прошло. Восстанавливаю предыдущий пакет и его базу.' >&2
         if stop_panel &&
@@ -634,6 +728,13 @@ recover() {
         else
             printf 'Автоматический откат не подтверждён. Пакеты и конфигурация сохранены: %s\n' "$tx" >&2
             result=2
+        fi
+    fi
+    if ((primary_frozen)); then
+        if ((result!=2)); then
+            rm -- "$primary_marker" && sync -f "$config_dir" || result=2
+        else
+            printf '%s\n' 'Primary maintenance remains blocked pending operator recovery.' >&2
         fi
     fi
     if ((private_frozen)); then
@@ -656,6 +757,22 @@ printf '%s  %s\n%s  %s\n' "${hash,,}" "$tx/next.deb" "${prev_hash,,}" "$tx/previ
 for candidate in "$tx/next.deb" "$tx/previous.deb"; do
     [[ $(dpkg-deb -f "$candidate" Package) == "$name" && $(dpkg-deb -f "$candidate" Architecture) == amd64 ]] ||
         die "это не пакет Connect Hub RE amd64"
+done
+for candidate in "$tx/next.deb" "$tx/previous.deb"; do
+    if ((${#primary_units[@]})); then
+        hash_panel=$(dpkg-deb --fsys-tarfile "$candidate" | tar -xOf - "./usr/lib/systemd/system/$service" | sha256sum | cut -d' ' -f1) || die "candidate lacks expected panel unit"
+        [[ $hash_panel == 50458bb311ad8bd019308ccd86f4bff6270c09074329b722631437acf3a2f9cf ]] || die "candidate changes isolated panel unit"
+    fi
+    for kind in "${primary_units[@]}"; do
+        primary_spec "$kind"
+        hash_unit=$(dpkg-deb --fsys-tarfile "$candidate" | tar -xOf - "./usr/lib/systemd/system/$primary_unit" | sha256sum | cut -d' ' -f1) || die "candidate lacks expected dedicated unit"
+        [[ $hash_unit == "$primary_hash" ]] || die "candidate changes dedicated unit"
+        listing=$(dpkg-deb --fsys-tarfile "$candidate" | tar -tf -)
+        if grep -Fxq ".${primary_binary}" <<< "$listing" ||
+            grep -Fxq ".$config_dir/primary-$kind" <<< "$listing"; then
+            die "candidate overrides dedicated core or configuration"
+        fi
+    done
 done
 [[ $(dpkg-deb -f "$tx/previous.deb" Version) == "$installed" ]] || die "пакет отката не совпадает с установленной версией"
 next=$(dpkg-deb -f "$tx/next.deb" Version)
@@ -685,6 +802,17 @@ check_private_network || die "политика личной сети измен�
 worker_idle && check_worker_deployment && check_worker_loaded && worker_ready &&
     tuic_idle && check_tuic_deployment && check_tuic_loaded ||
     die "состояние управляемой службы изменилось; обновление отменено"
+if ((${#primary_units[@]})); then
+    # Block new HTTP mutations, including login/session changes; controllers
+    # independently refuse new activation. Drain existing panel requests
+    # before the second idle check. The marker survives process interruption.
+    (set -o noclobber; : >"$primary_marker") || die "primary maintenance already active"
+    primary_frozen=1
+    sync -f "$config_dir"
+    phase=quiescing
+    systemctl stop "$service"
+    primary_unchanged && primary_idle || die "primary work became active during maintenance; no workers changed"
+fi
 phase=updating
 stop_panel
 runuser -u "$name" -- "$bin" --database "$active" backup-db --destination "$new_db"

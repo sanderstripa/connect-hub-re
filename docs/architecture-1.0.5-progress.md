@@ -80,7 +80,21 @@ It is not a release announcement. The current published source version remains
   start-rate limit after deliberately exercising multiple restarts. The test
   now resets the counter between separate operator-maintenance scenarios;
   the production service rate limit is unchanged. The extended fixture must
-  still pass in CI before release.
+  still pass in CI before release. Run 51967692195 subsequently passed all
+  three local primary core jobs, including the extended lifecycle fixture.
+
+## Isolated upgrade checkpoint
+
+- Added an isolated Debian 13 amd64 candidate package upgrade for dedicated
+  controllers with no active generation. A persistent root maintenance marker
+  blocks panel API requests except health and refuses new activation at the
+  controller. The transaction verifies workers are idle after panel shutdown,
+  verifies exact packaged units and preserved core bytes, and confirms the
+  previous package and database after a forced candidate failure.
+- CI now includes a disposable three-controller candidate upgrade/rollback
+  fixture with inert executables. Additional OS/architecture upgrade tests,
+  active generation maintenance, and HTTPS/private topology are not yet
+  accepted.
 
 ## Required before 1.0.5 can be considered complete
 

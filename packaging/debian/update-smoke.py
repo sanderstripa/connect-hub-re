@@ -8,13 +8,15 @@ import sqlite3
 import stat
 import re
 import subprocess
+import urllib.error
 import urllib.request
 
 assert os.getenv("CONNECT_HUB_RE_DISPOSABLE_CI") == "1"
 assert Path("/proc/1/comm").read_text().strip() == "systemd"
 service = "connect-hub-re.service"
 base = Path("/var/lib/connect-hub-re")
-old_package = Path("/package/fixture-before.deb")
+primary_test = os.getenv("CONNECT_HUB_RE_CI_TEST_PRIMARY_UPDATE") == "1"
+old_package = Path("/package/fixture-primary-before.deb" if primary_test else "/package/fixture-before.deb")
 new_package = Path("/package/connect-hub-re_amd64.deb")
 bad_package = Path("/package/fixture-broken.deb")
 env = Path("/etc/connect-hub-re/environment")
@@ -66,9 +68,40 @@ def version(package):
     return subprocess.check_output(["dpkg-deb", "-f", package, "Version"], text=True).strip()
 
 
+if primary_test:
+    source = Path("/usr/bin/true")
+    for kind, args in (("xray",[]),("sudoku",["--allow-sudoku-wildcard"]),("mtproto",[])):
+        subprocess.check_call(["/usr/lib/connect-hub-re/setup-primary-worker.sh",kind,source,checksum(source),*args])
 subprocess.check_call(["systemctl", "enable", "--now", service])
 subprocess.check_call(["curl", "--retry", "5", "--retry-connrefused", "-fsS", origin + "/api/v1/health"])
 opener = session()
+def verify_primary(opener):
+    if not primary_test:
+        return
+    assert not Path("/etc/connect-hub-re/primary-maintenance").exists()
+    for kind in ("xray","sudoku","mtproto"):
+        status = request(opener, f"/api/v1/runtime/{kind}")
+        assert status["phase"] == "stopped" and status["active_connections"] == 0, status
+        assert not (Path("/var/lib")/f"connect-hub-re-{kind}"/"intent.json").exists()
+        subprocess.check_call(["systemctl","is-enabled","--quiet",f"connect-hub-re-{kind}"])
+        subprocess.check_call(["systemctl","is-active","--quiet",f"connect-hub-re-{kind}"])
+
+verify_primary(opener)
+if primary_test:
+    marker=Path("/etc/connect-hub-re/primary-maintenance")
+    marker.touch(mode=0o600)
+    try:
+        try:
+            request(opener,"/api/v1/network/nodes")
+            raise AssertionError("maintenance did not block panel API")
+        except urllib.error.HTTPError as error:
+            assert error.code == 503
+        assert request(opener,"/api/v1/health")["storage"]=="ready"
+        assert update(new_package).returncode != 0
+    finally:
+        marker.unlink()
+    verify_primary(opener)
+
 entry = request(opener, "/api/v1/network/nodes",
     {"name": "retained fixture", "host": "retained.invalid", "port": 443})
 assert "CONNECT_HUB_DATABASE" not in env.read_text()
@@ -111,6 +144,7 @@ active_line = next(line for line in env.read_text().splitlines() if line.startsw
 new_data = Path(active_line.split("=", 1)[1])
 assert new_data != old_data and new_data.is_file()
 assert request(session(), "/api/v1/network/nodes") == [entry]
+verify_primary(session())
 with sqlite3.connect(f"file:{old_data}?mode=ro", uri=True) as db:
     assert db.execute("SELECT id FROM network_nodes").fetchone()[0] == entry["id"]
 
@@ -124,6 +158,7 @@ assert "Предыдущая версия снова отвечает" in failed
 assert env.read_bytes() == saved_env
 assert subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", "connect-hub-re"], text=True) == version(new_package)
 assert request(session(), "/api/v1/network/nodes") == [entry]
+verify_primary(session())
 assert verify_archive(new_package) == new_pointer
 print("Installed Debian package cache: root-only exact archive, invalid pointer refusal, implicit rollback and retained prior package verified")
 assert Path("/etc/connect-hub/fixture").read_text() == "original deployment fixture"

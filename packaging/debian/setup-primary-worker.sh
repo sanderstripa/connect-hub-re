@@ -32,6 +32,7 @@ for dir in "$app" "$config"; do
     [[ -d $dir ]] && trusted "$dir" 755 || die "unexpected directory $dir"
 done
 [[ -f $envfile ]] && trusted "$envfile" 600 || die 'unexpected panel environment'
+absent "$config/primary-maintenance" || die 'primary maintenance is already active'
 [[ -f $app/connect-hub ]] && trusted "$app/connect-hub" 755 || die 'unexpected panel executable'
 [[ -f $app/provision-primary-accounts.sh ]] && trusted "$app/provision-primary-accounts.sh" 755 || die 'unexpected account helper'
 for path in "$binary" "$worker_env" "/var/lib/$worker" "/run/$worker"; do absent "$path" || die "existing path $path"; done
@@ -54,6 +55,8 @@ while IFS= read -r line || [[ -n $line ]]; do
     [[ ! -v "settings[$key]" ]] || die 'duplicate environment key'
     case "$key:$value" in
       CONNECT_HUB_BIND:127.0.0.1:*|CONNECT_HUB_ORIGIN:http://127.0.0.1:*|CONNECT_HUB_XRAY_BINARY:/usr/lib/connect-hub-re/xray|CONNECT_HUB_SUDOKU_BINARY:/usr/lib/connect-hub-re/sudoku|CONNECT_HUB_TELEMT_BINARY:/usr/lib/connect-hub-re/telemt|CONNECT_HUB_XRAY_WORKER:true|CONNECT_HUB_SUDOKU_WORKER:true|CONNECT_HUB_MTPROTO_WORKER:true|CONNECT_HUB_ALLOW_SUDOKU_WILDCARD:true) ;;
+      CONNECT_HUB_DATABASE:/var/lib/connect-hub-re/*.sqlite)
+        [[ $value =~ ^/var/lib/connect-hub-re/[A-Za-z0-9][A-Za-z0-9_.-]*\.sqlite$ && -f $value && ! -L $value ]] || die 'invalid isolated database path' ;;
       *) die 'not a supported isolated panel environment' ;;
     esac
     settings[$key]=$value

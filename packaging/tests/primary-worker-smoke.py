@@ -85,7 +85,7 @@ try:
         run("useradd","--system","--user-group","--no-create-home","--shell","/usr/sbin/nologin",account)
         created_accounts.append(account)
     app.mkdir(mode=0o755)
-    config.mkdir(mode=0o700)
+    config.mkdir(mode=0o755)
     state.mkdir(mode=0o700)
     run("chown",f"{name}:{name}",str(state))
     copy(binary, app/"connect-hub", 0o755)
