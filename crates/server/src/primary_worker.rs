@@ -929,6 +929,27 @@ pub(crate) fn maintenance() -> bool {
 /// Root-managed maintenance runs this as the panel account. Identity,
 /// configuration, socket ownership and a genuinely stopped worker are
 /// required; a missing/failed controller never counts as idle.
+pub async fn validate_update(kind:Kind,candidate:PathBuf,allow_sudoku_wildcard:bool,publication:Option<PublicationSpec>)->Result<()>{
+    let (_,worker)=accounts(kind.account())?;
+    if euid()!=worker.uid||egid()!=worker.gid{return Err("candidate validation requires dedicated worker account".into())}
+    let candidate=trusted_binary(&candidate)?;
+    let Some(intent)=Journal::trusted(Path::new(kind.state_dir()),worker)?.load(kind)? else{return Ok(())};
+    if intent.publication!=publication{return Err("candidate publication mismatch".into())}
+    let mut engine=match kind{
+        Kind::Sudoku=>Engine::Sudoku(crate::sudoku::SudokuRuntime::new(Some(candidate),allow_sudoku_wildcard)),
+        Kind::Mtproto=>Engine::Mtproto(crate::mtproto::MtprotoRuntime::new(Some(candidate))),
+        Kind::Xray=>{let mut runtime=crate::runtime::Runtime::new(Some(candidate));if let Some(p)=publication{runtime.enable_publication(&p.origin,p.trojan,p.vmess,p.grpc).map_err(|_|"invalid publication")?;}Engine::Xray(runtime)}
+    };
+    engine.action(&intent.rows,intent.policy.as_ref(),RuntimeAction::Validate).await?;
+    Ok(())
+}
+pub async fn check_status(kind:Kind,binary:PathBuf,allow_sudoku_wildcard:bool,publication:Option<PublicationSpec>)->Result<String>{
+    let worker=WorkerClient::connect(kind,&binary,publication,allow_sudoku_wildcard).await?;
+    let status=worker.status().await?;
+    if !matches!(status.phase,RuntimePhase::Running|RuntimePhase::Stopped){return Err("worker health is not confirmed".into())}
+    serde_json::to_string(&(status.phase,status.active_connections)).map_err(|_|"cannot encode worker status".into())
+}
+
 pub async fn check_idle(kind: Kind, binary: PathBuf, allow_sudoku_wildcard: bool, publication: Option<PublicationSpec>) -> Result<()> {
     let worker=WorkerClient::connect(kind,&binary,publication,allow_sudoku_wildcard).await?;
     let status=worker.status().await?;

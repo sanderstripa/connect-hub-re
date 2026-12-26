@@ -112,6 +112,10 @@ enum Command {
         vmess:bool,
         #[arg(long,requires="origin")]
         grpc:bool,
+        #[arg(long)]
+        status_json:bool,
+        #[arg(long,conflicts_with="status_json")]
+        candidate:Option<PathBuf>,
     },
     /// Report this host's health to an explicitly paired HTTPS receiver.
     NodeHeartbeat {
@@ -318,10 +322,9 @@ async fn main() -> anyhow::Result<()> {
             connect_hub_server::primary_worker::serve(kind,binary,allow_sudoku_wildcard,publication).await.map_err(anyhow::Error::msg)?;
         },
         #[cfg(target_os="linux")]
-        Command::CheckPrimaryWorker{kind,binary,allow_sudoku_wildcard,origin,trojan,vmess,grpc}=>{
+        Command::CheckPrimaryWorker{kind,binary,allow_sudoku_wildcard,origin,trojan,vmess,grpc,status_json,candidate}=>{
             let publication=origin.map(|origin|connect_hub_server::primary_worker::PublicationSpec{origin,trojan,vmess,grpc});
-            connect_hub_server::primary_worker::check_idle(kind,binary,allow_sudoku_wildcard,publication).await.map_err(anyhow::Error::msg)?;
-            println!("Dedicated worker authenticated and idle.");
+            if let Some(candidate)=candidate {connect_hub_server::primary_worker::validate_update(kind,candidate,allow_sudoku_wildcard,publication).await.map_err(anyhow::Error::msg)?;} else if status_json { println!("{}",connect_hub_server::primary_worker::check_status(kind,binary,allow_sudoku_wildcard,publication).await.map_err(anyhow::Error::msg)?); } else { connect_hub_server::primary_worker::check_idle(kind,binary,allow_sudoku_wildcard,publication).await.map_err(anyhow::Error::msg)?; println!("Dedicated worker authenticated and idle."); }
         },
         #[cfg(target_os="linux")]
         Command::ServeTuicWorker => connect_hub_server::tuic::worker::serve().await.map_err(anyhow::Error::msg)?,

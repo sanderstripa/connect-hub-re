@@ -151,7 +151,7 @@ pub(crate) fn UpdateCenter(#[prop(default=false)] overview:bool)->impl IntoView{
     let apply_core=move|core:UpdateCore|{
         let Some(generation)=data.get_untracked().and_then(|s|s.generation)else{return;};
         let selected=channel.get_untracked();
-        if confirm("Установить выбранную проверенную версию ядра? Требуется остановить его подключения; панель временно перезапустится."){send(UpdateRequest::Core{generation,core,channel:selected});}
+        if confirm("Установить выбранную проверенную версию ядра? Подключения могут кратковременно прерваться; панель восстановит прежнее состояние автоматически."){send(UpdateRequest::Core{generation,core,channel:selected});}
     };
     let apply=move|action:&'static str|{
         let Some(s)=data.get_untracked()else{return;};

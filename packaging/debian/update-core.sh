@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Called only by the authenticated root update coordinator. Isolated idle workers.
+# Called only by the authenticated root update coordinator. Isolated managed workers.
 set -Eeuo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
@@ -31,11 +31,14 @@ trusted "$unitfile" 644 && [[ $(hash "$unitfile") == "$unit_hash" &&
   -z $(systemctl show -p DropInPaths --value "$unit") && $(systemctl is-enabled "$unit") == enabled ]] || die 'unexpected worker unit'
 systemctl is-active --quiet "$name.service" && systemctl is-active --quiet "$unit" || die 'panel and worker must be running'
 args=(); [[ -z $option ]] || args+=("$option")
-idle(){ runuser -u "$name" -- env -i PATH=/usr/bin:/bin "$app/connect-hub" check-primary-worker "$kind" --binary "$binary" "${args[@]}" >/dev/null &&
- [[ ! -e /var/lib/$name-$kind/intent.json && ! -L /var/lib/$name-$kind/intent.json ]]; }
-idle || die 'stop active connections before updating'
+status(){ runuser -u "$name" -- env -i PATH=/usr/bin:/bin "$app/connect-hub" check-primary-worker "$kind" --binary "$binary" "${args[@]}" --status-json; }
+before=$(status) || die 'worker is not healthy'
+restored(){ for ((i=0;i<30;i++)); do if [[ $(status 2>/dev/null) == "$before" ]]; then return 0; fi; sleep 1; done; return 1; }
 stage=$(mktemp -d "$app/.core-update-$kind.XXXXXXXX")
 published=0 frozen=0 panel_stopped=0 worker_stopped=0 success=0 rollback=0
+journal=/var/lib/$name-$kind/intent.json
+private=$(mktemp -d "$state/.core-recovery-$kind.XXXXXXXX")
+had_intent=0
 cleanup(){
  local rc=$?; trap - EXIT; set +e
  if (( !success )); then
@@ -43,18 +46,21 @@ cleanup(){
      systemctl stop "$unit" || rollback=1
      if (( !rollback )); then
        mv -fT "$stage/original" "$binary" || rollback=1
+       if (( had_intent )); then
+         runuser -u "$name-$kind" -- /usr/bin/bash -c 'set -e; umask 077; tmp=$(mktemp "${1%/*}/.restore.XXXXXXXX"); cat > "$tmp"; mv -fT "$tmp" "$1"' _ "$journal" < "$private/intent" || rollback=1
+       fi
        for f in geoip.dat geosite.dat; do
          if [[ -f $stage/old-$f ]]; then mv -fT "$stage/old-$f" "$app/$f" || rollback=1
          elif [[ -f $stage/new-$f && ! -e $stage/publish-$f ]]; then rm -f "$app/$f" || rollback=1; fi
        done
      fi
    fi
-   if (( worker_stopped && !rollback )); then systemctl start "$unit" && idle || rollback=1; fi
+   if (( worker_stopped && !rollback )); then systemctl start "$unit" && restored || rollback=1; fi
  fi
  if (( frozen && !rollback )); then rm -f "$marker" || rollback=1; fi
  if (( panel_stopped && !rollback )); then systemctl start "$name.service" || rollback=1; fi
- if (( rollback )); then echo "Recovery required: $stage" >&2; exit 1; fi
- rm -rf "$stage"
+ if (( rollback )); then echo "Recovery required: $stage and $private" >&2; exit 1; fi
+ rm -rf "$stage" "$private"
  exit "$rc"
 }
 trap cleanup EXIT
@@ -101,11 +107,11 @@ if [[ $kind == xray ]]; then
       case $f in geoip.dat) pin=283119b5c7679d3cc9a750e1b6da693ecfd42e5d5036b57f0c2d0505f76e36f4;; geosite.dat) pin=daaae9760ab5e687845817967257a6e9883d42ac9c09f4b774a32bd5cb39b4d7;; esac
       actual=$(hash "$app/$f")
       if [[ $actual != "$pin" ]]; then
-        [[ -f $state/core-xray.version && ! -L $state/core-xray.version && $(stat -c %u "$state/core-xray.version") == 0 ]] || die 'custom GeoData'
+        if [[ ! -f $state/core-xray.version || -L $state/core-xray.version || $(stat -c %u "$state/core-xray.version") != 0 ]]; then continue; fi
         read -r old_version old_binary old_geoip old_geosite < "$state/core-xray.version"
-        [[ $old_binary == "$original" ]] || die 'unverified GeoData baseline'
+        [[ $old_binary == "$original" ]] || continue
         expected=$old_geoip; [[ $f != geosite.dat ]] || expected=$old_geosite
-        [[ $actual == "$expected" ]] || die 'custom GeoData'
+        [[ $actual == "$expected" ]] || continue
       fi
       cp -p "$app/$f" "$stage/old-$f"
    fi
@@ -115,22 +121,39 @@ if [[ $kind == xray ]]; then
 fi
 (set -o noclobber; : > "$marker") || die 'maintenance marker conflict'
 frozen=1; sync -f "$config"
+chmod 0711 "$stage"
+if [[ $kind == xray ]]; then
+ for f in geoip.dat geosite.dat; do
+   if [[ -f $stage/publish-$f ]]; then install -m 644 "$stage/publish-$f" "$stage/$f"
+   elif [[ -f $app/$f ]]; then install -m 644 "$app/$f" "$stage/$f"; fi
+ done
+fi
+timeout 45 runuser -u "$name-$kind" -- env -i PATH=/usr/bin:/bin "$app/connect-hub" check-primary-worker "$kind" --binary "$binary" "${args[@]}" --candidate "$stage/new" || die 'candidate rejected current configuration'
 panel_stopped=1; systemctl stop "$name.service"
-idle && [[ $(hash "$binary") == "$original" ]] || die 'worker changed during maintenance'
+[[ $(status) == "$before" && $(hash "$binary") == "$original" ]] || die 'worker changed during maintenance'
 worker_stopped=1; systemctl stop "$unit"
+if [[ -f $journal && ! -L $journal ]]; then
+ runuser -u "$name-$kind" -- /usr/bin/cat "$journal" > "$private/intent"
+ had_intent=1
+elif [[ $before == *running* ]]; then
+ die 'running generation has no recoverable intent'
+fi
 published=1; mv -fT "$stage/new" "$binary"
 if [[ $kind == xray ]]; then
- for f in geoip.dat geosite.dat; do mv -fT "$stage/publish-$f" "$app/$f"; rm "$stage/next-$f"; done
+ for f in geoip.dat geosite.dat; do [[ -f $stage/publish-$f ]] || continue; mv -fT "$stage/publish-$f" "$app/$f"; rm "$stage/next-$f"; done
 fi
 sync -f "$app"
-systemctl start "$unit"; idle || die 'new worker failed readiness'
+systemctl start "$unit"; restored || die 'new worker failed readiness'
 # Execute the upgraded core only as its isolated service account, never root.
 if [[ $kind == xray ]]; then version_arg=version; else version_arg=--version; fi
 reported=$(timeout 10 runuser -u "$name-$kind" -- env -i PATH=/usr/bin:/bin "$binary" "$version_arg" 2>&1) || die 'core version probe failed'
 grep -Fq -- "${version#v}" <<<"$reported" || die 'core version does not match release'
 record=$(mktemp "$state/.core-version.XXXXXXXX")
 if [[ $kind == xray ]]; then
- printf '%s %s %s %s\n' "$version" "$(hash "$binary")" "$(hash "$app/geoip.dat")" "$(hash "$app/geosite.dat")" > "$record"
+ geoip=custom; geosite=custom
+ [[ ! -f $stage/new-geoip.dat ]] || geoip=$(hash "$app/geoip.dat")
+ [[ ! -f $stage/new-geosite.dat ]] || geosite=$(hash "$app/geosite.dat")
+ printf '%s %s %s %s\n' "$version" "$(hash "$binary")" "$geoip" "$geosite" > "$record"
 else
  printf '%s %s\n' "$version" "$(hash "$binary")" > "$record"
 fi
