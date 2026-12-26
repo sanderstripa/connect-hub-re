@@ -1,0 +1,43 @@
+[Unit]
+Description=Connect Hub RE dedicated xray worker
+After=network.target
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=exec
+User=connect-hub-re-xray
+Group=connect-hub-re-xray
+SupplementaryGroups=connect-hub-re
+RuntimeDirectory=connect-hub-re-xray
+RuntimeDirectoryMode=0750
+StateDirectory=connect-hub-re-xray
+StateDirectoryMode=0700
+EnvironmentFile=/etc/connect-hub-re/primary-xray
+ExecStart=/usr/lib/connect-hub-re/connect-hub serve-primary-worker xray --binary ${ENGINE_BINARY} $ENGINE_ARGS
+ExecStartPost=/usr/bin/timeout 20 /bin/sh -c 'while ! test -S /run/connect-hub-re-xray/control.sock || ! stat -c %%a /run/connect-hub-re-xray/control.sock 2>/dev/null | grep -qx 660; do sleep .2; done'
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=25s
+TimeoutStopSec=30s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# The operator's existing host firewall remains authoritative.
+# Do not route proxied connections into reserved private-network ranges.
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4
+IPAddressDeny=::/128 ::ffff:0:0/96 fc00::/7 fe80::/10 ff00::/8
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=100
+
+[Install]
+WantedBy=multi-user.target

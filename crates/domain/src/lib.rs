@@ -554,6 +554,9 @@ pub struct LocalPort {
     pub transport: PortTransport,
     pub address: IpAddr,
     pub port: u16,
+    /// Kernel-reported socket owner UID; absent for configured-only or unknown sockets.
+    #[serde(default)]
+    pub owner_uid: Option<u32>,
 }
 
 /// A declared listener; this is not proof of effective upstream bind behavior.

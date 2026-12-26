@@ -38,6 +38,9 @@ install -m 0755 "$script_dir/setup-tuic-worker.sh" "$root/usr/lib/connect-hub-re
 install -m 0755 "$script_dir/setup-private-network.sh" "$root/usr/lib/connect-hub-re/setup-private-network.sh"
 install -m 0644 "$script_dir/connect-hub-re-hy2.service" "$root/usr/lib/connect-hub-re/connect-hub-re-hy2.service"
 install -m 0644 "$script_dir/connect-hub-re-tuic.service" "$root/usr/lib/connect-hub-re/connect-hub-re-tuic.service"
+for primary in xray sudoku mtproto; do
+    install -m 0644 "$script_dir/connect-hub-re-$primary.service" "$root/usr/lib/systemd/system/connect-hub-re-$primary.service"
+done
 install -m 0755 "$script_dir/update.sh" "$root/usr/lib/connect-hub-re/update.sh"
 while IFS= read -r -d '' asset; do
     relative=${asset#"$web"/}

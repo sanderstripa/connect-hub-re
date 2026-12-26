@@ -1,5 +1,5 @@
 //! Read-only host socket observations and declared-config overlap diagnostics.
-//! No binds, process execution, ownership inference or changes to firewall rules.
+//! No binds, process execution, PID inference or changes to firewall rules.
 use connect_hub_domain::{
     ConfiguredPort, Connection, LocalPort, PortConflict, PortDiagnostics, PortTransport, Protocol,
 };
@@ -50,6 +50,7 @@ fn parse_table(text: &str, transport: PortTransport, ipv6: bool) -> Option<Vec<L
             transport,
             address: address(ip, ipv6)?,
             port,
+            owner_uid: fields.nth(3).and_then(|uid| uid.parse().ok()),
         });
     }
     sockets.sort();
@@ -105,6 +106,7 @@ fn claims(records: &[Connection]) -> Vec<ConfiguredPort> {
                     transport: *transport,
                     address: row.config.listen,
                     port: row.config.port,
+                    owner_uid: None,
                 },
                 transport_known: known,
             });
@@ -225,7 +227,7 @@ mod tests {
     fn parses_socket_tables_and_marks_invalid_tables_unknown() {
         let v4 = format!("{:08X}", u32::from_ne_bytes([127, 0, 0, 1]));
         let table = format!(
-            "sl local_address rem_address st\n0: {v4}:01BB 00000000:0000 0A\n1: {v4}:1234 00000000:0000 01\n"
+            "sl local_address rem_address st\n0: {v4}:01BB 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1234 0 42\n1: {v4}:1234 00000000:0000 01\n"
         );
         let tcp = parse_table(&table, PortTransport::Tcp, false).unwrap();
         assert_eq!(
@@ -233,7 +235,8 @@ mod tests {
             vec![LocalPort {
                 transport: PortTransport::Tcp,
                 address: "127.0.0.1".parse().unwrap(),
-                port: 443
+                port: 443,
+                owner_uid: Some(1234),
             }]
         );
         assert_eq!(

@@ -107,6 +107,10 @@ jobs:
             sudo env CONNECT_HUB_DISPOSABLE_NETWORK_TEST=1 bash packaging/tests/vless-two-hosts.sh \
               target/debug/connect-hub "$RUNNER_TEMP/xray/xray" "$RUNNER_TEMP/caddy-fixture/unpacked/usr/bin/caddy" "$protocol"
           done
+      - name: Verify dedicated xray worker systemd restart and recovery
+        run: |
+          cargo build --locked -p connect-hub-server
+          sudo env CONNECT_HUB_DISPOSABLE_CI=1 python3 packaging/tests/primary-worker-smoke.py xray target/debug/connect-hub "$RUNNER_TEMP/xray/xray"
   local-sudoku:
     runs-on: ubuntu-latest
     steps:
@@ -131,6 +135,10 @@ jobs:
           test_bin=$(jq -r 'select(.reason=="compiler-artifact" and .target.name=="sudoku_live" and .executable!=null)|.executable' "$RUNNER_TEMP/sudoku-tests.json")
           test -x "$test_bin"
           sudo unshare --net -- sh -c 'ip link set lo up; exec runuser -u "$SUDO_USER" -- env CONNECT_HUB_SUDOKU_TEST_BINARY="$1" "$2" --ignored --test-threads=1' sh "$CONNECT_HUB_SUDOKU_TEST_BINARY" "$test_bin"
+      - name: Verify dedicated sudoku worker systemd restart and recovery
+        run: |
+          cargo build --locked -p connect-hub-server
+          sudo env CONNECT_HUB_DISPOSABLE_CI=1 python3 packaging/tests/primary-worker-smoke.py sudoku target/debug/connect-hub "$CONNECT_HUB_SUDOKU_TEST_BINARY"
   local-mtproto:
     runs-on: ubuntu-latest
     steps:
@@ -154,6 +162,10 @@ jobs:
           test_bin=$(jq -r 'select(.reason=="compiler-artifact" and .target.name=="mtproto_live" and .executable!=null)|.executable' "$RUNNER_TEMP/telemt-tests.json")
           test -x "$test_bin"
           sudo unshare --net -- sh -c 'ip link set lo up; exec runuser -u "$SUDO_USER" -- env CONNECT_HUB_TELEMT_TEST_BINARY="$1" "$2" --ignored --test-threads=1' sh "$CONNECT_HUB_TELEMT_TEST_BINARY" "$test_bin"
+      - name: Verify dedicated mtproto worker systemd restart and recovery
+        run: |
+          cargo build --locked -p connect-hub-server
+          sudo env CONNECT_HUB_DISPOSABLE_CI=1 python3 packaging/tests/primary-worker-smoke.py mtproto target/debug/connect-hub "$CONNECT_HUB_TELEMT_TEST_BINARY"
   local-tuic:
     runs-on: ubuntu-latest
     steps:

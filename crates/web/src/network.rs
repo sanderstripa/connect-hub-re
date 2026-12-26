@@ -60,7 +60,7 @@ fn SocketTable(label: &'static str, sockets: Option<Vec<LocalPort>>) -> impl Int
                 None => view! {<p class="muted">"Таблица не прочитана."</p>}.into_any(),
                 Some(rows) if rows.is_empty() => view! {<p class="muted">"Сокеты не обнаружены."</p>}.into_any(),
                 Some(rows) => view! {<ul>{rows.into_iter().map(|row| view! {
-                    <li>{std::net::SocketAddr::new(row.address, row.port).to_string()}</li>
+                    <li>{format!("{} · UID {}",std::net::SocketAddr::new(row.address,row.port),row.owner_uid.map(|uid|uid.to_string()).unwrap_or_else(||"неизвестен".into()))}</li>
                 }).collect_view()}</ul>}.into_any(),
             }}
         </details>

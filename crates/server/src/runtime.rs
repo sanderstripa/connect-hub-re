@@ -207,6 +207,8 @@ pub struct Runtime {
     status: RuntimeStatus,
     expiry_clock: ExpiryClock,
     pending_expiry: Option<Arc<()>>,
+    #[cfg(target_os="linux")]
+    worker:Option<crate::primary_worker::WorkerClient>,
 }
 impl Runtime {
     pub fn new(binary: Option<PathBuf>) -> Self {
@@ -224,6 +226,8 @@ impl Runtime {
             approved_peer:None,
             expiry_clock: ExpiryClock::new(),
             pending_expiry: None,
+            #[cfg(target_os="linux")]
+            worker:None,
             status: RuntimeStatus {
                 phase,
                 active_connections: 0,
@@ -379,6 +383,34 @@ impl Runtime {
         }
     }
 
+    #[cfg(target_os="linux")]
+    pub(crate) async fn attach_worker(&mut self,publication:Option<crate::primary_worker::PublicationSpec>)->Result<(),String>{
+        if self.engine.is_some()||self.worker_hy2.is_some()||self.worker_tuic.is_some()||self.approved_peer.is_some(){
+            return Err("dedicated Xray worker does not yet support combined or private-peer topology".into());
+        }
+        let worker=crate::primary_worker::WorkerClient::connect(crate::primary_worker::Kind::Xray, self.binary.as_deref().ok_or("worker executable not configured")?, publication, false).await?;
+        self.worker=Some(worker);
+        Ok(())
+    }
+    #[cfg(target_os="linux")]
+    pub(crate) fn remote_worker(&self)->Option<crate::primary_worker::WorkerClient>{self.worker.clone()}
+    pub(crate) fn is_dedicated(&self)->bool{
+        #[cfg(target_os="linux")]
+        {return self.worker.is_some();}
+        #[cfg(not(target_os="linux"))]
+        false
+    }
+    pub(crate) async fn observed_status(&mut self)->RuntimeStatus{
+        #[cfg(target_os="linux")]
+        if let Some(worker)=&self.worker{return worker.status().await.unwrap_or_else(|_|RuntimeStatus{
+            phase:RuntimePhase::Failed,active_connections:0,started_at:None,message:Some("dedicated Xray worker unavailable; state unknown".into())});}
+        self.status()
+    }
+    pub(crate) async fn running_or_unknown(&mut self)->bool{
+        #[cfg(target_os="linux")]
+        if self.worker.is_some(){return !matches!(self.observed_status().await.phase,RuntimePhase::Stopped|RuntimePhase::NotConfigured);}
+        self.running()
+    }
     pub fn running(&mut self) -> bool {
         self.status().phase == RuntimePhase::Running
     }
@@ -411,6 +443,22 @@ impl Runtime {
         db: &Store,
         action: RuntimeAction,
     ) -> Result<RuntimeStatus, String> {
+        #[cfg(target_os="linux")]
+        if let Some(worker)=self.worker.clone(){
+            if !matches!(action,RuntimeAction::Stop){self.overview_config(db).await?;}
+            return worker.action(db,action).await;
+        }
+        let records=if matches!(action,RuntimeAction::Stop){vec![]}else{xray::stored_records(db).await.map_err(|_|"could not read configuration")?};
+        let policy=if matches!(action,RuntimeAction::Stop){Default::default()}else{crate::network_policy::load(db).await.map_err(|_|"could not read Xray routing or DNS policy")?};
+        self.action_with_snapshot(&records,&policy,action).await
+    }
+
+    pub(crate) async fn action_with_snapshot(
+        &mut self,
+        records:&[(connect_hub_domain::Connection,Vec<connect_hub_domain::Client>)],
+        policy:&connect_hub_domain::XrayNetworkPolicy,
+        action:RuntimeAction,
+    )->Result<RuntimeStatus,String>{
         self.status();
         let binary = self
             .binary
@@ -425,9 +473,6 @@ impl Runtime {
         if matches!(action, RuntimeAction::Start) && self.running() {
             return Err("engine is already running".into());
         }
-        let records = xray::stored_records(db)
-            .await
-            .map_err(|_| "could not read configuration")?;
         let now = if self.publication.is_some() {
             self.publication_now()
         } else {
@@ -435,14 +480,13 @@ impl Runtime {
         };
         let records=match &self.publication {
             Some(deployment)=>deployment.xray_snapshot(&records).map_err(|e|e.to_string())?,
-            None=>std::borrow::Cow::Borrowed(records.as_slice()),
+            None=>std::borrow::Cow::Borrowed(records),
         };
         let (mut config, cutoff) = match &self.publication {
             Some(deployment) => deployment.plan(&records, now),
             None => xray::render_local(&records, now).map(|config| (config, None)),
         }
         .map_err(|err| err.to_string())?;
-        let policy=crate::network_policy::load(db).await.map_err(|_| "could not read Xray routing or DNS policy")?;
         let asset_binary=binary.clone();
         let asset_policy=policy.clone();
         tokio::task::spawn_blocking(move||crate::geodata::validate_rules(&asset_binary,&asset_policy))

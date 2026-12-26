@@ -318,11 +318,13 @@ pub struct SudokuRuntime{
     allow_wildcard:bool,
     active:Option<Running>,
     status:RuntimeStatus,
+    #[cfg(target_os="linux")]
+    worker:Option<crate::primary_worker::WorkerClient>,
 }
 impl SudokuRuntime{
     pub fn new(bin:Option<PathBuf>,allow_wildcard:bool)->Self{
         let phase=if bin.is_some(){RuntimePhase::Stopped}else{RuntimePhase::NotConfigured};
-        Self{bin,allow_wildcard,active:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
+        Self{bin,allow_wildcard,active:None,#[cfg(target_os="linux")] worker:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
     }
     fn clear(&mut self,phase:RuntimePhase,message:Option<String>){
         self.status=RuntimeStatus{phase,active_connections:0,started_at:None,message};
@@ -337,13 +339,45 @@ impl SudokuRuntime{
         self.status.clone()
     }
     pub fn running(&mut self)->bool{self.status().phase==RuntimePhase::Running}
+    #[cfg(target_os="linux")]
+    pub(crate) async fn attach_worker(&mut self)->Result<()> {
+        if self.active.is_some(){return Err("cannot attach worker while running".into());}
+        self.worker=Some(crate::primary_worker::WorkerClient::connect(crate::primary_worker::Kind::Sudoku, self.bin.as_deref().ok_or("worker executable not configured")?, None, self.allow_wildcard).await?);
+        Ok(())
+    }
+    #[cfg(target_os="linux")]
+    pub(crate) fn remote_worker(&self)->Option<crate::primary_worker::WorkerClient>{self.worker.clone()}
+    pub(crate) fn is_dedicated(&self)->bool{
+        #[cfg(target_os="linux")]
+        {return self.worker.is_some();}
+        #[cfg(not(target_os="linux"))]
+        false
+    }
+    pub(crate) async fn observed_status(&mut self)->RuntimeStatus {
+        #[cfg(target_os="linux")]
+        if let Some(worker)=&self.worker{return worker.status().await.unwrap_or_else(|_|RuntimeStatus{phase:RuntimePhase::Failed,active_connections:0,started_at:None,message:Some("dedicated Sudoku worker unavailable; state unknown".into())});}
+        self.status()
+    }
+    pub(crate) async fn running_or_unknown(&mut self)->bool {
+        #[cfg(target_os="linux")]
+        if self.worker.is_some(){return !matches!(self.observed_status().await.phase,RuntimePhase::Stopped|RuntimePhase::NotConfigured);}
+        self.running()
+    }
     pub async fn stats(&mut self)->Result<SudokuStats>{
+        #[cfg(target_os="linux")]
+        if let Some(worker)=&self.worker{return worker.sudoku_stats().await;}
         self.status();
         let active=self.active.as_ref().ok_or("Sudoku is not running")?;
         let value=controller_json(active.controller_port,&active.token,"/users").await?;
         serde_json::from_value(value).map_err(|_|"invalid Sudoku user statistics".into())
     }
     pub async fn action(&mut self,db:&Store,action:RuntimeAction)->Result<RuntimeStatus>{
+        #[cfg(target_os="linux")]
+        if let Some(worker)=&self.worker{return worker.action(db,action).await;}
+        let rows=if matches!(action,RuntimeAction::Stop){vec![]}else{crate::data::runtime_snapshot(db).await.map_err(|_|"could not read Sudoku configuration")?};
+        self.action_with_rows(&rows,action).await
+    }
+    pub(crate) async fn action_with_rows(&mut self,rows:&[(Connection,Vec<Client>)],action:RuntimeAction)->Result<RuntimeStatus>{
         self.status();
         let bin=self.binary()?;
         if matches!(action,RuntimeAction::Stop){
@@ -351,7 +385,6 @@ impl SudokuRuntime{
             self.active=None;self.clear(RuntimePhase::Stopped,None);return Ok(self.status());
         }
         if matches!(action,RuntimeAction::Start)&&self.running(){return Err("Sudoku is already running".into());}
-        let rows=crate::data::runtime_snapshot(db).await.map_err(|_|"could not read Sudoku configuration")?;
         let mut selected=rows.iter().filter(|(c,_)|c.config.enabled&&c.config.protocol==Protocol::Sudoku);
         let (record,clients)=selected.next().ok_or("no enabled Sudoku connection")?;
         if selected.next().is_some(){return Err("this milestone supports one enabled Sudoku connection at a time".into());}

@@ -58,3 +58,6 @@ pub mod security;
 mod panel_settings;
 
 pub mod update_center;
+
+#[cfg(target_os="linux")]
+pub mod primary_worker;

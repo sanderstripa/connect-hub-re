@@ -1,0 +1,52 @@
+# Dedicated primary-core controllers (development checkpoint)
+
+These Linux-only opt-in controllers are intended for a disposable test host, not
+an in-place production migration. They use independent unprivileged services for
+Xray, Sudoku, and Telemt. An existing installation does not activate them
+automatically. Do not mix the legacy and worker modes for the same core.
+
+Each controller accepts only typed lifecycle and statistics requests from the
+packaged panel account over a private Unix socket. It does not open the panel
+database. The controller stores the last committed start snapshot in its own
+0600 state file; explicit Stop clears the intent before stopping the core.
+A worker failure is visible to the panel without preventing panel startup.
+A mismatched root-owned executable or publication configuration is rejected.
+
+## Configuration boundaries
+
+The service unit is installed by the Debian package. On an isolated test host,
+create a dedicated system user and group named `connect-hub-re-xray`,
+`connect-hub-re-sudoku` or `connect-hub-re-mtproto` (no login or home).
+Install the verified external core into an executable root-owned path whose
+parents are not writable by other users. Configure a root-only environment file
+`/etc/connect-hub-re/primary-<kind>` with `ENGINE_BINARY=/absolute/path` and
+the explicit `ENGINE_ARGS` required by that core. Configure the panel with
+the same binary path and corresponding `CONNECT_HUB_XRAY_WORKER=true`,
+`CONNECT_HUB_SUDOKU_WORKER=true` or `CONNECT_HUB_MTPROTO_WORKER=true`.
+For MTProto the existing panel binary variable is `CONNECT_HUB_TELEMT_BINARY`.
+Sudoku wildcard mode requires matching explicit `--allow-sudoku-wildcard` in
+both panel and worker. Published Xray requires matching origin and flags.
+Stop the legacy core before switching, and do not enable a new mode on a live
+server before testing and review.
+
+## Known limitations and acceptance
+
+- Independent local configuration and statistics, with scoped writes to an
+  unrelated stopped engine, are implemented. The full database/activation
+  transaction and general live editing/rollback are not yet implemented.
+- Recovery is bounded to three attempts. A persisted snapshot containing
+  time-limited credentials is not automatically reactivated on worker startup:
+  the panel must explicitly validate and start a fresh snapshot. This is a
+  conservative temporary safeguard against reviving expired credentials after
+  clock rollback; it is not transparent timed-client recovery.
+- Combined Xray/HY2/TUIC and private-peer topologies are rejected in dedicated
+  Xray mode. The existing legacy configuration remains available.
+- The worker journal stores credentials by necessity. It is not a substitute
+  for a transactional, generation-aware database design or encrypted backups.
+- Existing update tooling does not yet support preserving these opt-in flags,
+  and the installer does not provision or enable the new service accounts.
+- Port inventory adds the kernel socket UID where available. It does not claim
+  the PID or resolve every private/auxiliary listener.
+- The disposable CI fixture tests real service ownership, restart, failure and
+  explicit stop. Debian 13 / Ubuntu LTS / arm64, real client interoperability
+  and production install/update acceptance remain separate gates.

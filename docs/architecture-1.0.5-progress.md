@@ -21,15 +21,28 @@ It is not a release announcement. The current published source version remains
   address overlaps, TCP/UDP separation, authentication, absence of secret
   configuration fields in diagnostics, and independent engine requests.
 
+## Second development checkpoint
+
+- Added opt-in, dedicated Linux systemd controllers for Xray, Sudoku and Telemt;
+  fixed authenticated Unix control protocol and independent process ownership.
+- Added atomic private intent snapshots, bounded recovery, explicit Stop
+  semantics, root executable/configuration identity checks, and sanitized
+  lifecycle events. Panel startup is independent of worker availability.
+- Added scoped writes for unrelated stopped engines in supported dedicated
+  topologies and UID visibility for observed kernel sockets.
+- Added a disposable-host systemd lifecycle smoke fixture and CI wiring.
+  These tests must complete on a real systemd host; compilation is not proof
+  of runtime behavior. See [primary controllers](primary-workers.md).
+
 ## Required before 1.0.5 can be considered complete
 
 | Acceptance area | Remaining work |
 | --- | --- |
-| Independent service ownership | Move Xray, Sudoku and Telemt supervision outside the HTTP process; dedicated unprivileged services, private authenticated control channels, isolated configuration and runtime directories; no panel restart dependency. |
-| Desired/observed state | Persist explicit lifecycle intent and validated generation separately from observations; restart only previously active services, with bounded retry and no unintended activation. |
+| Independent service ownership | Verify the opt-in implementations on real systemd hosts; provision and upgrade dedicated accounts safely; cover combined and private-peer topologies. |
+| Desired/observed state | Complete generation-aware state consistency and automatic timed-credential recovery without clock rollback exposure; verify bounded recovery and explicit Stop. |
 | Apply/rollback | Validate exact candidate, coordinate storage and activation, keep the known-good generation, recover on failures without reintroducing revoked/expired clients, and support editing an unrelated stopped engine while other engines run. |
-| Port diagnostics | Determine actual ownership where available, account for private controllers, proxy and auxiliary ports, report ambiguous/unknown ownership accurately, and integrate conflict handling into the activation transaction. |
-| Privileges and logs | Enforce service privilege separation, safe lifecycle permissions, bounded sanitized per-engine logs and observable errors. |
+| Port diagnostics | Map observed socket UID to specific owners where possible, account for private controllers, proxy and auxiliary ports, report ambiguous/unknown ownership accurately, and integrate conflict handling into the activation transaction. |
+| Privileges and logs | Validate unit isolation and permissions; complete sanitized per-engine process log collection and error reporting. |
 | Acceptance | Real systemd restart and failure injection, independent core failures, SQLite and PostgreSQL state consistency, Debian 13 and supported Ubuntu LTS on amd64 and arm64 with actual live protocol checks. |
 
 Do not merge or publish a stable release merely because compilation or

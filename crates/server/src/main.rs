@@ -69,6 +69,24 @@ enum Command {
     /// Dedicated unprivileged TUIC worker, fixed private Unix socket only.
     #[cfg(target_os="linux")]
     ServeTuicWorker,
+    /// Dedicated Sudoku or Telemt worker; binary path comes from root-managed service configuration.
+    #[cfg(target_os="linux")]
+    ServePrimaryWorker {
+        #[arg(value_enum)]
+        kind:connect_hub_server::primary_worker::Kind,
+        #[arg(long)]
+        binary:PathBuf,
+        #[arg(long)]
+        allow_sudoku_wildcard:bool,
+        #[arg(long)]
+        origin:Option<String>,
+        #[arg(long,requires="origin")]
+        trojan:bool,
+        #[arg(long,requires="origin")]
+        vmess:bool,
+        #[arg(long,requires="origin")]
+        grpc:bool,
+    },
     /// Report this host's health to an explicitly paired HTTPS receiver.
     NodeHeartbeat {
         #[arg(long)]
@@ -105,6 +123,8 @@ enum Command {
         /// Trusted local Xray executable; omit to disable process control.
         #[arg(long, env = "CONNECT_HUB_XRAY_BINARY")]
         xray_binary: Option<PathBuf>,
+        #[arg(long,env="CONNECT_HUB_XRAY_WORKER",requires="xray_binary")]
+        xray_worker:bool,
         /// VLESS/WS behind an operator-managed trusted HTTPS edge.
         #[arg(long, env = "CONNECT_HUB_XRAY_PUBLISHED_WS", requires = "xray_binary")]
         xray_published_ws: bool,
@@ -129,6 +149,10 @@ enum Command {
         /// Trusted local Rust Telemt executable; omitted disables process control.
         #[arg(long,env="CONNECT_HUB_TELEMT_BINARY")]
         telemt_binary: Option<PathBuf>,
+        #[arg(long,env="CONNECT_HUB_SUDOKU_WORKER",requires="sudoku_binary")]
+        sudoku_worker:bool,
+        #[arg(long,env="CONNECT_HUB_MTPROTO_WORKER",requires="telemt_binary")]
+        mtproto_worker:bool,
         /// Trusted Rust TUIC server, with operator-supplied certificate and key.
         #[arg(long,env="CONNECT_HUB_TUIC_BINARY",requires_all=["tuic_cert","tuic_key"])]
         tuic_binary: Option<PathBuf>,
@@ -261,6 +285,11 @@ async fn main() -> anyhow::Result<()> {
             print!("{}",connect_hub_server::hy2::managed::deployment_dropin().await.map_err(anyhow::Error::msg)?);
         }
         #[cfg(target_os = "linux")]
+        Command::ServePrimaryWorker{kind,binary,allow_sudoku_wildcard,origin,trojan,vmess,grpc}=>{
+            let publication=origin.map(|origin|connect_hub_server::primary_worker::PublicationSpec{origin,trojan,vmess,grpc});
+            connect_hub_server::primary_worker::serve(kind,binary,allow_sudoku_wildcard,publication).await.map_err(anyhow::Error::msg)?;
+        },
+        #[cfg(target_os="linux")]
         Command::ServeTuicWorker => connect_hub_server::tuic::worker::serve().await.map_err(anyhow::Error::msg)?,
         #[cfg(target_os = "linux")]
         Command::ServeHy2Worker => connect_hub_server::hy2::worker::serve().await.map_err(anyhow::Error::msg)?,
@@ -377,7 +406,7 @@ async fn main() -> anyhow::Result<()> {
             origin,
             ui_dir,
             api_only,
-            xray_binary,
+            xray_binary,xray_worker,
             xray_published_ws,
             xray_published_trojan,
             xray_published_vmess,
@@ -385,7 +414,7 @@ async fn main() -> anyhow::Result<()> {
             subscription_urls,
             sudoku_binary,
             allow_sudoku_wildcard,
-            telemt_binary,
+            telemt_binary,sudoku_worker,mtproto_worker,
             tuic_binary,tuic_cert,tuic_key,allow_tuic_local_destinations,tuic_managed,tuic_worker,
             awg_binary,awg_ip_binary,allow_awg_isolated_network,
             hy2_binary,hy2_cert,hy2_key,hy2_local_target,hy2_managed,hy2_worker,
@@ -440,6 +469,12 @@ async fn main() -> anyhow::Result<()> {
                 anyhow::ensure!(local||combined,"TUIC worker requires local-only panel or explicit trusted three-engine topology");
             }
             let mut state = http::AppState::with_networks(db, origin, xray_binary, sudoku_binary, allow_sudoku_wildcard, telemt_binary,tuic,awg,hy2,wg,forward).await?;
+            if sudoku_worker||mtproto_worker{
+                #[cfg(target_os="linux")]
+                state.configure_primary_workers(sudoku_worker,mtproto_worker).await?;
+                #[cfg(not(target_os="linux"))]
+                anyhow::bail!("primary workers require Linux");
+            }
             if managed_network{
                 #[cfg(not(target_os="linux"))]
                 anyhow::bail!("managed private networking requires Linux");
@@ -468,8 +503,18 @@ async fn main() -> anyhow::Result<()> {
                 #[cfg(not(target_os="linux"))]
                 anyhow::bail!("managed Hysteria2 worker requires Linux");
             }
+            #[cfg(target_os="linux")]
+            let worker_publication=if xray_published_ws {Some(connect_hub_server::primary_worker::PublicationSpec{
+                origin:state.origin_for_worker(),trojan:xray_published_trojan,vmess:xray_published_vmess,grpc:xray_published_grpc
+            })}else{None};
             if xray_published_ws {
                 state.configure_xray_transports(xray_published_trojan, xray_published_vmess, xray_published_grpc).await?;
+            }
+            if xray_worker{
+                #[cfg(target_os="linux")]
+                state.configure_xray_worker(worker_publication).await?;
+                #[cfg(not(target_os="linux"))]
+                anyhow::bail!("Xray worker requires Linux");
             }
             if subscription_urls { http::AppState::enable_subscription_urls(&mut state).await?; }
             if let Some(agent)=node_control_agent{http::start_node_control_agent(&state,agent,managed_network);}

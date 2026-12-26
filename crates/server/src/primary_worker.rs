@@ -1,0 +1,863 @@
+//! Dedicated primary-core process ownership using authenticated local IPC.
+//! No shared database, arbitrary commands or caller supplied executable paths.
+use crate::local_worker::{
+    Account, MAX_FRAME, SocketGuard, accounts, check_dir, check_socket, egid, euid, read_frame,
+    write_frame,
+};
+use connect_hub_domain::{
+    Client, Connection, DashboardLogLine, DashboardXrayMetrics, MtprotoUserStats, Protocol,
+    RuntimeAction, RuntimePhase, RuntimeStatus, SudokuStats, XrayNetworkPolicy, XrayUsage,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{Read, Write},
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tokio::{
+    net::{UnixListener, UnixStream},
+    time::{Instant, timeout},
+};
+use zeroize::Zeroizing;
+type Result<T> = std::result::Result<T, String>;
+type Rows = Vec<(Connection, Vec<Client>)>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Sudoku,
+    Mtproto,
+    Xray,
+}
+impl Kind {
+    fn account(self) -> &'static str {
+        match self {
+            Self::Sudoku => "connect-hub-re-sudoku",
+            Self::Mtproto => "connect-hub-re-mtproto",
+            Self::Xray => "connect-hub-re-xray",
+        }
+    }
+    fn dir(self) -> &'static str {
+        match self {
+            Self::Sudoku => "/run/connect-hub-re-sudoku",
+            Self::Mtproto => "/run/connect-hub-re-mtproto",
+            Self::Xray => "/run/connect-hub-re-xray",
+        }
+    }
+    fn socket(self) -> &'static str {
+        match self {
+            Self::Sudoku => "/run/connect-hub-re-sudoku/control.sock",
+            Self::Mtproto => "/run/connect-hub-re-mtproto/control.sock",
+            Self::Xray => "/run/connect-hub-re-xray/control.sock",
+        }
+    }
+    fn state_dir(self) -> &'static str {
+        match self {
+            Self::Sudoku => "/var/lib/connect-hub-re-sudoku",
+            Self::Mtproto => "/var/lib/connect-hub-re-mtproto",
+            Self::Xray => "/var/lib/connect-hub-re-xray",
+        }
+    }
+    fn owns(self, p: Protocol) -> bool {
+        match self {
+            Self::Sudoku => p == Protocol::Sudoku,
+            Self::Mtproto => p == Protocol::Mtproto,
+            Self::Xray => matches!(
+                p,
+                Protocol::Vless
+                    | Protocol::Vmess
+                    | Protocol::Trojan
+                    | Protocol::Socks
+                    | Protocol::Http
+                    | Protocol::Shadowsocks
+            ),
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationSpec {
+    pub origin: String,
+    pub trojan: bool,
+    pub vmess: bool,
+    pub grpc: bool,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Status {},
+    Stats {},
+    Describe {},
+    Logs {},
+    Usage {},
+    Online {},
+    Metrics {},
+    Action {
+        action: RuntimeAction,
+        rows: Rows,
+        policy: Option<XrayNetworkPolicy>,
+    },
+}
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+enum Reply {
+    Status(RuntimeStatus),
+    Sudoku(SudokuStats),
+    Mtproto(Vec<MtprotoUserStats>),
+    Description {
+        binary: PathBuf,
+        publication: Option<PublicationSpec>,
+        allow_sudoku_wildcard: bool,
+    },
+    Logs(Vec<DashboardLogLine>),
+    Usage(Option<XrayUsage>),
+    Online(Option<Vec<String>>),
+    Metrics(Option<DashboardXrayMetrics>),
+    Error(String),
+}
+
+fn allowed(kind: Kind, rows: &Rows) -> bool {
+    !rows.is_empty()
+        && rows.len() <= if kind == Kind::Xray { 128 } else { 1 }
+        && rows.iter().all(|(r, c)| {
+            r.config.enabled
+                && kind.owns(r.config.protocol)
+                && c.len() <= 512
+                && c.iter()
+                    .all(|u| u.connection_id == r.id && u.config.enabled)
+        })
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Intent {
+    version: u8,
+    kind: Kind,
+    recorded_at: i64,
+    attempts: u8,
+    rows: Rows,
+    policy: Option<XrayNetworkPolicy>,
+    publication: Option<PublicationSpec>,
+}
+const MAX_ATTEMPTS: u8 = 3;
+impl Intent {
+    fn valid(&self, kind: Kind) -> bool {
+        self.version == 1
+            && self.kind == kind
+            && self.attempts <= MAX_ATTEMPTS
+            && allowed(kind, &self.rows)
+            && (self.policy.is_some() == (kind == Kind::Xray))
+    }
+}
+struct Journal {
+    dir: PathBuf,
+}
+impl Journal {
+    fn trusted(dir: &Path, worker: Account) -> Result<Self> {
+        let meta =
+            std::fs::symlink_metadata(dir).map_err(|_| "worker state directory unavailable")?;
+        if !meta.is_dir()
+            || meta.uid() != worker.uid
+            || meta.gid() != worker.gid
+            || meta.mode() & 0o777 != 0o700
+            || dir.canonicalize().ok().as_deref() != Some(dir)
+        {
+            return Err("invalid worker state directory".into());
+        }
+        Ok(Self { dir: dir.into() })
+    }
+    fn path(&self) -> PathBuf {
+        self.dir.join("intent.json")
+    }
+    fn load(&self, kind: Kind) -> Result<Option<Intent>> {
+        let path = self.path();
+        let m = match std::fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("cannot inspect worker intent".into()),
+        };
+        if !m.is_file()
+            || m.uid() != euid()
+            || m.mode() & 0o777 != 0o600
+            || m.len() > MAX_FRAME as u64
+        {
+            return Err("invalid worker intent file".into());
+        }
+        let mut bytes = Zeroizing::new(Vec::new());
+        std::fs::File::open(path)
+            .map_err(|_| "cannot open worker intent")?
+            .take(MAX_FRAME as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "cannot read worker intent")?;
+        if bytes.len() > MAX_FRAME {
+            return Err("oversized worker intent".into());
+        }
+        let intent: Intent = serde_json::from_slice(&bytes).map_err(|_| "invalid worker intent")?;
+        if !intent.valid(kind) {
+            return Err("invalid worker intent version or scope".into());
+        }
+        Ok(Some(intent))
+    }
+    fn sync_dir(&self) -> Result<()> {
+        std::fs::File::open(&self.dir)
+            .and_then(|f| f.sync_all())
+            .map_err(|_| "cannot sync worker state directory".into())
+    }
+    fn save(&self, intent: Option<&Intent>) -> Result<()> {
+        if let Some(intent) = intent {
+            let bytes = Zeroizing::new(
+                serde_json::to_vec(intent).map_err(|_| "cannot encode worker intent")?,
+            );
+            if bytes.len() > MAX_FRAME {
+                return Err("oversized worker intent".into());
+            }
+            let mut file = tempfile::NamedTempFile::new_in(&self.dir)
+                .map_err(|_| "cannot create worker intent")?;
+            std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o600))
+                .map_err(|_| "cannot protect worker intent")?;
+            file.write_all(&bytes)
+                .and_then(|_| file.as_file().sync_all())
+                .map_err(|_| "cannot write worker intent")?;
+            file.persist(self.path())
+                .map_err(|_| "cannot commit worker intent")?;
+        } else {
+            match std::fs::remove_file(self.path()) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err("cannot clear worker intent".into()),
+            }
+        }
+        self.sync_dir()
+    }
+}
+enum Engine {
+    Sudoku(crate::sudoku::SudokuRuntime),
+    Mtproto(crate::mtproto::MtprotoRuntime),
+    Xray(crate::runtime::Runtime),
+}
+impl Engine {
+    fn status(&mut self) -> RuntimeStatus {
+        match self {
+            Self::Sudoku(r) => r.status(),
+            Self::Mtproto(r) => r.status(),
+            Self::Xray(r) => r.status(),
+        }
+    }
+    async fn action(
+        &mut self,
+        rows: &Rows,
+        policy: Option<&XrayNetworkPolicy>,
+        action: RuntimeAction,
+    ) -> Result<RuntimeStatus> {
+        match self {
+            Self::Sudoku(r) => r.action_with_rows(rows, action).await,
+            Self::Mtproto(r) => r.action_with_rows(rows, action).await,
+            Self::Xray(r) => {
+                r.action_with_snapshot(rows, &policy.cloned().unwrap_or_default(), action)
+                    .await
+            }
+        }
+    }
+    async fn stats(&mut self) -> Result<Reply> {
+        match self {
+            Self::Sudoku(r) => r.stats().await.map(Reply::Sudoku),
+            Self::Mtproto(r) => r.stats().await.map(Reply::Mtproto),
+            Self::Xray(_) => Err("use Xray statistics requests".into()),
+        }
+    }
+    async fn xray_stats(&mut self, request: Request) -> Result<Reply> {
+        let Self::Xray(r) = self else {
+            return Err("not an Xray worker".into());
+        };
+        let Some((generation, reader, started_at)) = r.usage_reader() else {
+            return Ok(match request {
+                Request::Usage {} => Reply::Usage(None),
+                Request::Online {} => Reply::Online(None),
+                Request::Metrics {} => Reply::Metrics(None),
+                _ => return Err("invalid Xray statistics operation".into()),
+            });
+        };
+        let result = match request {
+            Request::Usage {} => Reply::Usage(Some(reader.read(started_at).await?)),
+            Request::Online {} => Reply::Online(Some(reader.online().await?)),
+            Request::Metrics {} => Reply::Metrics(Some(reader.system_metrics().await?)),
+            _ => return Err("invalid Xray statistics operation".into()),
+        };
+        if !r.usage_is_current(&generation) {
+            return Err("Xray generation changed".into());
+        }
+        Ok(result)
+    }
+}
+struct Supervisor {
+    kind: Kind,
+    engine: Engine,
+    journal: Journal,
+    intent: Option<Intent>,
+    next_retry: Instant,
+    journal_failed: bool,
+    publication: Option<PublicationSpec>,
+    events: std::collections::VecDeque<DashboardLogLine>,
+    binary: PathBuf,
+    allow_sudoku_wildcard: bool,
+    recovery_requires_confirmation: bool,
+}
+impl Supervisor {
+    fn event(&mut self, priority: u8, message: &'static str) {
+        self.events.push_back(DashboardLogLine {
+            at: crate::now(),
+            priority,
+            source: self.kind.account().into(),
+            message: message.into(),
+        });
+        while self.events.len() > 128 {
+            self.events.pop_front();
+        }
+        if priority <= 4 {
+            tracing::warn!(engine=?self.kind,message);
+        } else {
+            tracing::info!(engine=?self.kind,message);
+        }
+    }
+    fn status(&mut self) -> RuntimeStatus {
+        let mut status = self.engine.status();
+        if self.journal_failed || self.intent.is_some() && status.phase != RuntimePhase::Running {
+            status.phase = RuntimePhase::Failed;
+            status.message = Some(
+                if self.journal_failed {
+                    "worker intent storage unavailable; explicit stop required"
+                } else if self.recovery_requires_confirmation {
+                    "time-limited snapshot requires explicit start after worker restart"
+                } else {
+                    "desired service is not running; bounded recovery pending or exhausted"
+                }
+                .into(),
+            );
+        }
+        status
+    }
+    async fn recover(&mut self) {
+        if self.journal_failed
+            || self.recovery_requires_confirmation
+            || self.engine.status().phase == RuntimePhase::Running
+            || Instant::now() < self.next_retry
+        {
+            return;
+        }
+        let Some(mut intent) = self.intent.clone() else {
+            return;
+        };
+        if intent.attempts >= MAX_ATTEMPTS || crate::now() < intent.recorded_at {
+            return;
+        }
+        intent.attempts += 1;
+        intent.recorded_at = crate::now();
+        if self.journal.save(Some(&intent)).is_err() {
+            self.journal_failed = true;
+            return;
+        }
+        self.intent = Some(intent.clone());
+        self.next_retry = Instant::now() + Duration::from_secs(10 * u64::from(intent.attempts));
+        if self
+            .engine
+            .action(&intent.rows, intent.policy.as_ref(), RuntimeAction::Start)
+            .await
+            .is_err()
+        {
+            self.event(4, "Dedicated engine recovery failed");
+        } else {
+            self.event(6, "Dedicated engine restored");
+        }
+    }
+    async fn handle(&mut self, request: Request) -> Result<Reply> {
+        match request {
+            Request::Status {} => Ok(Reply::Status(self.status())),
+            Request::Stats {} => self.engine.stats().await,
+            Request::Describe {} => Ok(Reply::Description {
+                binary: self.binary.clone(),
+                publication: self.publication.clone(),
+                allow_sudoku_wildcard: self.allow_sudoku_wildcard,
+            }),
+            Request::Logs {} => Ok(Reply::Logs(self.events.iter().cloned().collect())),
+            Request::Usage {} | Request::Online {} | Request::Metrics {} => {
+                self.engine.xray_stats(request).await
+            }
+            Request::Action {
+                action,
+                rows,
+                policy,
+            } => {
+                if matches!(action, RuntimeAction::Stop) {
+                    if !rows.is_empty() || policy.is_some() {
+                        return Err("stop does not accept a candidate".into());
+                    }
+                    // Persist the explicit stop before dropping the child, avoiding
+                    // automatic reactivation if the worker crashes during stop.
+                    if let Err(err) = self.journal.save(None) {
+                        self.journal_failed = true;
+                        return Err(err);
+                    }
+                    self.intent = None;
+                    self.recovery_requires_confirmation = false;
+                    let result = self.engine.action(&vec![], None, action).await;
+                    self.journal_failed = result.is_err();
+                    return result.map(Reply::Status);
+                }
+                if !allowed(self.kind, &rows) || (self.kind == Kind::Xray) != policy.is_some() {
+                    return Err("invalid worker candidate scope".into());
+                }
+                if matches!(action, RuntimeAction::Validate) {
+                    return self
+                        .engine
+                        .action(&rows, policy.as_ref(), action)
+                        .await
+                        .map(Reply::Status);
+                }
+                if self.journal_failed {
+                    return Err("worker intent storage unavailable; explicit stop required".into());
+                }
+                if matches!(action, RuntimeAction::Start)
+                    && self.engine.status().phase == RuntimePhase::Running
+                {
+                    return Err("engine is already running".into());
+                }
+                // Prevalidate the exact candidate before interrupting an active process.
+                self.engine
+                    .action(&rows, policy.as_ref(), RuntimeAction::Validate)
+                    .await?;
+                let previous = self.intent.clone().filter(|old| {
+                    old.rows == rows && old.policy == policy && old.publication == self.publication
+                });
+                if let Err(err) = self.journal.save(None) {
+                    self.journal_failed = true;
+                    return Err(err);
+                }
+                self.intent = None;
+                self.recovery_requires_confirmation = false;
+                match self.engine.action(&rows, policy.as_ref(), action).await {
+                    Ok(status) => {
+                        let intent = Intent {
+                            version: 1,
+                            kind: self.kind,
+                            recorded_at: crate::now(),
+                            attempts: 0,
+                            rows,
+                            policy,
+                            publication: self.publication.clone(),
+                        };
+                        if self.journal.save(Some(&intent)).is_err() {
+                            self.journal_failed = true;
+                            let _ = self.journal.save(None);
+                            let _ = self.engine.action(&vec![], None, RuntimeAction::Stop).await;
+                            return Err("engine start not committed; stopped for safety".into());
+                        }
+                        self.intent = Some(intent);
+                        Ok(Reply::Status(status))
+                    }
+                    Err(error) => {
+                        // Restore only an identical previously active candidate:
+                        // a different snapshot might contain revoked credentials.
+                        if let Some(old) = previous {
+                            if self.journal.save(Some(&old)).is_ok() {
+                                self.intent = Some(old);
+                                self.recover().await;
+                            } else {
+                                self.journal_failed = true;
+                            }
+                        }
+                        Err(error)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn trusted_binary(binary: &Path) -> Result<PathBuf> {
+    let p = binary
+        .canonicalize()
+        .map_err(|_| "worker executable unavailable")?;
+    let m = p
+        .metadata()
+        .map_err(|_| "cannot inspect worker executable")?;
+    if !m.is_file() || m.uid() != 0 || m.mode() & 0o022 != 0 || m.mode() & 0o111 == 0 {
+        return Err("worker requires a root-owned executable".into());
+    }
+    for parent in p.ancestors().skip(1) {
+        let m = parent
+            .metadata()
+            .map_err(|_| "cannot inspect executable parent")?;
+        if m.uid() != 0 || m.mode() & 0o022 != 0 {
+            return Err("worker executable parent is writable or not root-owned".into());
+        }
+    }
+    Ok(p)
+}
+
+pub async fn serve(
+    kind: Kind,
+    binary: PathBuf,
+    allow_sudoku_wildcard: bool,
+    publication: Option<PublicationSpec>,
+) -> Result<()> {
+    let (panel, worker) = accounts(kind.account())?;
+    if euid() != worker.uid || egid() != worker.gid {
+        return Err("run under dedicated unprivileged worker account".into());
+    }
+    let binary = trusted_binary(&binary)?;
+    if kind != Kind::Xray && publication.is_some() {
+        return Err("publication only valid for Xray".into());
+    }
+    let engine = match kind {
+        Kind::Sudoku => Engine::Sudoku(crate::sudoku::SudokuRuntime::new(
+            Some(binary.clone()),
+            allow_sudoku_wildcard,
+        )),
+        Kind::Mtproto => Engine::Mtproto(crate::mtproto::MtprotoRuntime::new(Some(binary.clone()))),
+        Kind::Xray => {
+            let mut r = crate::runtime::Runtime::new(Some(binary.clone()));
+            if let Some(p) = &publication {
+                r.enable_publication(&p.origin, p.trojan, p.vmess, p.grpc)
+                    .map_err(|_| "invalid worker Xray publication")?;
+            }
+            Engine::Xray(r)
+        }
+    };
+    let journal = Journal::trusted(Path::new(kind.state_dir()), worker)?;
+    let intent = journal.load(kind)?;
+    if intent
+        .as_ref()
+        .is_some_and(|i| i.publication != publication)
+    {
+        return Err("worker publication changed; clear prior intent via explicit stop before reconfiguration".into());
+    }
+    let recovery_requires_confirmation = intent.as_ref().is_some_and(|i| {
+        i.rows
+            .iter()
+            .any(|(_, users)| users.iter().any(|u| u.config.expires_at.is_some()))
+    });
+    let mut supervisor = Supervisor {
+        kind,
+        engine,
+        journal,
+        intent,
+        next_retry: Instant::now(),
+        journal_failed: false,
+        publication,
+        events: Default::default(),
+        binary,
+        allow_sudoku_wildcard,
+        recovery_requires_confirmation,
+    };
+    check_dir(kind.dir(), panel, worker, true)?;
+    std::os::unix::fs::chown(kind.dir(), None, Some(panel.gid))
+        .map_err(|_| "cannot assign worker socket directory group")?;
+    check_dir(kind.dir(), panel, worker, false)?;
+    if std::fs::symlink_metadata(kind.socket()).is_ok() {
+        return Err("worker socket already exists".into());
+    }
+    let listener =
+        UnixListener::bind(kind.socket()).map_err(|_| "cannot bind private worker socket")?;
+    let guard = SocketGuard::new(kind.socket())?;
+    std::os::unix::fs::chown(kind.socket(), None, Some(panel.gid))
+        .map_err(|_| "cannot assign worker socket group")?;
+    std::fs::set_permissions(kind.socket(), std::fs::Permissions::from_mode(0o660))
+        .map_err(|_| "cannot protect worker socket")?;
+    check_socket(kind.dir(), kind.socket(), panel, worker)?;
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|_| "cannot set worker shutdown signal")?;
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+        .map_err(|_| "cannot set worker interrupt signal")?;
+    let mut tick = tokio::time::interval(Duration::from_secs(2));
+    loop {
+        let (mut stream, _) = tokio::select! {
+            _=term.recv()=>break,
+            _=interrupt.recv()=>break,
+            _=tick.tick()=>{supervisor.recover().await;continue;},
+            r=listener.accept()=>r.map_err(|_|"worker accept failed")?,
+        };
+        if stream.peer_cred().ok().map(|c| c.uid()) != Some(panel.uid) {
+            continue;
+        }
+        let Ok(Ok(request)) = timeout(Duration::from_secs(3), read_frame(&mut stream)).await else {
+            continue;
+        };
+        let lifecycle = matches!(&request, Request::Action { .. });
+        let reply = match supervisor.handle(request).await {
+            Ok(reply) => {
+                if lifecycle {
+                    supervisor.event(6, "Core lifecycle request completed");
+                }
+                reply
+            }
+            Err(e) => {
+                if lifecycle {
+                    supervisor.event(4, "Core lifecycle request failed");
+                }
+                Reply::Error(e)
+            }
+        };
+        let _ = timeout(Duration::from_secs(3), write_frame(&mut stream, &reply)).await;
+    }
+    // A service shutdown is not an explicit operator Stop from the panel.
+    // Preserve committed intent for the next systemd start.
+    supervisor
+        .engine
+        .action(&vec![], None, RuntimeAction::Stop)
+        .await?;
+    drop(listener);
+    drop(guard);
+    Ok(())
+}
+
+#[derive(Clone)]
+pub(crate) struct WorkerClient {
+    kind: Kind,
+    panel: Account,
+    worker: Account,
+    binary: PathBuf,
+    publication: Option<PublicationSpec>,
+    allow_sudoku_wildcard: bool,
+}
+impl WorkerClient {
+    pub(crate) async fn connect(
+        kind: Kind,
+        binary: &Path,
+        publication: Option<PublicationSpec>,
+        allow_sudoku_wildcard: bool,
+    ) -> Result<Self> {
+        let (panel, worker) = accounts(kind.account())?;
+        if euid() != panel.uid || egid() != panel.gid {
+            return Err("worker client must be the packaged panel account".into());
+        }
+        Ok(Self {
+            kind,
+            panel,
+            worker,
+            binary: trusted_binary(binary)?,
+            publication,
+            allow_sudoku_wildcard,
+        })
+    }
+    async fn call(&self, request: Request) -> Result<Reply> {
+        match self.call_raw(Request::Describe {}).await? {
+            Reply::Description {
+                binary,
+                publication,
+                allow_sudoku_wildcard,
+            } if binary == self.binary
+                && publication == self.publication
+                && allow_sudoku_wildcard == self.allow_sudoku_wildcard => {}
+            _ => return Err("worker root configuration does not match panel configuration".into()),
+        }
+        self.call_raw(request).await
+    }
+    async fn call_raw(&self, request: Request) -> Result<Reply> {
+        check_socket(self.kind.dir(), self.kind.socket(), self.panel, self.worker)?;
+        let seconds = match request {
+            Request::Action { .. } => 120,
+            _ => 10,
+        };
+        let reply = timeout(Duration::from_secs(seconds), async {
+            let mut stream = UnixStream::connect(self.kind.socket())
+                .await
+                .map_err(|_| "worker connection failed")?;
+            let cred = stream
+                .peer_cred()
+                .map_err(|_| "worker identity unavailable")?;
+            if cred.uid() != self.worker.uid || cred.gid() != self.worker.gid {
+                return Err("unexpected worker identity".into());
+            }
+            write_frame(&mut stream, &request).await?;
+            read_frame::<Reply>(&mut stream).await
+        })
+        .await
+        .map_err(|_| "worker request timed out; state is unknown")??;
+        match reply {
+            Reply::Error(e) => Err(e),
+            v => Ok(v),
+        }
+    }
+    pub(crate) async fn status(&self) -> Result<RuntimeStatus> {
+        match self.call(Request::Status {}).await? {
+            Reply::Status(r) => Ok(r),
+            _ => Err("unexpected worker status response".into()),
+        }
+    }
+    pub(crate) async fn sudoku_stats(&self) -> Result<SudokuStats> {
+        match self.call(Request::Stats {}).await? {
+            Reply::Sudoku(r) => Ok(r),
+            _ => Err("unexpected worker statistics response".into()),
+        }
+    }
+    pub(crate) async fn mtproto_stats(&self) -> Result<Vec<MtprotoUserStats>> {
+        match self.call(Request::Stats {}).await? {
+            Reply::Mtproto(r) => Ok(r),
+            _ => Err("unexpected worker statistics response".into()),
+        }
+    }
+    pub(crate) async fn logs(&self) -> Result<Vec<DashboardLogLine>> {
+        match self.call(Request::Logs {}).await? {
+            Reply::Logs(r) => Ok(r),
+            _ => Err("unexpected worker log response".into()),
+        }
+    }
+    pub(crate) async fn usage(&self) -> Result<Option<XrayUsage>> {
+        match self.call(Request::Usage {}).await? {
+            Reply::Usage(r) => Ok(r),
+            _ => Err("unexpected Xray usage response".into()),
+        }
+    }
+    pub(crate) async fn online(&self) -> Result<Option<Vec<String>>> {
+        match self.call(Request::Online {}).await? {
+            Reply::Online(r) => Ok(r),
+            _ => Err("unexpected Xray online response".into()),
+        }
+    }
+    pub(crate) async fn metrics(&self) -> Result<Option<DashboardXrayMetrics>> {
+        match self.call(Request::Metrics {}).await? {
+            Reply::Metrics(r) => Ok(r),
+            _ => Err("unexpected Xray metrics response".into()),
+        }
+    }
+    pub(crate) async fn action(
+        &self,
+        db: &crate::data::Store,
+        action: RuntimeAction,
+    ) -> Result<RuntimeStatus> {
+        let rows = if matches!(action, RuntimeAction::Stop) {
+            vec![]
+        } else {
+            let snapshot = crate::data::runtime_snapshot(db)
+                .await
+                .map_err(|_| "cannot read worker candidate")?;
+            let mut selected = vec![];
+            for (record, clients) in &snapshot {
+                if !record.config.enabled || !self.kind.owns(record.config.protocol) {
+                    continue;
+                }
+                if snapshot.iter().any(|(r, _)| {
+                    r.id != record.id && r.config.enabled && r.config.port == record.config.port
+                }) {
+                    return Err("worker port conflicts with another enabled connection".into());
+                }
+                if clients.len() > 512 {
+                    return Err("worker client limit exceeded".into());
+                }
+                selected.push((
+                    record.clone(),
+                    clients
+                        .iter()
+                        .filter(|c| c.config.enabled)
+                        .cloned()
+                        .collect(),
+                ));
+            }
+            if !allowed(self.kind, &selected) {
+                return Err("worker requires one enabled endpoint".into());
+            }
+            selected
+        };
+        let policy = if self.kind == Kind::Xray && !matches!(action, RuntimeAction::Stop) {
+            Some(
+                crate::network_policy::load(db)
+                    .await
+                    .map_err(|_| "cannot read Xray routing policy")?,
+            )
+        } else {
+            None
+        };
+        match self
+            .call(Request::Action {
+                action,
+                rows,
+                policy,
+            })
+            .await?
+        {
+            Reply::Status(r) => Ok(r),
+            _ => Err("unexpected worker action response".into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use connect_hub_domain::{ClientDraft, ConnectionDraft};
+    fn fixture() -> Rows {
+        let r = Connection {
+            id: "r".into(),
+            created_at: 0,
+            updated_at: 0,
+            config: ConnectionDraft {
+                name: "fixture".into(),
+                protocol: Protocol::Sudoku,
+                listen: "::".parse().unwrap(),
+                port: 23456,
+                enabled: true,
+                settings: serde_json::json!({}),
+            },
+        };
+        let c = Client {
+            id: "c".into(),
+            connection_id: r.id.clone(),
+            created_at: 0,
+            updated_at: 0,
+            config: ClientDraft {
+                name: "fixture".into(),
+                enabled: true,
+                quota_bytes: None,
+                expires_at: None,
+                credentials: serde_json::json!({}),
+            },
+        };
+        vec![(r, vec![c])]
+    }
+    #[test]
+    fn scope_and_atomic_intent() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal {
+            dir: dir.path().into(),
+        };
+        let rows = fixture();
+        assert!(allowed(Kind::Sudoku, &rows));
+        assert!(!allowed(Kind::Mtproto, &rows));
+        let intent = Intent {
+            version: 1,
+            kind: Kind::Sudoku,
+            recorded_at: crate::now(),
+            attempts: 1,
+            rows,
+            policy: None,
+            publication: None,
+        };
+        assert!(journal.load(Kind::Sudoku).unwrap().is_none());
+        journal.save(Some(&intent)).unwrap();
+        assert_eq!(
+            journal.load(Kind::Sudoku).unwrap().unwrap().rows,
+            intent.rows
+        );
+        assert!(journal.load(Kind::Mtproto).is_err());
+        assert_eq!(journal.path().metadata().unwrap().mode() & 0o777, 0o600);
+        journal.save(None).unwrap();
+        assert!(journal.load(Kind::Sudoku).unwrap().is_none());
+    }
+    #[test]
+    fn invalid_candidate_cannot_be_restored() {
+        let mut rows = fixture();
+        rows[0].1[0].connection_id = "other".into();
+        assert!(!allowed(Kind::Sudoku, &rows));
+        let intent = Intent {
+            version: 1,
+            kind: Kind::Sudoku,
+            recorded_at: 0,
+            attempts: MAX_ATTEMPTS + 1,
+            rows: fixture(),
+            policy: None,
+            publication: None,
+        };
+        assert!(!intent.valid(Kind::Sudoku));
+    }
+}
