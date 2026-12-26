@@ -35,6 +35,12 @@ if schema_upgrade:
 package = ("/package/fixture-schema-two.deb" if schema_upgrade else
            "/package/fixture-before.deb" if upgrade_drill else "/package/connect-hub-re_amd64.deb")
 bootstrap = os.getenv("CONNECT_HUB_RE_CI_BOOTSTRAP")
+english = os.getenv("CONNECT_HUB_LANG") == "en"
+def label(ru, en):
+    return en if english else ru
+def redact(value):
+    return re.sub(r"(Пароль|Password): [^\s]+", r"\1: [redacted]", value)
+
 if bootstrap:
     command = ["bash", bootstrap]
 else:
@@ -50,7 +56,7 @@ host = os.getenv("CONNECT_HUB_RE_CI_HOST", "127.0.0.1")
 complete_fixture = os.getenv("CONNECT_HUB_RE_CI_COMPLETE_INSTALL") == "1"
 expected_version = os.getenv("CONNECT_HUB_RE_CI_EXPECTED_VERSION", "1.0.0")
 if complete_fixture:
-    assert bootstrap and host == "192.0.2.10" and expected_version in {"1.0.1","1.0.2","1.0.3","1.0.4"}
+    assert bootstrap and host == "192.0.2.10" and expected_version in {"1.0.1","1.0.2","1.0.3","1.0.4","1.0.5","1.0.6"}
 publication = os.getenv("CONNECT_HUB_RE_CI_PUBLICATION") == "1"
 grpc_fixture = os.getenv("CONNECT_HUB_RE_CI_GRPC") == "1"
 coexist_fixture = os.getenv("CONNECT_HUB_RE_CI_COEXIST") == "1"
@@ -60,23 +66,23 @@ transcript = b""
 status = None
 try:
     prompts = [
-        ("Включить BBR", b"y" if complete_fixture else b"n"), ("Подкачка в ГиБ", b"0"),
-        ("Установить Fail2ban", b"y" if complete_fixture else b"n"),
-        ("Публичный IPv4 или домен", host.encode()), ("Порт HTTPS панели", b"18443"),
+        (label("Включить BBR", "Enable BBR"), b"y" if complete_fixture else b"n"), (label("Подкачка в ГиБ", "Swap in GiB"), b"0"),
+        (label("Установить Fail2ban", "Install Fail2ban"), b"y" if complete_fixture else b"n"),
+        (label("Публичный IPv4 или домен", "Public IPv4 or panel domain"), host.encode()), (label("Порт HTTPS панели", "Panel HTTPS port"), b"18443"),
     ]
-    if publication:
-        prompts.append(("Получать и продлевать", b"n"))
-    for label, reply in prompts:
-        until = time.monotonic() + (240 if bootstrap and label == "Включить BBR" else 30)
-        while label.encode() not in transcript:
+    if publication or (bootstrap and os.getenv("CONNECT_HUB_RE_CI_DOMAIN") == "1"):
+        prompts.append((label("Получать и продлевать", "Obtain and renew certificate"), b"n"))
+    for prompt, reply in prompts:
+        until = time.monotonic() + (240 if bootstrap and prompt == label("Включить BBR", "Enable BBR") else 30)
+        while prompt.encode() not in transcript:
             if time.monotonic() > until:
-                raise RuntimeError(f"prompt {label} not reached")
+                raise RuntimeError(f"prompt {prompt} not reached")
             if select.select([fd], [], [], 0.2)[0]:
                 try:
                     transcript += os.read(fd, 8192)
                 except OSError as error:
-                    text = re.sub(r"Пароль: [^\s]+", "Пароль: [redacted]", transcript.decode(errors="replace"))
-                    raise RuntimeError(f"installer left before {label}: {text[-4000:]}") from error
+                    text = redact(transcript.decode(errors="replace"))
+                    raise RuntimeError(f"installer left before {prompt}: {text[-4000:]}") from error
         os.write(fd, reply + b"\n")
     until = time.monotonic() + (120 if complete_fixture else 65)
     while time.monotonic() < until:
@@ -103,10 +109,10 @@ try:
 finally:
     os.close(fd)
 decoded = transcript.decode(errors="replace")
-assert status == 0, re.sub(r"Пароль: [^\s]+", "Пароль: [redacted]", decoded)
-username = re.search(r"Логин: (hub-re-[0-9a-f]+)", decoded)[1]
-password = re.search(r"Пароль: ([0-9a-f]{48})", decoded)[1]
-assert f"Адрес панели: https://{host}:18443" in decoded
+assert status == 0, redact(decoded)
+username = re.search(r"(?:Логин|Login): (hub-re-[0-9a-f]+)", decoded)[1]
+password = re.search(r"(?:Пароль|Password): ([0-9a-f]{48})", decoded)[1]
+assert label("Адрес панели: ", "Panel address: ") + f"https://{host}:18443" in decoded
 assert original.read_text() == "original installation"
 context = ssl.create_default_context(cafile=os.getenv("CONNECT_HUB_RE_CI_CA", "/var/lib/connect-hub-re/tls/cert.pem"))
 opener = urllib.request.build_opener(
@@ -126,9 +132,9 @@ if bootstrap:
     # The bootstrap installs the published, fixed, previously verified release.
     # Confirm the real progress and retained archive against its hardcoded pins.
     for number in range(1, 6):
-        assert f"[Подготовка {number}/5]" in decoded
-        assert f"[Установка {number}/5]" in decoded
-    assert "Компиляция не нужна." in decoded
+        assert label(f"[Подготовка {number}/5]", f"[Preparation {number}/5]") in decoded
+        assert label(f"[Установка {number}/5]", f"[Installation {number}/5]") in decoded
+    assert label("Компиляция не нужна.", "No compilation required.") in decoded
     assert not list(Path('/var/tmp').glob('connect-hub-re-build.*'))
     assert not any(line.startswith('re-build-') for line in Path('/etc/passwd').read_text().splitlines())
     recovery = Path("/var/lib/connect-hub-re-recovery")
@@ -153,7 +159,8 @@ if bootstrap:
     version = subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", "connect-hub-re"],text=True).strip()
     archived_version = subprocess.check_output(["dpkg-deb", "-f", archive, "Version"],text=True).strip()
     pinned = re.search(r"^source_rev=([a-f0-9]{40})$", Path(bootstrap).read_text(), re.MULTILINE)
-    package_pin = re.search(r"^package_sha=([a-f0-9]{64})$", Path(bootstrap).read_text(), re.MULTILINE)
+    arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
+    package_pin = re.search(rf"^package_sha(?:_{arch})?=([a-f0-9]{{64}})$", Path(bootstrap).read_text(), re.MULTILINE)
     assert pinned and package_pin and version == archived_version == expected_version
     assert digest == package_pin[1]
     assert Path("/usr/share/connect-hub-re/BUILD_SOURCE").read_text().strip() == pinned[1]
@@ -163,6 +170,20 @@ if bootstrap:
         assert package_tar.extractfile("./usr/share/connect-hub-re/BUILD_SOURCE").read().decode().strip() == pinned[1]
     assert subprocess.run(["runuser", "-u", "connect-hub-re", "--", "test", "-r", str(archive)]).returncode != 0
     print(f"Guided Debian bootstrap: prebuilt {expected_version}, all ten visible stages, exact package retained in private root archive; no compilation")
+    if expected_version == "1.0.6":
+        assert label("УСТАНОВКА ЗАВЕРШЕНА", "INSTALLATION COMPLETE") in decoded
+        assert label("Вход администратора проверен.", "Administrator login verified.") in decoded
+        for unit in ("connect-hub-re.service", "connect-hub-re-https.service"):
+            subprocess.check_call(["systemctl", "is-enabled", "--quiet", unit])
+            subprocess.check_call(["systemctl", "restart", unit])
+        for attempt in range(20):
+            try:
+                assert json.load(opener.open(origin + "/api/v1/auth/session", timeout=5))["username"] == username
+                break
+            except (OSError, urllib.error.URLError):
+                time.sleep(1)
+        else:
+            raise AssertionError("HTTPS session did not persist across service restart")
     if complete_fixture:
         assert "УСТАНОВКА ЗАВЕРШЕНА" in decoded and "Вход администратора проверен." in decoded
         assert decoded.count("Адрес панели: ") == decoded.count("Логин: ") == decoded.count("Пароль: ") == 1

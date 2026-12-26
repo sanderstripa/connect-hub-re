@@ -3,7 +3,8 @@
 set -Eeuo pipefail
 umask 077
 host=$1 external_port=$2 local_port=$3
-work=$4 acme=${5:-0}
+work=$4 acme=${5:-0} publish_cores=${6:-1}
+[[ $publish_cores == 0 || $publish_cores == 1 ]] || exit 64
 [[ $acme == 0 || $acme == 1 ]] || exit 64
 [[ $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || exit 64
 [[ $external_port =~ ^[0-9]{4,5}$ && $local_port =~ ^[0-9]{4,5}$ ]] || exit 64
@@ -46,7 +47,7 @@ if ((acme == 0)) && [[ ! -s $tls/cert.pem ]]; then
     install -m 0600 -o connect-hub-re -g connect-hub-re "$work/key.pem" "$tls/key.pem"
     : >"$work/self-signed"
 fi
-if ((trusted || acme)); then
+if ((publish_cores && (trusted || acme))); then
     # Reserve the managed loopback backend ports; never route the fresh
     # public edge to an unrelated service already listening on a port.
     for backend_port in 19090 19091 19092 19093; do
@@ -55,12 +56,14 @@ if ((trusted || acme)); then
     done
     bash "$app/setup-vless-engine.sh" "$work"
 fi
-bash "$app/render-https.sh" "$host" "$external_port" "$local_port" "$tls" "$acme" "$trusted" >"$work/https.caddy"
+renderer="$app/render-https.sh"
+if ((!publish_cores && (trusted || acme))); then renderer="$app/render-panel-https.sh"; fi
+bash "$renderer" "$host" "$external_port" "$local_port" "$tls" "$acme" "$trusted" >"$work/https.caddy"
 install -m 0644 "$work/https.caddy" "$config/https.caddy"
 runuser -u connect-hub-re -- "$app/caddy" validate --config "$config/https.caddy" --adapter caddyfile
 # Only a new trusted install using the exact privacy-filtered template.
 # Historical managed environments are left untouched by the updater.
-if ((trusted || acme)); then
+if ((publish_cores && (trusted || acme))); then
     [[ -f $app/render-https.sh && ! -L $app/render-https.sh &&
         $(stat -c '%u:%a' "$app/render-https.sh") == 0:755 ]]
     printf '%s  %s\n' 07604b9603ceb503f15d02b56c3ac7100c9decc2fe8de479b92180aaa93311d4 "$app/render-https.sh" | sha256sum -c --status

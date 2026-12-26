@@ -52,6 +52,7 @@ install -m 0644 "$script_dir/connect-hub-re-guard.service" "$root/usr/lib/system
 install -m 0644 "$script_dir/connect-hub-re-updates.service" "$root/usr/lib/systemd/system/connect-hub-re-updates.service"
 install -m 0755 "$script_dir/setup-https.sh" "$root/usr/lib/connect-hub-re/setup-https.sh"
 install -m 0755 "$script_dir/render-https.sh" "$root/usr/lib/connect-hub-re/render-https.sh"
+install -m 0755 "$script_dir/render-panel-https.sh" "$root/usr/lib/connect-hub-re/render-panel-https.sh"
 install -m 0755 "$script_dir/render-https-v1.sh" "$root/usr/lib/connect-hub-re/render-https-v1.sh"
 install -m 0755 "$script_dir/render-https-v2.sh" "$root/usr/lib/connect-hub-re/render-https-v2.sh"
 install -m 0755 "$script_dir/render-https-v3.sh" "$root/usr/lib/connect-hub-re/render-https-v3.sh"

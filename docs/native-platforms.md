@@ -31,3 +31,14 @@ claim that the public bootstrap, guided HTTPS installer, update transaction, HTT
 setup, or protocol-specific binary downloads are compatible on every
 platform. Their architecture-specific assets, hashes and integration tests
 must be completed before widening the stable installer's support declaration.
+
+
+For the 1.0.6 installer gate, each native matrix also exercises the public
+launcher against an isolated HTTPS download fixture serving the exact native
+package and guided script, with real TLS trust, redirects, fresh installation,
+generated credentials and restart checks. Debian uses Russian with optional
+BBR/Fail2ban; Ubuntu uses English, including a locally trusted DNS certificate
+on Ubuntu 24.04. A live external ACME transaction and kernel swap activation
+are not asserted by an isolated container. Advanced protocol publication
+remains limited to the previously verified topology. The installer does not
+expand advanced upgrade support.
