@@ -14,7 +14,31 @@ on:
 permissions:
   contents: read
 jobs:
+  browser-assets:
+    # WASM/JS assets are browser-targeted and do not depend on host CPU or
+    # glibc. Build them once on a host compatible with the pinned bindgen tool.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-unknown-unknown
+      - name: Build exact browser assets
+        run: |
+          cargo install trunk --locked --version 0.22.2
+          (cd crates/web && trunk build --locked --release)
+          git diff --exit-code -- Cargo.lock
+          test -s crates/web/dist/index.html
+          find crates/web/dist -name '*.wasm' -size +0c -print -quit | grep -q .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-platform-browser-assets
+          path: crates/web/dist/
+          if-no-files-found: error
   native-package:
+    needs: browser-assets
     strategy:
       fail-fast: false
       matrix:
@@ -30,16 +54,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.100.1
-          targets: wasm32-unknown-unknown
-      - name: Build native server and WASM UI
+      - name: Build native server
         run: |
           test "$(dpkg --print-architecture)" = "${{ matrix.architecture }}"
           cargo build --locked --release -p connect-hub-server
-          # Build the pinned browser tool on the native architecture rather than
-          # using the previously amd64-only prebuilt Trunk archive.
-          cargo install trunk --locked --version 0.22.2
-          (cd crates/web && trunk build --locked --release)
           git diff --exit-code -- Cargo.lock
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-platform-browser-assets
+          path: crates/web/dist
       - name: Build and verify native package
         run: |
           version=$(sed -n 's/^version = "\([0-9.]*\)"/\1/p' Cargo.toml | head -n1)

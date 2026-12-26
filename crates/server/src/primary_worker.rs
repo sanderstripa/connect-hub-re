@@ -93,6 +93,8 @@ enum Request {
     Usage {},
     Online {},
     Metrics {},
+    // Private IPC only: never return a credential-derived digest over HTTP.
+    Reconcile { candidate: Option<[u8; 32]> },
     Action {
         action: RuntimeAction,
         rows: Rows,
@@ -127,6 +129,36 @@ fn allowed(kind: Kind, rows: &Rows) -> bool {
                 && c.iter()
                     .all(|u| u.connection_id == r.id && u.config.enabled)
         })
+}
+
+// This identifies the original desired set, including credentials that may
+// later be safely pruned by expiry recovery. It stays in the private worker
+// journal and authenticated IPC, never public status or logs.
+fn fingerprint(kind: Kind, rows: &Rows, policy: Option<&XrayNetworkPolicy>, publication: Option<&PublicationSpec>) -> Result<[u8;32]> {
+    use sha2::{Digest, Sha256};
+    let mut value = serde_json::to_value((kind, rows, policy, publication))
+        .map_err(|_| "cannot encode candidate identity")?;
+    value.sort_all_objects();
+    let encoded = Zeroizing::new(serde_json::to_vec(&value)
+        .map_err(|_| "cannot encode candidate identity")?);
+    Ok(Sha256::digest(encoded.as_slice()).into())
+}
+
+fn selected_rows(kind: Kind, snapshot: &Rows) -> Result<Rows> {
+    let mut selected = vec![];
+    for (record, clients) in snapshot {
+        if !record.config.enabled || !kind.owns(record.config.protocol) { continue; }
+        if snapshot.iter().any(|(r, _)| r.id != record.id && r.config.enabled && r.config.port == record.config.port) {
+            return Err("worker port conflicts with another enabled connection".into());
+        }
+        if clients.len() > 512 { return Err("worker client limit exceeded".into()); }
+        let mut clients: Vec<_> = clients.iter().filter(|c| c.config.enabled).cloned().collect();
+        clients.sort_by(|a,b| a.id.cmp(&b.id));
+        selected.push((record.clone(), clients));
+    }
+    selected.sort_by(|a,b| a.0.id.cmp(&b.0.id));
+    if !allowed(kind,&selected) { return Err("worker requires enabled endpoints".into()); }
+    Ok(selected)
 }
 
 /// Linux's boot clock includes suspend and survives a worker restart. It is
@@ -198,12 +230,18 @@ struct Intent {
     #[serde(default)]
     clock: Option<ClockAnchor>,
     attempts: u8,
+    #[serde(default)]
+    desired_fingerprint: Option<[u8; 32]>,
     rows: Rows,
     policy: Option<XrayNetworkPolicy>,
     publication: Option<PublicationSpec>,
 }
 const MAX_ATTEMPTS: u8 = 3;
 impl Intent {
+    fn fingerprint(&self) -> Result<[u8; 32]> {
+        self.desired_fingerprint.map(Ok).unwrap_or_else(||
+            fingerprint(self.kind, &self.rows, self.policy.as_ref(), self.publication.as_ref()))
+    }
     fn valid(&self, kind: Kind) -> bool {
         self.version == 1
             && self.kind == kind
@@ -364,6 +402,8 @@ struct Supervisor {
     binary: PathBuf,
     allow_sudoku_wildcard: bool,
     recovery_requires_confirmation: bool,
+    configuration_mismatch: bool,
+    pending_stop: bool,
 }
 impl Supervisor {
     fn event(&mut self, priority: u8, message: &'static str) {
@@ -386,12 +426,15 @@ impl Supervisor {
         let mut status = self.engine.status();
         if self.journal_failed
             || self.recovery_requires_confirmation
+            || self.configuration_mismatch
             || self.intent.is_some() && status.phase != RuntimePhase::Running
         {
             status.phase = RuntimePhase::Failed;
             status.message = Some(
                 if self.journal_failed {
                     "worker intent storage unavailable; explicit stop required"
+                } else if self.configuration_mismatch {
+                    "stored configuration differs from committed generation; explicit stop or start required"
                 } else if self.recovery_requires_confirmation {
                     "no eligible clients for automatic recovery; explicit stop or start required"
                 } else {
@@ -402,14 +445,42 @@ impl Supervisor {
         }
         status
     }
+    async fn durable_stop(&mut self) -> Result<RuntimeStatus> {
+        // Prefer durable invalidation before stopping. Even if storage has
+        // failed, still stop the running child and retry invalidation on tick.
+        self.pending_stop = true;
+        self.intent = None;
+        let cleared = self.journal.save(None);
+        let stopped = self.engine.action(&vec![], None, RuntimeAction::Stop).await;
+        self.pending_stop = cleared.is_err() || stopped.is_err();
+        self.journal_failed = self.pending_stop;
+        cleared?;
+        stopped
+    }
     async fn recover(&mut self) {
-        if self.journal_failed || self.recovery_requires_confirmation {
+        if self.pending_stop {
+            if self.durable_stop().await.is_ok() {
+                self.event(6, "Pending durable stop completed");
+            }
+            return;
+        }
+        if self.journal_failed || self.recovery_requires_confirmation || self.configuration_mismatch {
             return;
         }
         let observed = self.engine.status();
         let Some(mut intent) = self.intent.clone() else {
             return;
         };
+        // Preserve the original desired identity before pruning any clients.
+        if intent.desired_fingerprint.is_none() {
+            match intent.fingerprint() {
+                Ok(hash) => intent.desired_fingerprint = Some(hash),
+                Err(_) => {
+                    let _ = self.durable_stop().await;
+                    return;
+                }
+            }
+        }
         let current = ClockAnchor::sample();
         let mut trusted_now = intent
             .clock
@@ -444,8 +515,7 @@ impl Supervisor {
                     {
                         intent.clock = current;
                         if self.journal.save(Some(&intent)).is_err() {
-                            self.journal_failed = true;
-                            let _ = self.engine.action(&vec![], None, RuntimeAction::Stop).await;
+                            let _ = self.durable_stop().await;
                         } else {
                             self.intent = Some(intent);
                         }
@@ -453,21 +523,7 @@ impl Supervisor {
                 }
                 return;
             }
-            if self.journal.save(None).is_err() {
-                self.journal_failed = true;
-                let _ = self.engine.action(&vec![], None, RuntimeAction::Stop).await;
-                return;
-            }
-            self.intent = None;
-            if self
-                .engine
-                .action(&vec![], None, RuntimeAction::Stop)
-                .await
-                .is_err()
-            {
-                self.journal_failed = true;
-                return;
-            }
+            if self.durable_stop().await.is_err() { return; }
             self.event(
                 4,
                 "Timed credentials withheld after clock continuity was lost",
@@ -535,9 +591,24 @@ impl Supervisor {
             self.event(6, "Dedicated engine restored");
         }
     }
+    async fn reconcile(&mut self, candidate: Option<[u8; 32]>) -> Result<Reply> {
+        let Some(intent) = &self.intent else {
+            return Ok(Reply::Status(self.status()));
+        };
+        if candidate.is_some_and(|candidate| intent.fingerprint().is_ok_and(|hash| hash == candidate)) {
+            return Ok(Reply::Status(self.status()));
+        }
+        // Never start the replacement automatically. Clearing old intent
+        // before stopping also prevents a later worker restart reviving it.
+        self.configuration_mismatch = true;
+        self.event(4, "Committed generation no longer matches desired database configuration");
+        self.durable_stop().await?;
+        Ok(Reply::Status(self.status()))
+    }
     async fn handle(&mut self, request: Request) -> Result<Reply> {
         match request {
             Request::Status {} => Ok(Reply::Status(self.status())),
+            Request::Reconcile { candidate } => self.reconcile(candidate).await,
             Request::Stats {} => self.engine.stats().await,
             Request::Describe {} => Ok(Reply::Description {
                 binary: self.binary.clone(),
@@ -559,15 +630,9 @@ impl Supervisor {
                     }
                     // Persist the explicit stop before dropping the child, avoiding
                     // automatic reactivation if the worker crashes during stop.
-                    if let Err(err) = self.journal.save(None) {
-                        self.journal_failed = true;
-                        return Err(err);
-                    }
-                    self.intent = None;
                     self.recovery_requires_confirmation = false;
-                    let result = self.engine.action(&vec![], None, action).await;
-                    self.journal_failed = result.is_err();
-                    return result.map(Reply::Status);
+                    self.configuration_mismatch = false;
+                    return self.durable_stop().await.map(Reply::Status);
                 }
                 if !allowed(self.kind, &rows) || (self.kind == Kind::Xray) != policy.is_some() {
                     return Err("invalid worker candidate scope".into());
@@ -591,8 +656,9 @@ impl Supervisor {
                 self.engine
                     .action(&rows, policy.as_ref(), RuntimeAction::Validate)
                     .await?;
+                let desired_fingerprint = fingerprint(self.kind, &rows, policy.as_ref(), self.publication.as_ref())?;
                 let previous = self.intent.clone().filter(|old| {
-                    old.rows == rows && old.policy == policy && old.publication == self.publication
+                    old.fingerprint().is_ok_and(|hash| hash == desired_fingerprint)
                 });
                 if let Err(err) = self.journal.save(None) {
                     self.journal_failed = true;
@@ -600,6 +666,7 @@ impl Supervisor {
                 }
                 self.intent = None;
                 self.recovery_requires_confirmation = false;
+                self.configuration_mismatch = false;
                 match self.engine.action(&rows, policy.as_ref(), action).await {
                     Ok(status) => {
                         let intent = Intent {
@@ -608,14 +675,15 @@ impl Supervisor {
                             recorded_at: crate::now(),
                             clock: ClockAnchor::sample(),
                             attempts: 0,
+                            desired_fingerprint: Some(desired_fingerprint),
                             rows,
                             policy,
                             publication: self.publication.clone(),
                         };
                         if self.journal.save(Some(&intent)).is_err() {
-                            self.journal_failed = true;
-                            let _ = self.journal.save(None);
-                            let _ = self.engine.action(&vec![], None, RuntimeAction::Stop).await;
+                            if self.durable_stop().await.is_err() {
+                                return Err("engine start not committed; durable stop pending".into());
+                            }
                             return Err("engine start not committed; stopped for safety".into());
                         }
                         self.intent = Some(intent);
@@ -737,6 +805,8 @@ pub async fn serve(
         binary,
         allow_sudoku_wildcard,
         recovery_requires_confirmation,
+        configuration_mismatch: false,
+        pending_stop: false,
     };
     check_dir(kind.dir(), panel, worker, true)?;
     std::os::unix::fs::chown(kind.dir(), None, Some(panel.gid))
@@ -845,7 +915,7 @@ impl WorkerClient {
     async fn call_raw(&self, request: Request) -> Result<Reply> {
         check_socket(self.kind.dir(), self.kind.socket(), self.panel, self.worker)?;
         let seconds = match request {
-            Request::Action { .. } => 120,
+            Request::Action { .. } | Request::Reconcile { .. } => 120,
             _ => 10,
         };
         let reply = timeout(Duration::from_secs(seconds), async {
@@ -910,52 +980,36 @@ impl WorkerClient {
             _ => Err("unexpected Xray metrics response".into()),
         }
     }
+    pub(crate) async fn reconcile(&self, db: &crate::data::Store) -> Result<()> {
+        // A stopped/unconfigured controller has no committed active set.
+        if matches!(self.status().await?.phase, RuntimePhase::Stopped | RuntimePhase::NotConfigured) {
+            return Ok(());
+        }
+        let candidate = match crate::data::runtime_snapshot_with_policy(db, self.kind == Kind::Xray).await {
+            Ok((snapshot, policy)) => selected_rows(self.kind, &snapshot).ok()
+                .map(|rows| fingerprint(self.kind, &rows, policy.as_ref(), self.publication.as_ref()))
+                .transpose()?,
+            // Known invalid persisted configuration is not equivalent to a
+            // temporarily unreachable database. Never keep a known stale set.
+            Err(crate::data::StoreError::InvalidPersisted | crate::data::StoreError::Validation(_)) => None,
+            Err(_) => return Err("cannot read desired configuration; reconciliation deferred".into()),
+        };
+        match self.call(Request::Reconcile { candidate }).await? {
+            Reply::Status(_) => Ok(()),
+            _ => Err("unexpected worker reconciliation response".into()),
+        }
+    }
     pub(crate) async fn action(
         &self,
         db: &crate::data::Store,
         action: RuntimeAction,
     ) -> Result<RuntimeStatus> {
-        let rows = if matches!(action, RuntimeAction::Stop) {
-            vec![]
+        let (rows, policy) = if matches!(action, RuntimeAction::Stop) {
+            (vec![], None)
         } else {
-            let snapshot = crate::data::runtime_snapshot(db)
-                .await
-                .map_err(|_| "cannot read worker candidate")?;
-            let mut selected = vec![];
-            for (record, clients) in &snapshot {
-                if !record.config.enabled || !self.kind.owns(record.config.protocol) {
-                    continue;
-                }
-                if snapshot.iter().any(|(r, _)| {
-                    r.id != record.id && r.config.enabled && r.config.port == record.config.port
-                }) {
-                    return Err("worker port conflicts with another enabled connection".into());
-                }
-                if clients.len() > 512 {
-                    return Err("worker client limit exceeded".into());
-                }
-                selected.push((
-                    record.clone(),
-                    clients
-                        .iter()
-                        .filter(|c| c.config.enabled)
-                        .cloned()
-                        .collect(),
-                ));
-            }
-            if !allowed(self.kind, &selected) {
-                return Err("worker requires one enabled endpoint".into());
-            }
-            selected
-        };
-        let policy = if self.kind == Kind::Xray && !matches!(action, RuntimeAction::Stop) {
-            Some(
-                crate::network_policy::load(db)
-                    .await
-                    .map_err(|_| "cannot read Xray routing policy")?,
-            )
-        } else {
-            None
+            let (snapshot, policy) = crate::data::runtime_snapshot_with_policy(db, self.kind == Kind::Xray)
+                .await.map_err(|_| "cannot read worker candidate")?;
+            (selected_rows(self.kind, &snapshot)?, policy)
         };
         match self
             .call(Request::Action {
@@ -1076,6 +1130,72 @@ mod tests {
         assert_eq!(advanced.trusted_now(&rollback), None);
     }
     #[test]
+    fn desired_generation_survives_pruning_but_detects_revocation() {
+        let mut rows = fixture();
+        let mut timed = rows[0].1[0].clone();
+        timed.id = "timed".into();
+        timed.config.expires_at = Some(1_100);
+        rows[0].1.push(timed);
+        let selected = selected_rows(Kind::Sudoku,&rows).unwrap();
+        let hash = fingerprint(Kind::Sudoku,&selected,None,None).unwrap();
+        let mut intent = Intent {
+            version: 1, kind: Kind::Sudoku, recorded_at: 1_000,
+            clock: None, attempts: 0, desired_fingerprint: Some(hash),
+            rows: selected.clone(), policy: None, publication: None,
+        };
+        intent.rows = recovery_rows(&intent.rows,Some(1_100));
+        assert_eq!(intent.rows[0].1.len(),1);
+        assert_eq!(intent.fingerprint().unwrap(),hash);
+        // A disabled or modified credential must change the desired identity.
+        rows[0].1[0].config.enabled = false;
+        let revoked = selected_rows(Kind::Sudoku,&rows).unwrap();
+        assert_ne!(fingerprint(Kind::Sudoku,&revoked,None,None).unwrap(),hash);
+        rows[0].1[0].config.enabled = true;
+        rows[0].1[0].config.credentials = serde_json::json!({"key":"other-fixture-key"});
+        let changed = selected_rows(Kind::Sudoku,&rows).unwrap();
+        assert_ne!(fingerprint(Kind::Sudoku,&changed,None,None).unwrap(),hash);
+        // Database row ordering cannot produce a false mismatch.
+        let mut reversed = selected.clone();
+        reversed[0].1.reverse();
+        assert_eq!(fingerprint(Kind::Sudoku,&selected_rows(Kind::Sudoku,&reversed).unwrap(),None,None).unwrap(),hash);
+        // Old journals can be read conservatively but cannot assert the
+        // original desired identity once credentials have been pruned.
+        intent.desired_fingerprint = None;
+        assert_ne!(intent.fingerprint().unwrap(),hash);
+    }
+    #[tokio::test]
+    async fn stop_retries_durable_invalidation_after_storage_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal { dir: dir.path().into() };
+        // A directory at the intent file path makes removal fail, regardless
+        // of the current user's filesystem privilege.
+        std::fs::create_dir(journal.path()).unwrap();
+        let mut worker = Supervisor {
+            kind: Kind::Sudoku,
+            engine: Engine::Sudoku(crate::sudoku::SudokuRuntime::new(Some("/missing-fixture-executable".into()), true)),
+            journal,
+            intent: None,
+            next_retry: Instant::now(),
+            journal_failed: false,
+            publication: None,
+            events: Default::default(),
+            binary: "/missing-fixture-executable".into(),
+            allow_sudoku_wildcard: true,
+            recovery_requires_confirmation: false,
+            configuration_mismatch: false,
+            pending_stop: false,
+        };
+        assert!(worker.durable_stop().await.is_err());
+        assert!(worker.pending_stop);
+        assert!(worker.journal_failed);
+        assert_eq!(worker.status().phase,RuntimePhase::Failed);
+        std::fs::remove_dir(worker.journal.path()).unwrap();
+        worker.recover().await;
+        assert!(!worker.pending_stop);
+        assert!(!worker.journal_failed);
+        assert_eq!(worker.status().phase,RuntimePhase::Stopped);
+    }
+    #[test]
     fn typed_handshake_and_status_roundtrip() {
         let request = serde_json::to_vec(&Request::Describe {}).unwrap();
         assert!(matches!(
@@ -1126,6 +1246,7 @@ mod tests {
             recorded_at: crate::now(),
             clock: None,
             attempts: 1,
+            desired_fingerprint: None,
             rows,
             policy: None,
             publication: None,
@@ -1152,6 +1273,7 @@ mod tests {
             recorded_at: 0,
             clock: None,
             attempts: MAX_ATTEMPTS + 1,
+            desired_fingerprint: None,
             rows: fixture(),
             policy: None,
             publication: None,

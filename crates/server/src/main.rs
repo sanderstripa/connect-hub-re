@@ -517,6 +517,8 @@ async fn main() -> anyhow::Result<()> {
                 anyhow::bail!("Xray worker requires Linux");
             }
             if subscription_urls { http::AppState::enable_subscription_urls(&mut state).await?; }
+            #[cfg(target_os="linux")]
+            http::start_primary_reconciliation(&state,xray_worker,sudoku_worker,mtproto_worker);
             if let Some(agent)=node_control_agent{http::start_node_control_agent(&state,agent,managed_network);}
             let app = http::router(state, if api_only { None } else { Some(ui_dir) });
             let listener = tokio::net::TcpListener::bind(bind).await?;

@@ -323,6 +323,49 @@ fn cookie_header(token: &str, secure: bool, expired: bool) -> Result<HeaderValue
     HeaderValue::from_str(&auth::cookie(token, secure, expired)).map_err(|_| ApiError::internal())
 }
 
+/// Reconcile each independently owned primary core with the current
+/// database at panel startup and after an unavailable worker returns.
+/// A temporary database or socket error is not proof of revocation.
+#[cfg(target_os="linux")]
+pub fn start_primary_reconciliation(state: &Arc<AppState>, xray: bool, sudoku: bool, mtproto: bool) {
+    use crate::primary_worker::Kind;
+    for (enabled, kind) in [(xray, Kind::Xray),(sudoku, Kind::Sudoku),(mtproto, Kind::Mtproto)] {
+        if !enabled { continue; }
+        let weak = Arc::downgrade(state);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut unavailable = false;
+            loop {
+                tick.tick().await;
+                let Some(state) = weak.upgrade() else { break; };
+                let _lease = state.configuration.read().await;
+                // Keep the per-engine lock for the entire check so no older
+                // candidate can race with a newer explicit lifecycle action.
+                let result = match kind {
+                    Kind::Xray => {
+                        let runtime = state.runtime.xray.lock().await;
+                        match runtime.remote_worker() { Some(client) => client.reconcile(&state.db).await, None => Ok(()) }
+                    }
+                    Kind::Sudoku => {
+                        let runtime = state.runtime.sudoku.lock().await;
+                        match runtime.remote_worker() { Some(client) => client.reconcile(&state.db).await, None => Ok(()) }
+                    }
+                    Kind::Mtproto => {
+                        let runtime = state.runtime.mtproto.lock().await;
+                        match runtime.remote_worker() { Some(client) => client.reconcile(&state.db).await, None => Ok(()) }
+                    }
+                };
+                if result.is_err() && !unavailable {
+                    tracing::warn!(engine=?kind,"Dedicated generation reconciliation unavailable; will retry");
+                } else if result.is_ok() && unavailable {
+                    tracing::info!(engine=?kind,"Dedicated generation reconciliation available again");
+                }
+                unavailable = result.is_err();
+            }
+        });
+    }
+}
 pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
     arm_observed_usage(&state);
     let api = Router::new()

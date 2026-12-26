@@ -99,7 +99,8 @@ async fn postgres_copy_api_runtime_and_reopen(){
         .bind(&group_id).bind("b".repeat(64)).execute(sqlite.sqlite().unwrap()).await.unwrap();
     let policy=json!({"rules":[{"action":"reject","kind":"domain","value":"fixture.invalid"}],"resolvers":["192.0.2.53:53"]});
     assert_eq!(call(&source_app,"PUT","/api/v1/network/xray-policy",Some(&source_cookie),Some(ORIGIN),Some(policy.clone())).await.status(),StatusCode::OK);
-    let before=data::runtime_snapshot(&sqlite).await.unwrap();
+    let before_with_policy=data::runtime_snapshot_with_policy(&sqlite,true).await.unwrap();
+    let before=before_with_policy.0.clone();
     // Stop the fixture panel and close its pool before taking the byte
     // baseline: the host-history sampler can otherwise commit between the
     // checkpoint and pool shutdown. Flush using a separate owned connection
@@ -156,6 +157,7 @@ async fn postgres_copy_api_runtime_and_reopen(){
     assert_eq!((report.administrators,report.connections,report.clients,report.sessions_not_copied),(1,13,13,1));
     assert_eq!(original,std::fs::read(&source).unwrap(),"source was modified");
     assert_eq!(before,data::runtime_snapshot(&pg).await.unwrap(),"configuration or credential parity failed");
+    assert_eq!(before_with_policy,data::runtime_snapshot_with_policy(&pg,true).await.unwrap(),"atomic configuration and Xray policy snapshot parity failed");
     assert!(auth::identity(&pg,&session).await.is_err(),"old SQLite session leaked into PostgreSQL");
     assert!(data::copy_sqlite_to_postgres(&source,&pg).await.is_err(),"nonempty destination overwritten");
     assert_eq!(before,data::runtime_snapshot(&pg).await.unwrap());

@@ -379,11 +379,12 @@ impl SudokuRuntime{
     }
     pub(crate) async fn action_with_rows(&mut self,rows:&[(Connection,Vec<Client>)],action:RuntimeAction)->Result<RuntimeStatus>{
         self.status();
-        let bin=self.binary()?;
         if matches!(action,RuntimeAction::Stop){
+            if self.bin.is_none()&&self.active.is_none(){return Err("Sudoku executable not configured".into());}
             if let Some(active)=self.active.as_mut(){active.stop().await?;}
             self.active=None;self.clear(RuntimePhase::Stopped,None);return Ok(self.status());
         }
+        let bin=self.binary()?;
         if matches!(action,RuntimeAction::Start)&&self.running(){return Err("Sudoku is already running".into());}
         let mut selected=rows.iter().filter(|(c,_)|c.config.enabled&&c.config.protocol==Protocol::Sudoku);
         let (record,clients)=selected.next().ok_or("no enabled Sudoku connection")?;

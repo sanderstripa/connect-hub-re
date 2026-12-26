@@ -5,7 +5,7 @@ builder requires the native ELF machine and dpkg architecture to agree and
 sets its glibc dependency using the executable's actual version requirements.
 Unknown dynamic-library dependencies are rejected.
 
-The new workflow `native-platforms.yml` builds on native Ubuntu 22.04 hosts
+The workflow `native-platforms.yml` builds the common browser-targeted WASM/JS assets on Ubuntu 24.04, then builds each native server on Ubuntu 22.04 hosts
 and exercises the exact package on disposable systemd guests running Debian
 13 and Ubuntu 22.04, 24.04 and 26.04 (the standard-security-maintenance
 Ubuntu LTS set as of December 2026). Ubuntu Pro/ESM and legacy coverage are
@@ -17,7 +17,12 @@ startup and restart, HTTPS-independent loopback login, persisted session and
 absence of unintended network-core activation. A separate clean guest runs
 the actual interactive candidate installer with a verified native local
 package, checks login and restart, and revalidates the provisioned identities. The workflow preserves
-verified candidate files rather than publishing a release. This is not a
+verified candidate files rather than publishing a release. An earlier candidate
+(run 51937999067) passed amd64 on all four target operating systems. ARM64
+server compilation succeeded but browser post-processing failed because the
+prebuilt wasm-bindgen executable required glibc 2.38; the separate common
+browser build avoids that build-tool dependency on the ARM64 server host.
+The ARM64 installation matrix must still pass before declaring support. This is not a
 claim that the public bootstrap, guided HTTPS installer, update transaction, HTTPS
 setup, or protocol-specific binary downloads are compatible on every
 platform. Their architecture-specific assets, hashes and integration tests

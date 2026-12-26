@@ -50,6 +50,23 @@ It is not a release announcement. The current published source version remains
   bootstrap and guided installer are intentionally not advertised on any
   additional system until the full install, network and rollback gates pass.
 
+## Generation consistency checkpoint
+
+- Dedicated controllers remember the original desired identity separately
+  from the expiry-filtered recovery rows. The panel uses a consistent
+  database read transaction for credentials and Xray policy and periodically
+  reconciles each reachable worker. Confirmed mismatches invalidate the old
+  committed intent and stop the old generation without automatically applying
+  the new configuration.
+- The systemd fixture exercises revocation while the panel is stopped, then
+  checks that the formerly active worker cannot restore the old configuration
+  after the panel reconnects. Offline edits while the panel is unavailable
+  require the operator to stop the workers first.
+- Native amd64 installation checks passed on the four standard-support target
+  Linux systems (run 51937999067). ARM64 compilation succeeded, but the
+  prebuilt WASM post-processor required a newer glibc than the build host.
+  Browser assets are now built separately; the ARM64 matrix must pass.
+
 ## Required before 1.0.5 can be considered complete
 
 | Acceptance area | Remaining work |

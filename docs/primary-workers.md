@@ -30,8 +30,23 @@ server before testing and review.
 ## Known limitations and acceptance
 
 - Independent local configuration and statistics, with scoped writes to an
-  unrelated stopped engine, are implemented. The full database/activation
-  transaction and general live editing/rollback are not yet implemented.
+  unrelated stopped engine, are implemented. The panel reads the desired
+  connections, clients and optional Xray policy in a single SQLite/PostgreSQL
+  transaction. The worker's private journal preserves a deterministic identity
+  of the original committed set, even after expiry pruning. Each dedicated
+  core is reconciled independently at panel startup and approximately every
+  15 seconds while reachable. A confirmed mismatch clears the old intent,
+  stops the old generation, and requires explicit activation of the new set.
+  Temporary database/IPC failures defer the check, not an automatic stop.
+  This deliberately preserves independent recovery while the panel is down;
+  offline database edits are not instant revocations until reconciliation,
+  so stop the worker before administrative offline restoration or edits.
+  Explicit stop and confirmed mismatch attempt to clear intent before
+  stopping, but still stop the running child if invalidation fails and retry
+  durable invalidation. A storage failure followed by a crash before
+  invalidation succeeds cannot prove durable revocation across restart; do
+  not consider that state safe to update. General live editing/rollback and
+  coordinated offline restore remain gates.
 - Recovery is bounded to three attempts. Timed credentials can be restored
   after a worker-only restart when the persisted Linux boot identifier and
   elapsed boot clock prove continuity with the last observed wall time.

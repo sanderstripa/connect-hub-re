@@ -119,7 +119,7 @@ try:
         key=request(path+"/secret",{},method="POST")
         protocol,listen,settings,credentials="mtproto","127.0.0.1",{"fake_tls_domain":"example.test"},{"secret":key["secret"]}
     record=request("/api/v1/connections",{"name":"fixture","protocol":protocol,"listen":listen,"port":24443,"enabled":True,"settings":settings})
-    request(f'/api/v1/connections/{record["id"]}/clients',{"name":"fixture","enabled":True,"credentials":credentials})
+    fixture_client=request(f'/api/v1/connections/{record["id"]}/clients',{"name":"fixture","enabled":True,"credentials":credentials})
     timed_id=None
     if kind=="mtproto":
         # A live timed credential must survive a worker-only restart on the
@@ -161,7 +161,23 @@ try:
     systemctl("restart",worker)
     wait_for(lambda: request(path)["phase"]=="stopped","explicit stop remains stopped")
     assert not (Path("/var/lib")/worker/"intent.json").exists()
-    print(f"{kind}: actual systemd ownership, panel restart, worker restart, crash recovery and explicit stop verified")
+    # Simulate an offline database change made by the operator. The worker
+    # remains independent of panel restarts, but must stop a stale generation
+    # once a reachable panel has read the changed authoritative state.
+    assert request(path,"start")["phase"]=="running"
+    systemctl("stop",name)
+    run("runuser","-u",name,"--","python3","-c",
+        "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); r=c.execute('UPDATE clients SET enabled=0 WHERE id=?',(sys.argv[2],)); assert r.rowcount==1; c.commit(); c.close()",
+        str(state/"connect-hub.sqlite"),fixture_client["id"])
+    systemctl("start",name)
+    wait_for(lambda: login().get("username")=="fixture","panel after offline data change")
+    def generation_rejected():
+        status=request(path)
+        return status["phase"]=="failed" and "differs from committed generation" in (status.get("message") or "") and not (Path("/var/lib")/worker/"intent.json").exists()
+    wait_for(generation_rejected,"stale worker generation rejected")
+    systemctl("restart",worker)
+    wait_for(lambda: request(path)["phase"]=="stopped","revoked generation remains stopped after restart")
+    print(f"{kind}: actual systemd ownership, panel restart, worker restart, crash recovery, explicit stop and offline revocation reconciliation verified")
 except Exception:
     subprocess.run(["journalctl","-u",name,"-u",worker,"--no-pager","-n","100"],check=False)
     raise

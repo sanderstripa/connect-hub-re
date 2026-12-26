@@ -335,6 +335,14 @@ pub async fn dashboard(db: &Store) -> Result<Dashboard, StoreError> {
 pub async fn runtime_snapshot(
     db: &Store,
 ) -> Result<Vec<(Connection, Vec<Client>)>, StoreError> {
+    Ok(runtime_snapshot_with_policy(db, false).await?.0)
+}
+
+/// Read the candidate and optional routing policy from the same database
+/// transaction. The panel configuration lease additionally serializes writers.
+pub async fn runtime_snapshot_with_policy(
+    db: &Store, include_policy: bool,
+) -> Result<(Vec<(Connection, Vec<Client>)>, Option<connect_hub_domain::XrayNetworkPolicy>), StoreError> {
     with_pool!(db, |pool| {
     let mut tx = pool.begin().await?;
     if db.is_postgres(){sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await?;}
@@ -355,8 +363,13 @@ pub async fn runtime_snapshot(
         .collect::<Result<Vec<Client>, StoreError>>()?;
         snapshot.push((connection, clients));
     }
+    let policy = if include_policy {
+        let raw: Option<String> = sqlx::query_scalar("SELECT policy FROM xray_network_policy WHERE slot=1")
+            .fetch_optional(&mut *tx).await?;
+        Some(raw.map(|raw| crate::network_policy::decode(&raw)).transpose()?.unwrap_or_default())
+    } else { None };
     tx.commit().await?;
-    Ok(snapshot)
+    Ok((snapshot, policy))
     })
 }
 
