@@ -167,7 +167,7 @@ pub async fn export(request:Request,snapshot:&[(Connection,Vec<Client>)],now:i64
 /// Encode the exact selected native link or tunnel configuration, with four
 /// modules of quiet zone. Only fixed SVG markup and numeric grid coordinates
 /// are rendered; credential text is never interpolated into SVG markup.
-fn qr_svg(payload:&str)->Result<String,Error>{
+pub(crate) fn qr_svg(payload:&str)->Result<String,Error>{
     use qrcodegen::{QrCode,QrCodeEcc};
     use std::fmt::Write as _;
     if payload.is_empty()||payload.len()>2953{return Err(Error::Qr);}

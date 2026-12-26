@@ -94,12 +94,15 @@ pub async fn create_admin(db: &Store, username: &str, password: String) -> Resul
     }
 }
 
-pub async fn authenticate(
-    db: &Store,
-    username: &str,
-    password: String,
-    dummy_hash: &str,
-) -> Result<String, AuthError> {
+pub struct Verified { pub(crate) id:String, pub(crate) hash:String, pub(crate) username:String }
+pub async fn authenticate(db:&Store,username:&str,password:String,dummy_hash:&str)->Result<String,AuthError>{
+    authenticate_factor(db,username,password,dummy_hash,None).await
+}
+pub async fn authenticate_factor(db:&Store,username:&str,password:String,dummy_hash:&str,code:Option<&str>)->Result<String,AuthError>{
+    let verified=verify_credentials(db,username,password,dummy_hash).await?;
+    mint(db,&verified,crate::mfa::Factor::Code(code)).await
+}
+pub async fn verify_credentials(db:&Store,username:&str,password:String,dummy_hash:&str)->Result<Verified,AuthError>{
     if !validate_username(username) || !validate_password(&password) {
         return Err(AuthError::Invalid);
     }
@@ -116,14 +119,14 @@ pub async fn authenticate(
         .to_owned();
     let valid = verify(password, candidate).await?;
     let (id, verified_hash) = admin.filter(|_| valid).ok_or(AuthError::Invalid)?;
-    store_verified_session(db, &id, &verified_hash).await
+    Ok(Verified{id,hash:verified_hash,username:username.into()})
 }
-
-async fn store_verified_session(
-    db: &Store,
-    id: &str,
-    verified_hash: &str,
-) -> Result<String, AuthError> {
+#[cfg(test)]
+async fn store_verified_session(db:&Store,id:&str,verified_hash:&str)->Result<String,AuthError>{
+    mint(db,&Verified{id:id.into(),hash:verified_hash.into(),username:String::new()},crate::mfa::Factor::Code(None)).await
+}
+pub async fn mint(db:&Store,verified:&Verified,factor:crate::mfa::Factor<'_>)->Result<String,AuthError>{
+    let id=&verified.id;let verified_hash=&verified.hash;
     let token = token();
     with_pool!(db, |pool| {
         let mut transaction = pool.begin().await?;
@@ -135,6 +138,13 @@ async fn store_verified_session(
             return Err(AuthError::Invalid);
         }
         let now = crate::now();
+        let raw:String=sqlx::query_scalar("SELECT mfa_state FROM administrators WHERE id=$1").bind(id).fetch_one(&mut *transaction).await?;
+        let mut factors=crate::mfa::Factors::parse(&raw)?;
+        factors.verify(factor,now)?;
+        if factors.enabled(){
+            let encoded=serde_json::to_string(&factors).map_err(|_|AuthError::Hash)?;
+            sqlx::query("UPDATE administrators SET mfa_state=$1 WHERE id=$2").bind(encoded).bind(id).execute(&mut *transaction).await?;
+        }
         sqlx::query("DELETE FROM sessions WHERE expires_at <= $1")
             .bind(now)
             .execute(&mut *transaction)
@@ -150,6 +160,36 @@ async fn store_verified_session(
         transaction.commit().await
     })?;
     Ok(token)
+}
+
+/// Factor changes require a live authenticated session and fresh account password.
+pub async fn session_factors(db:&Store,token:&str)->Result<crate::mfa::Factors,AuthError>{
+    if !valid_token(token){return Err(AuthError::Invalid)}
+    let raw:Option<String>=with_pool!(db,|pool|sqlx::query_scalar("SELECT a.mfa_state FROM administrators a JOIN sessions s ON s.administrator_id=a.id WHERE s.token_hash=$1 AND s.expires_at>$2").bind(fingerprint(token)).bind(crate::now()).fetch_optional(pool).await)?;
+    crate::mfa::Factors::parse(&raw.ok_or(AuthError::Invalid)?)
+}
+pub async fn verified_factors(db:&Store,verified:&Verified)->Result<crate::mfa::Factors,AuthError>{
+    let raw:Option<String>=with_pool!(db,|pool|sqlx::query_scalar("SELECT mfa_state FROM administrators WHERE id=$1 AND password_hash=$2").bind(&verified.id).bind(&verified.hash).fetch_optional(pool).await)?;
+    crate::mfa::Factors::parse(&raw.ok_or(AuthError::Invalid)?)
+}
+pub async fn change_factors(db:&Store,verified:&Verified,token:&str,change:crate::mfa::Change)->Result<(crate::mfa::Factors,Vec<String>),AuthError>{
+    if !valid_token(token){return Err(AuthError::Invalid)}
+    let id=&verified.id;let token_hash=fingerprint(token);
+    with_pool!(db,|pool|{
+        let mut tx=pool.begin().await?;
+        let locked=sqlx::query("UPDATE administrators SET password_hash=password_hash WHERE id=$1 AND password_hash=$2 AND EXISTS(SELECT 1 FROM sessions WHERE token_hash=$3 AND administrator_id=$1 AND expires_at>$4)")
+            .bind(id).bind(&verified.hash).bind(&token_hash).bind(crate::now()).execute(&mut *tx).await?;
+        if locked.rows_affected()!=1{return Err(AuthError::Invalid)}
+        let raw:String=sqlx::query_scalar("SELECT mfa_state FROM administrators WHERE id=$1").bind(id).fetch_one(&mut *tx).await?;
+        let mut factors=crate::mfa::Factors::parse(&raw)?;
+        let codes=factors.change(change)?;
+        let encoded=serde_json::to_string(&factors).map_err(|_|AuthError::Hash)?;
+        sqlx::query("UPDATE administrators SET mfa_state=$1 WHERE id=$2").bind(encoded).bind(id).execute(&mut *tx).await?;
+        // Never allow an older, password-only session to survive MFA enrolment.
+        sqlx::query("DELETE FROM sessions WHERE administrator_id=$1 AND token_hash<>$2").bind(id).bind(&token_hash).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok::<_,AuthError>((factors,codes))
+    })
 }
 
 pub async fn rotate_password(
@@ -203,6 +243,9 @@ pub async fn recover_sqlite_admin(
     username: &str,
     replacement: String,
 ) -> anyhow::Result<()> {
+    recover_sqlite_admin_with_mfa(path,username,replacement,false).await
+}
+pub async fn recover_sqlite_admin_with_mfa(path:&std::path::Path,username:&str,replacement:String,reset_mfa:bool)->anyhow::Result<()> {
     use sqlx::{
         Connection, SqliteConnection,
         sqlite::SqliteConnectOptions,
@@ -248,6 +291,7 @@ pub async fn recover_sqlite_admin(
         .execute(&mut *transaction)
         .await?;
     anyhow::ensure!(affected.rows_affected() == 1, "administrator changed; retry recovery");
+    if reset_mfa {sqlx::query("UPDATE administrators SET mfa_state='{}' WHERE id=$1").bind(&id).execute(&mut *transaction).await?;}
     sqlx::query("DELETE FROM sessions WHERE administrator_id=$1")
         .bind(&id)
         .execute(&mut *transaction)

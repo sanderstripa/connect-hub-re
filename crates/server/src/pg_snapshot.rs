@@ -36,7 +36,8 @@ fn private_source(path:&Path)->Result<std::fs::File>{
     Ok(std::fs::File::open(path)?)
 }
 fn report(p:&Payload)->Result<Report>{
-    ensure!(p.format==1 && p.migrations==schema(),"unsupported PostgreSQL backup format or schema");
+    let current=schema();
+    ensure!(p.format==1&&(p.migrations==current||(p.migrations.len()==11&&current.len()==12&&p.migrations==current[..11])),"unsupported PostgreSQL backup format or schema");
     ensure!(p.tables.len()==DURABLE.len(),"unexpected backup tables");
     DURABLE.iter().map(|t|{
         let rows=p.tables.get(*t).and_then(Value::as_array).context("missing or invalid backup table")?;
@@ -93,9 +94,16 @@ pub async fn restore(db:&Store,source:&Path)->Result<Report>{
         ensure!(count==0,"restore destination must be empty");
     }
     for table in DURABLE{
-        let rows=&archive.payload.tables[*table];
+        let mut rows=archive.payload.tables[*table].clone();
+        if *table=="administrators" {
+            for row in rows.as_array_mut().context("invalid administrator rows")? {
+                let object=row.as_object_mut().context("invalid administrator row")?;
+                if archive.payload.migrations.len()==11 {object.insert("mfa_state".into(),Value::String("{}".into()));}
+                ensure!(object.get("mfa_state").and_then(Value::as_str).is_some_and(|v|crate::mfa::Factors::parse(v).is_ok()),"invalid administrator factors");
+            }
+        }
         let count=sqlx::query(&format!("INSERT INTO {table} SELECT * FROM json_populate_recordset(NULL::{table}, $1::json)"))
-            .bind(serde_json::to_string(rows)?).execute(&mut *tx).await.map_err(|_|anyhow::anyhow!("restore failed in {table}; transaction rolled back"))?.rows_affected();
+            .bind(serde_json::to_string(&rows)?).execute(&mut *tx).await.map_err(|_|anyhow::anyhow!("restore failed in {table}; transaction rolled back"))?.rows_affected();
         ensure!(count==expected[*table] as u64,"restore row count mismatch");
     }
     tx.commit().await?;

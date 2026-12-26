@@ -18,10 +18,11 @@ mod command_palette;
 mod maintenance;
 mod updates;
 mod security;
+mod mfa;
 mod xray_usage;
 use settings::{Settings, SettingsSection, Theme};
 use connect_hub_domain::{
-    ForwardStats, Hy2Credentials, Hy2Profile, Hy2ProfileRequest, Hy2UserStats, AwgCredentials, AwgPeerStats, AwgProfile, AwgProfileRequest, Client, ClientDraft, ClientRevocation, ClientApplyRequest, ClientApplyResult, Connection, ConnectionDraft, ConnectionApplyResult, Identity, LoginRequest, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, Protocol, RuntimeAction, RuntimeStatus, RuntimePhase, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKey, SudokuDeviceKeyRequest, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
+    ForwardStats, Hy2Credentials, Hy2Profile, Hy2ProfileRequest, Hy2UserStats, AwgCredentials, AwgPeerStats, AwgProfile, AwgProfileRequest, Client, ClientDraft, ClientRevocation, ClientApplyRequest, ClientApplyResult, Connection, ConnectionDraft, ConnectionApplyResult, Identity, MtprotoProfile, MtprotoProfileRequest, MtprotoSecret, MtprotoUserStats, Protocol, RuntimeAction, RuntimeStatus, RuntimePhase, SudokuKeys, SudokuProfile, SudokuProfileRequest, SudokuStats, SudokuDeviceKey, SudokuDeviceKeyRequest, TuicCredentials, TuicProfile, TuicProfileRequest, TuicUserStats,
 };
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
@@ -65,16 +66,30 @@ fn Login(session: RwSignal<Option<Identity>>, rotation_notice: RwSignal<bool>) -
     let username = RwSignal::new(String::new());
     let password = RwSignal::new(String::new());
     let password_visible=RwSignal::new(false);
+    let code=RwSignal::new(String::new());
+    let mfa_visible=RwSignal::new(false);
     let error = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     view! {<div class="center"><form class="login card" on:submit=move|event|{
         event.prevent_default();if busy.get_untracked(){return;}busy.set(true);error.set(String::new());
-        let request=LoginRequest{username:username.get_untracked(),password:password.get_untracked()};password.set(String::new());
-        spawn_local(async move{match api::post("/auth/login",&request).await {Ok(user)=>{rotation_notice.set(false);if let Some(window)=web_sys::window(){let _=window.location().set_hash("#/");}session.set(Some(user));},Err(e)=>error.set(e)}busy.set(false);});
+        let request=serde_json::json!({"username":username.get_untracked(),"password":password.get_untracked(),"code":code.get_untracked()});password.set(String::new());code.set(String::new());
+        spawn_local(async move{match api::post("/auth/login",&request).await {Ok(user)=>{rotation_notice.set(false);if let Some(window)=web_sys::window(){let _=window.location().set_hash("#/");}session.set(Some(user));},Err(e)=>{error.set(e);mfa_visible.set(true)}}busy.set(false);});
     }><div class="login-brand"><span class="wordmark">"Connect.Hub"</span><i aria-hidden="true"></i></div>
         <Show when=move||rotation_notice.get()><p role="status">"Пароль изменён. Войдите с новым паролем."</p></Show>
         <label>"Имя пользователя"<span class="login-field"><Icon name="user"/><input autocomplete="username" placeholder="Логин" required prop:value=move||username.get() on:input=move|e|username.set(event_target_value(&e))/></span></label>
         <label>"Пароль"<span class="login-field"><Icon name="lock"/><input type=move||if password_visible.get(){"text"}else{"password"} placeholder="Пароль" autocomplete="current-password" required prop:value=move||password.get() on:input=move|e|password.set(event_target_value(&e))/><button class="password-toggle" type="button" aria-label=move||if password_visible.get(){"Скрыть пароль"}else{"Показать пароль"} on:click=move|_|password_visible.update(|v|*v=!*v)>{move||if password_visible.get(){view!{<Icon name="eye"/>}.into_any()}else{view!{<Icon name="eye-invisible"/>}.into_any()}}</button></span></label>
+        <button type="button" class="link" on:click=move|_|mfa_visible.update(|v|*v=!*v)>"Двухфакторная авторизация"</button>
+        <Show when=move||mfa_visible.get()>
+            <label>"Код TOTP или резервный код"<input autocomplete="one-time-code" prop:value=move||code.get() on:input=move|e|code.set(event_target_value(&e))/></label>
+            <button type="button" disabled=move||busy.get() on:click=move|_|{
+                if busy.get_untracked(){return} let u=username.get_untracked();let p=password.get_untracked();
+                if u.is_empty()||p.is_empty(){error.set("Введите логин и пароль.".into());return}
+                password.set(String::new());code.set(String::new());busy.set(true);error.set(String::new());
+                spawn_local(async move{match crate::mfa::passkey_login(u,p).await{
+                    Ok(user)=>{rotation_notice.set(false);if let Some(w)=web_sys::window(){let _=w.location().set_hash("#/");}session.set(Some(user));},
+                    Err(e)=>error.set(e)}busy.set(false);});
+            }>"Войти с Passkey"</button>
+        </Show>
         <p class="error" role="alert">{move||error.get()}</p><button class="primary" disabled=move||busy.get()>{move||if busy.get(){"Вход…"}else{"Войти"}}</button>
     </form></div>}
 }

@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod mfa;
 pub mod data;
 pub mod http;
 pub mod inspect;

@@ -43,6 +43,9 @@ enum Command {
     RecoverAdmin {
         #[arg(long)]
         username: String,
+        /// Explicitly clear lost second factors and recovery codes.
+        #[arg(long)]
+        reset_mfa: bool,
     },
     /// Locally authorize a fixed Debian 13 APT maintenance operation as root.
     #[cfg(target_os = "linux")]
@@ -359,7 +362,7 @@ async fn main() -> anyhow::Result<()> {
             auth::create_admin(&db, &username, pw).await?;
             println!("Administrator created. Start the server with connect-hub serve.");
         }
-        Command::RecoverAdmin { username } => {
+        Command::RecoverAdmin { username, reset_mfa } => {
             use std::io::IsTerminal;
             let Storage::Sqlite(path) = storage else {
                 anyhow::bail!("recover-admin only supports SQLite");
@@ -376,7 +379,7 @@ async fn main() -> anyhow::Result<()> {
             let confirmation = rpassword::prompt_password("Confirm password: ")?;
             anyhow::ensure!(pw == confirmation, "passwords do not match");
             drop(confirmation);
-            auth::recover_sqlite_admin(&path, &username, pw).await?;
+            auth::recover_sqlite_admin_with_mfa(&path, &username, pw, reset_mfa).await?;
             println!("Administrator password recovered. Existing sessions have been revoked.");
         }
         Command::CopyToPostgres{source}=>{

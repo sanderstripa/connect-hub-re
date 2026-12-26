@@ -492,6 +492,11 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
     anyhow::ensure!(sqlx::query_scalar::<_,String>("PRAGMA quick_check").fetch_all(&mut *read).await? == ["ok"],"source SQLite integrity check failed");
     anyhow::ensure!(sqlx::query("PRAGMA foreign_key_check").fetch_optional(&mut *read).await?.is_none(),"source SQLite foreign-key check failed");
     let admins=sqlx::query_as::<_,AdminRow>("SELECT id,username,password_hash,created_at FROM administrators ORDER BY id").fetch_all(&mut *read).await?;
+    let mfa:std::collections::BTreeMap<String,String>=if versions.len()>=12{
+        let rows:Vec<(String,String)>=sqlx::query_as("SELECT id,mfa_state FROM administrators").fetch_all(&mut *read).await?;
+        anyhow::ensure!(rows.iter().all(|(_,v)|crate::mfa::Factors::parse(v).is_ok()),"invalid administrator authentication factors");
+        rows.into_iter().collect()
+    }else{Default::default()};
     let connections=sqlx::query_as::<_,ConnectionRow>("SELECT * FROM connections ORDER BY id").fetch_all(&mut *read).await?;
     let clients=sqlx::query_as::<_,ClientRow>("SELECT * FROM clients ORDER BY id").fetch_all(&mut *read).await?;
     let nodes = if has_nodes {
@@ -572,8 +577,8 @@ pub async fn copy_sqlite_to_postgres(source:&Path,target:&Store)->anyhow::Result
     }
     // Map database errors to messages without query values or constraint details.
     for r in &admins{
-        sqlx::query("INSERT INTO administrators(id,username,password_hash,created_at) VALUES($1,$2,$3,$4)")
-            .bind(&r.id).bind(&r.username).bind(&r.password_hash).bind(r.created_at).execute(&mut *write).await
+        sqlx::query("INSERT INTO administrators(id,username,password_hash,created_at,mfa_state) VALUES($1,$2,$3,$4,$5)")
+            .bind(&r.id).bind(&r.username).bind(&r.password_hash).bind(r.created_at).bind(mfa.get(&r.id).map(String::as_str).unwrap_or("{}")).execute(&mut *write).await
             .map_err(|_|anyhow::anyhow!("administrator copy failed; transaction rolled back"))?;
     }
     for r in &connections{

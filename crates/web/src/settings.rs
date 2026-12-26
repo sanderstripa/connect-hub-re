@@ -122,6 +122,7 @@ pub(crate) fn Settings(
                                     <h2 id="account-heading">"Учётная запись"</h2>
                                     <p>"Текущий логин: " <strong>{username.get_value()}</strong></p>
                                     <PasswordForm session rotation_notice/>
+                                    <crate::mfa::MfaCard/>
                                 </section>
                             }.into_any(),
                             Section::Security=>view!{<crate::security::SecurityPage/>}.into_any(),

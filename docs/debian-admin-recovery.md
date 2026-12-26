@@ -18,3 +18,9 @@ This command applies only to the installed Rust Edition SQLite database. It
 does not create accounts, initialize or migrate files, expose a web recovery
 endpoint, or restart the instance. It revokes all existing sessions for that
 administrator and does not change other accounts, network data, or snapshots.
+
+From 1.0.9 password recovery preserves enrolled MFA by default. If **all**
+second factors and recovery codes are lost, a trusted local SQLite operator
+may explicitly add `--reset-mfa` to the interactive recovery command. This
+clears all TOTP/passkey/recovery factors and revokes sessions. Re-enrol MFA
+immediately. It is not a network API.

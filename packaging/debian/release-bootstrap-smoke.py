@@ -25,13 +25,13 @@ def pin(name, pattern):
     assert m, name
     return m[1]
 
-version = pin("release_version", r"1\.0\.[12345678]")
+version = pin("release_version", r"1\.0\.[123456789]")
 arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
 assert arch in {"amd64", "arm64"}
 package_name = f"connect-hub-re_{arch}.deb"
 source = pin("source_rev", "[a-f0-9]{40}")
 guide_rev = pin("guided_rev", "[a-f0-9]{40}")
-package_sha = pin(f"package_sha_{arch}" if version in {"1.0.5", "1.0.6", "1.0.7", "1.0.8"} else "package_sha", "[a-f0-9]{64}")
+package_sha = pin(f"package_sha_{arch}" if version in {"1.0.5", "1.0.6", "1.0.7", "1.0.8", "1.0.9"} else "package_sha", "[a-f0-9]{64}")
 guide_sha = pin("guided_sha", "[a-f0-9]{64}")
 pkg = (fixture / package_name).read_bytes()
 guide = (fixture / "install-guided.sh").read_bytes()
@@ -122,7 +122,7 @@ try:
     if domain_fixture: env["CONNECT_HUB_RE_CI_CA"] = "/etc/ssl/certs/ca-certificates.crt"
     subprocess.check_call(["python3","/packaging/guided-smoke.py"],env=env)
     assert observed == ["redirect","package","guide"],observed
-    if version in {"1.0.6", "1.0.7", "1.0.8"}:
+    if version in {"1.0.6", "1.0.7", "1.0.8", "1.0.9"}:
         vendor = Path("/usr/share/connect-hub-re/vendor/caddy")
         installed = Path("/usr/lib/connect-hub-re/caddy")
         assert hashlib.sha256(installed.read_bytes()).digest() == hashlib.sha256(vendor.read_bytes()).digest()

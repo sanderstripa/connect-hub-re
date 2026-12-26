@@ -11,4 +11,6 @@ serde_json.workspace = true
 leptos = { version = "0.8", features = ["csr"] }
 gloo-net = { version = "0.6", features = ["http", "json"] }
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Location", "HashChangeEvent", "PointerEvent", "KeyboardEvent", "Element", "Document", "HtmlElement", "Storage", "HtmlInputElement", "HtmlSelectElement", "HtmlTextAreaElement", "EventTarget"] }
+wasm-bindgen = "0.2"
+base64 = "0.22"
+web-sys = { version = "0.3", features = ["Window", "Location", "HashChangeEvent", "PointerEvent", "KeyboardEvent", "Element", "Document", "HtmlElement", "Storage", "HtmlInputElement", "HtmlSelectElement", "HtmlTextAreaElement", "EventTarget", "Navigator", "CredentialsContainer", "Credential", "CredentialCreationOptions", "CredentialRequestOptions", "PublicKeyCredential", "AuthenticatorResponse", "AuthenticatorAttestationResponse", "AuthenticatorAssertionResponse"] }

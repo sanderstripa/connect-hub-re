@@ -30,6 +30,7 @@ pub struct AppState {
     dummy_hash: String,
     login_attempts: Mutex<VecDeque<Instant>>,
     login_slots: Semaphore,
+    mfa_challenges: Mutex<crate::mfa::Challenges>,
     subscription_slot: Semaphore,
     subscription_fetch_slot: Semaphore,
     subscription_fetch_attempts: Mutex<VecDeque<Instant>>,
@@ -218,6 +219,7 @@ impl AppState {
             dummy_hash,
             login_attempts: Mutex::new(VecDeque::new()),
             login_slots: Semaphore::new(2),
+            mfa_challenges: Mutex::new(Default::default()),
             subscription_slot: Semaphore::new(1),
             subscription_fetch_slot: Semaphore::new(1),
             subscription_fetch_attempts: Mutex::new(VecDeque::new()),
@@ -398,6 +400,13 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/auth/session", get(session))
         .route("/auth/logout", post(logout))
         .route("/auth/password", post(rotate_password))
+        .route("/auth/mfa", get(mfa_status).post(mfa_change))
+        .route("/auth/mfa/totp/start", post(mfa_totp_start))
+        .route("/auth/mfa/totp/finish", post(mfa_totp_finish))
+        .route("/auth/mfa/passkey/start", post(mfa_register_start))
+        .route("/auth/mfa/passkey/finish", post(mfa_register_finish))
+        .route("/auth/passkey/start", post(mfa_login_start))
+        .route("/auth/passkey/finish", post(mfa_login_finish))
         .route("/dashboard", get(dashboard))
         .route("/dashboard/host", get(host_metrics))
         .route("/dashboard/host/history", get(host_history))
@@ -560,18 +569,121 @@ async fn credential_attempt(s: &AppState) -> Result<tokio::sync::SemaphorePermit
 async fn login(
     State(s): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<LoginRequest>,
+    Json(body): Json<MfaLogin>,
 ) -> Result<Response, ApiError> {
     require_origin(&s, &headers)?;
     // Keep the work and permit coupled even if the HTTP caller disconnects.
     tokio::spawn(async move {
         let _slot = credential_attempt(&s).await?;
-        let token = auth::authenticate(&s.db, &body.username, body.password, &s.dummy_hash).await?;
+        let token = auth::authenticate_factor(&s.db, &body.username, body.password, &s.dummy_hash, body.code.as_deref()).await?;
         crate::security::panel_event(6,"Администратор вошёл в панель");
         let mut response = Json(Identity { username: body.username }).into_response();
         response.headers_mut().insert(header::SET_COOKIE, cookie_header(&token, s.secure_cookie, false)?);
         Ok::<_, ApiError>(response)
     }).await.map_err(|_| ApiError::internal())?
+}
+
+#[derive(serde::Deserialize)]
+struct MfaLogin{username:String,password:String,#[serde(default)]code:Option<String>}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MfaPassword{password:String}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MfaTotpFinish{ticket:String,code:String}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MfaRegisterStart{password:String,label:String}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MfaRegisterFinish{ticket:String,registration:crate::mfa::Registration,assertion:crate::mfa::Assertion}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MfaLoginFinish{ticket:String,assertion:crate::mfa::Assertion}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MfaChange{password:String,action:String,id:Option<String>}
+fn rp_id(s:&AppState)->Result<String,ApiError>{
+    s.origin.parse::<axum::http::Uri>().ok().and_then(|u|u.host().map(str::to_owned)).ok_or_else(ApiError::internal)
+}
+async fn mfa_verify_session(s:&AppState,headers:&HeaderMap,password:String)->Result<(auth::Verified,String),ApiError>{
+    authorize_write(s,headers).await?;
+    let token=session_token(headers)?.to_owned();let user=auth::identity(&s.db,&token).await?;
+    let verified=auth::verify_credentials(&s.db,&user,password,&s.dummy_hash).await?;
+    Ok((verified,token))
+}
+async fn mfa_status(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<serde_json::Value>,ApiError>{
+    let f=auth::session_factors(&s.db,session_token(&headers)?).await?;
+    Ok(Json(f.status(&rp_id(&s)?)))
+}
+async fn mfa_totp_start(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(body):Json<MfaPassword>)->Result<Json<serde_json::Value>,ApiError>{
+    require_origin(&s,&headers)?;let _slot=credential_attempt(&s).await?;
+    let (v,token)=mfa_verify_session(&s,&headers,body.password).await?;
+    if auth::verified_factors(&s.db,&v).await?.totp.is_some(){return Err(ApiError::unauthorized())}
+    let bytes=crate::mfa::random::<20>();let secret=hex::encode(bytes);let base32=crate::mfa::base32(&bytes);
+    let uri=format!("otpauth://totp/Connect%20Hub:{}?secret={}&issuer=Connect%20Hub&algorithm=SHA1&digits=6&period=30",v.username,base32);
+    let qr=crate::subscription::qr_svg(&uri).map_err(|_|ApiError::internal())?;
+    use base64::Engine as _;
+    let qr=base64::engine::general_purpose::STANDARD.encode(qr.as_bytes());
+    let ticket=s.mfa_challenges.lock().await.issue(v,Some(token),crate::mfa::Purpose::Totp{secret})?;
+    Ok(Json(serde_json::json!({"ticket":ticket,"secret":base32,"qr":format!("data:image/svg+xml;base64,{qr}")})))
+}
+async fn mfa_totp_finish(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(body):Json<MfaTotpFinish>)->Result<Json<serde_json::Value>,ApiError>{
+    authorize_write(&s,&headers).await?;let _slot=credential_attempt(&s).await?;
+    let token=session_token(&headers)?;let pending=s.mfa_challenges.lock().await.take(&body.ticket,Some(token))?;
+    let crate::mfa::Purpose::Totp{secret}=pending.purpose else{return Err(ApiError::unauthorized())};
+    let (f,codes)=auth::change_factors(&s.db,&pending.verified,token,crate::mfa::Change::Totp{secret,code:body.code}).await?;
+    mfa_changed(&s,f,codes)
+}
+fn mfa_changed(s:&AppState,f:crate::mfa::Factors,codes:Vec<String>)->Result<Json<serde_json::Value>,ApiError>{
+    crate::security::panel_event(5,"Изменены параметры двухфакторной авторизации");
+    Ok(Json(serde_json::json!({"status":f.status(&rp_id(s)?),"recovery_codes":codes})))
+}
+async fn mfa_change(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(body):Json<MfaChange>)->Result<Json<serde_json::Value>,ApiError>{
+    require_origin(&s,&headers)?;let _slot=credential_attempt(&s).await?;
+    let (v,token)=mfa_verify_session(&s,&headers,body.password).await?;
+    let change=match body.action.as_str(){
+        "remove_totp"=>crate::mfa::Change::RemoveTotp,
+        "remove_passkey"=>crate::mfa::Change::RemoveKey(body.id.ok_or_else(ApiError::unauthorized)?),
+        "recovery"=>crate::mfa::Change::Recovery,
+        _=>return Err(ApiError::unauthorized()),
+    };
+    let (f,codes)=auth::change_factors(&s.db,&v,&token,change).await?;mfa_changed(&s,f,codes)
+}
+async fn mfa_register_start(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(body):Json<MfaRegisterStart>)->Result<Json<serde_json::Value>,ApiError>{
+    require_origin(&s,&headers)?;let _slot=credential_attempt(&s).await?;
+    let (v,token)=mfa_verify_session(&s,&headers,body.password).await?;
+    let factors=auth::verified_factors(&s.db,&v).await?;if factors.keys.len()>=10{return Err(ApiError::unauthorized())}
+    let rp=rp_id(&s)?;let creation=crate::mfa::challenge();let proof=crate::mfa::challenge();
+    let options=crate::mfa::creation_options(&v.username,&v.id,&rp,&creation,&factors.keys);
+    let ticket=s.mfa_challenges.lock().await.issue(v,Some(token),crate::mfa::Purpose::Register{creation,proof:proof.clone(),label:body.label})?;
+    Ok(Json(serde_json::json!({"ticket":ticket,"options":options,"proof":proof,"rp_id":rp})))
+}
+async fn mfa_register_finish(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(body):Json<MfaRegisterFinish>)->Result<Json<serde_json::Value>,ApiError>{
+    authorize_write(&s,&headers).await?;let _slot=credential_attempt(&s).await?;
+    let token=session_token(&headers)?;let pending=s.mfa_challenges.lock().await.take(&body.ticket,Some(token))?;
+    let crate::mfa::Purpose::Register{creation,proof,label}=pending.purpose else{return Err(ApiError::unauthorized())};
+    let key=crate::mfa::register(&body.registration,&body.assertion,&creation,&proof,&s.origin,&rp_id(&s)?,label)?;
+    let (f,codes)=auth::change_factors(&s.db,&pending.verified,token,crate::mfa::Change::AddKey(key)).await?;mfa_changed(&s,f,codes)
+}
+async fn mfa_login_start(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(body):Json<LoginRequest>)->Result<Json<serde_json::Value>,ApiError>{
+    require_origin(&s,&headers)?;let _slot=credential_attempt(&s).await?;
+    let v=auth::verify_credentials(&s.db,&body.username,body.password,&s.dummy_hash).await?;
+    let f=auth::verified_factors(&s.db,&v).await?;let rp=rp_id(&s)?;
+    let ids=f.keys.iter().filter(|k|k.rp_id==rp).map(|k|k.id.clone()).collect::<Vec<_>>();
+    if ids.is_empty(){return Err(ApiError::unauthorized())}
+    let challenge=crate::mfa::challenge();let options=crate::mfa::request_options(&challenge,&rp,ids);
+    let ticket=s.mfa_challenges.lock().await.issue(v,None,crate::mfa::Purpose::Login{challenge})?;
+    Ok(Json(serde_json::json!({"ticket":ticket,"options":options})))
+}
+async fn mfa_login_finish(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(body):Json<MfaLoginFinish>)->Result<Response,ApiError>{
+    require_origin(&s,&headers)?;let _slot=credential_attempt(&s).await?;
+    let pending=s.mfa_challenges.lock().await.take(&body.ticket,None)?;
+    let crate::mfa::Purpose::Login{challenge}=pending.purpose else{return Err(ApiError::unauthorized())};
+    let token=auth::mint(&s.db,&pending.verified,crate::mfa::Factor::Assertion{challenge:&challenge,origin:&s.origin,rp:&rp_id(&s)?,assertion:&body.assertion}).await?;
+    crate::security::panel_event(6,"Администратор вошёл в панель");
+    let mut response=Json(Identity{username:pending.verified.username}).into_response();
+    response.headers_mut().insert(header::SET_COOKIE,cookie_header(&token,s.secure_cookie,false)?);Ok(response)
 }
 
 async fn rotate_password(

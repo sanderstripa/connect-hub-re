@@ -257,12 +257,13 @@ async fn release_106_database_migrates_without_losing_records(){
     for index in ["connections_created_id","clients_connection_created_id","sessions_administrator"] {
         sqlx::query(&format!("DROP INDEX {index}")).execute(pool).await.unwrap();
     }
-    sqlx::query("DELETE FROM _sqlx_migrations WHERE version=11").execute(pool).await.unwrap();
+    sqlx::query("ALTER TABLE administrators DROP COLUMN mfa_state").execute(pool).await.unwrap();
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version>=11").execute(pool).await.unwrap();
     sqlx::query("INSERT INTO overview_host_history(sampled_at,sample) VALUES(1,'{}')").execute(pool).await.unwrap();
     store.close().await;
     let upgraded=data::open(&live).await.unwrap();
     let pool=upgraded.sqlite().unwrap();
-    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT max(version) FROM _sqlx_migrations").fetch_one(pool).await.unwrap(),11);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT max(version) FROM _sqlx_migrations").fetch_one(pool).await.unwrap(),12);
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM overview_host_history").fetch_one(pool).await.unwrap(),1);
     let hash=auth::hash("dummy fixture password".into()).await.unwrap();
     assert!(auth::authenticate(&upgraded,"admin",PASSWORD.into(),&hash).await.is_ok());

@@ -299,6 +299,9 @@ async fn postgres_tls_backup_restore_and_rollback(){
     let client=data::create_client(&source,&conn.id,ClientDraft{name:"test".into(),enabled:true,quota_bytes:Some(9_000_000_000),expires_at:None,credentials:json!({"key":"fixture-only"})}).await.unwrap();
     sqlx::query("INSERT INTO overview_host_history(sampled_at,sample) VALUES(1,'{}')").execute(source.postgres().unwrap()).await.unwrap();
     let dir=tempfile::tempdir().unwrap();
+    let mut factors=connect_hub_server::mfa::Factors{totp:Some("3132333435363738393031323334353637383930".into()),..Default::default()};
+    let codes=factors.codes();
+    sqlx::query("UPDATE administrators SET mfa_state=$1 WHERE username='admin'").bind(serde_json::to_string(&factors).unwrap()).execute(source.postgres().unwrap()).await.unwrap();
     let archive=dir.path().join("snapshot.pg.json");
     let report=connect_hub_server::pg_snapshot::backup(&source,&archive).await.unwrap();
     assert_eq!(report["administrators"],1);assert_eq!(report["clients"],1);
@@ -312,7 +315,9 @@ async fn postgres_tls_backup_restore_and_rollback(){
     assert_eq!(connect_hub_server::pg_snapshot::restore(&dest,&archive).await.unwrap(),report);
     assert_eq!(serde_json::to_value(data::get_client(&dest,&conn.id,&client.id).await.unwrap().config).unwrap(),serde_json::to_value(client.config).unwrap());
     assert!(auth::identity(&dest,&token).await.is_err());
-    assert!(auth::authenticate(&dest,"admin",PASSWORD.into(),&dummy).await.is_ok());
+    assert!(auth::authenticate(&dest,"admin",PASSWORD.into(),&dummy).await.is_err());
+    assert!(auth::authenticate_factor(&dest,"admin",PASSWORD.into(),&dummy,Some(&codes[0])).await.is_ok());
+    assert!(auth::authenticate_factor(&dest,"admin",PASSWORD.into(),&dummy,Some(&codes[0])).await.is_err());
     assert!(connect_hub_server::pg_snapshot::restore(&dest,&archive).await.is_err());
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM overview_host_history").fetch_one(pool).await.unwrap(),1);
     let broken=dir.path().join("broken.pg.json");

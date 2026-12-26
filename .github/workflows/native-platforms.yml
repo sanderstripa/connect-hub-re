@@ -24,7 +24,9 @@ jobs:
         with:
           toolchain: 1.100.1
       - name: Verify SQLite and PostgreSQL migration, TLS, backups and recovery
-        run: bash packaging/tests/database-smoke.sh
+        run: |
+          bash packaging/tests/database-smoke.sh
+          cargo test --locked -p connect-hub-server --lib mfa::tests
   browser-assets:
     # WASM/JS assets are browser-targeted and do not depend on host CPU or
     # glibc. Build them once on a host compatible with the pinned bindgen tool.
@@ -38,7 +40,11 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Build exact browser assets
         run: |
-          cargo install trunk --locked --version 0.22.2
+          mkdir -p "$RUNNER_TEMP/trunk"
+          curl --fail --location --silent --show-error https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz -o "$RUNNER_TEMP/trunk.tar.gz"
+          echo "26fca8a9952e46cd7d8b8b9a2e2c1786c090fc14b8e10b6678ab4d0f9f1a385f  $RUNNER_TEMP/trunk.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/trunk.tar.gz" -C "$RUNNER_TEMP/trunk" trunk
+          export PATH="$RUNNER_TEMP/trunk:$PATH"
           (cd crates/web && trunk build --locked --release)
           git diff --exit-code -- Cargo.lock
           test -s crates/web/dist/index.html
@@ -168,7 +174,7 @@ jobs:
             docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_TEST_PRIMARY_UPDATE=1 \
               -e CONNECT_HUB_RE_CI_PACKAGE="/package/connect-hub-re_${{ matrix.architecture }}.deb" "$box" python3 /packaging/update-smoke.py
             docker rm -f "$box"
-            if [[ "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.6 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.7 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.8 ]]; then
+            if [[ "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.6 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.7 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.8 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.9 ]]; then
             # Public loader with exact native digest and real TLS download/redirect.
             mkdir -p out/bootstrap
             cp "out/connect-hub-re_${{ matrix.architecture }}.deb" out/bootstrap/

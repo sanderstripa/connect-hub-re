@@ -688,3 +688,76 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires built WASM assets, Chrome and WebDriver"]
+async fn real_passkey_enrollment_and_two_factor_login(){
+    timeout(Duration::from_secs(150),async{
+        let dir=tempfile::tempdir().unwrap();let db=data::open(&dir.path().join("mfa.sqlite")).await.unwrap();
+        auth::create_admin(&db,"admin",PASSWORD.into()).await.unwrap();
+        let assets=PathBuf::from(std::env::var_os("CONNECT_HUB_TEST_UI_DIR").unwrap());
+        let driver=PathBuf::from(std::env::var_os("CONNECT_HUB_BROWSER_DRIVER").unwrap());
+        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin=format!("http://localhost:{}",listener.local_addr().unwrap().port());
+        let app=http::router(http::AppState::new(db.clone(),origin.clone()).await.unwrap(),Some(assets));
+        let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap();});
+        let browser=Browser::start(driver,dir.path().join("profile")).await.unwrap();
+        browser.request("POST","/webauthn/authenticator",Some(json!({"protocol":"ctap2","transport":"internal","hasResidentKey":true,"hasUserVerification":true,"isUserConsenting":true,"isUserVerified":true}))).await.unwrap();
+        browser.request("POST","/url",Some(json!({"url":origin}))).await.unwrap();
+        browser.type_text("form.login input[autocomplete=username]","admin").await;
+        browser.type_text("form.login input[autocomplete=current-password]",PASSWORD).await;
+        browser.click("css selector","form.login button.primary").await;
+        browser.click("xpath","//button[normalize-space(.)='Настройки']").await;
+        browser.click("css selector","[data-settings-card=account]").await;
+        browser.type_text("input[name=mfa-password]",PASSWORD).await;
+        browser.click("xpath","//button[normalize-space(.)='Добавить Passkey']").await;
+        browser.element("css selector","[data-recovery-codes=true]").await;
+        let recovery=browser.request("POST","/execute/sync",Some(json!({"script":"return document.querySelector('[data-recovery-codes]').textContent.split('\\n')[0]","args":[]}))).await.unwrap();
+        assert_eq!(recovery.as_str().unwrap().len(),32);
+        browser.click("xpath","//button[normalize-space(.)='Сохранено']").await;
+        browser.click("xpath","//button[normalize-space(.)='Выйти']").await;
+        browser.type_text("form.login input[autocomplete=username]","admin").await;
+        browser.type_text("form.login input[autocomplete=current-password]",PASSWORD).await;
+        browser.click("css selector","form.login button.primary").await;
+        browser.element("xpath","//form[contains(@class,'login')]//p[@role='alert' and normalize-space(.)!='']").await;
+        browser.type_text("form.login input[autocomplete=current-password]",PASSWORD).await;
+        browser.click("xpath","//button[normalize-space(.)='Войти с Passkey']").await;
+        browser.element("xpath","//h1[normalize-space(.)='Обзор']").await;
+        browser.click("xpath","//button[normalize-space(.)='Выйти']").await;
+        browser.type_text("form.login input[autocomplete=username]","admin").await;
+        browser.type_text("form.login input[autocomplete=current-password]",PASSWORD).await;
+        browser.click("xpath","//button[normalize-space(.)='Двухфакторная авторизация']").await;
+        browser.type_text("form.login input[autocomplete=one-time-code]",recovery.as_str().unwrap()).await;
+        browser.click("css selector","form.login button.primary").await;
+        browser.element("xpath","//h1[normalize-space(.)='Обзор']").await;
+        browser.click("xpath","//button[normalize-space(.)='Настройки']").await;
+        browser.click("css selector","[data-settings-card=account]").await;
+        browser.type_text("input[name=mfa-password]",PASSWORD).await;
+        browser.click("xpath","//button[normalize-space(.)='Настроить TOTP']").await;
+        browser.element("css selector","[data-totp-secret=true]").await;
+        let secret=browser.request("POST","/execute/sync",Some(json!({"script":"return document.querySelector('[data-totp-secret]').textContent","args":[]}))).await.unwrap();
+        let mut bytes=Vec::new();let mut bits=0u32;let mut len=0u32;
+        for c in secret.as_str().unwrap().bytes(){let v=b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".iter().position(|b|*b==c).unwrap() as u32;bits=(bits<<5)|v;len+=5;if len>=8{len-=8;bytes.push((bits>>len)as u8);}}
+        assert_eq!(bytes.len(),20);
+        let otp=|step:u64|{let key=ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,&bytes);let mac=ring::hmac::sign(&key,&step.to_be_bytes());let m=mac.as_ref();let i=(m[19]&15)as usize;format!("{:06}",(u32::from_be_bytes(m[i..i+4].try_into().unwrap())&0x7fff_ffff)%1_000_000)};
+        let step=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()/30;
+        browser.type_text("section[aria-label='Двухфакторная авторизация'] input[autocomplete=one-time-code]",&otp(step)).await;
+        browser.click("xpath","//button[normalize-space(.)='Подтвердить TOTP']").await;
+        browser.element("xpath","//button[normalize-space(.)='Отключить TOTP']").await;
+
+        browser.click("xpath","//button[normalize-space(.)='Выйти']").await;
+        browser.type_text("form.login input[autocomplete=username]","admin").await;
+        browser.type_text("form.login input[autocomplete=current-password]",PASSWORD).await;
+        browser.click("xpath","//button[normalize-space(.)='Двухфакторная авторизация']").await;
+        browser.type_text("form.login input[autocomplete=one-time-code]",recovery.as_str().unwrap()).await;
+        browser.click("css selector","form.login button.primary").await;
+        browser.element("xpath","//form[contains(@class,'login')]//p[@role='alert' and normalize-space(.)!='']").await;
+
+        browser.type_text("form.login input[autocomplete=current-password]",PASSWORD).await;
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()/30;
+        browser.type_text("form.login input[autocomplete=one-time-code]",&otp((step+1).max(now))).await;
+        browser.click("css selector","form.login button.primary").await;
+        browser.element("xpath","//h1[normalize-space(.)='Обзор']").await;
+        browser.close().await;server.abort();
+    }).await.unwrap();
+}

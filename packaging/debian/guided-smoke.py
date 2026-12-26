@@ -56,7 +56,7 @@ host = os.getenv("CONNECT_HUB_RE_CI_HOST", "127.0.0.1")
 complete_fixture = os.getenv("CONNECT_HUB_RE_CI_COMPLETE_INSTALL") == "1"
 expected_version = os.getenv("CONNECT_HUB_RE_CI_EXPECTED_VERSION", "1.0.0")
 if complete_fixture:
-    assert bootstrap and host == "192.0.2.10" and expected_version in {"1.0.1","1.0.2","1.0.3","1.0.4","1.0.5","1.0.6","1.0.7", "1.0.8"}
+    assert bootstrap and host == "192.0.2.10" and expected_version in {"1.0.1","1.0.2","1.0.3","1.0.4","1.0.5","1.0.6","1.0.7", "1.0.8", "1.0.9"}
 publication = os.getenv("CONNECT_HUB_RE_CI_PUBLICATION") == "1"
 grpc_fixture = os.getenv("CONNECT_HUB_RE_CI_GRPC") == "1"
 coexist_fixture = os.getenv("CONNECT_HUB_RE_CI_COEXIST") == "1"
@@ -170,7 +170,7 @@ if bootstrap:
         assert package_tar.extractfile("./usr/share/connect-hub-re/BUILD_SOURCE").read().decode().strip() == pinned[1]
     assert subprocess.run(["runuser", "-u", "connect-hub-re", "--", "test", "-r", str(archive)]).returncode != 0
     print(f"Guided Debian bootstrap: prebuilt {expected_version}, all ten visible stages, exact package retained in private root archive; no compilation")
-    if expected_version in {"1.0.6", "1.0.7", "1.0.8"}:
+    if expected_version in {"1.0.6", "1.0.7", "1.0.8", "1.0.9"}:
         assert label("УСТАНОВКА ЗАВЕРШЕНА", "INSTALLATION COMPLETE") in decoded
         assert label("Вход администратора проверен.", "Administrator login verified.") in decoded
         for unit in ("connect-hub-re.service", "connect-hub-re-https.service"):
