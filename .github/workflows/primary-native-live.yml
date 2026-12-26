@@ -42,7 +42,7 @@ jobs:
           mkdir native-tests
           cargo test --locked -p connect-hub-server --test xray_live --test sudoku_live --test mtproto_live --no-run --message-format=json > "$RUNNER_TEMP/native-test-binaries.json"
           for test in xray_live sudoku_live mtproto_live; do
-            path=$(jq -er --arg name "$test" 'select(.reason=="compiler-artifact" and .target.name==$name and .executable!=null)|.executable' "$RUNNER_TEMP/native-test-binaries.json")
+            path=$(jq -ers --arg name "$test" '[.[]|select(.reason=="compiler-artifact" and .target.name==$name and .executable!=null)|.executable] | if length==1 then .[0] else error("expected exactly one native test executable") end' "$RUNNER_TEMP/native-test-binaries.json")
             install -m 755 "$path" "native-tests/$test"
           done
           cargo build --locked -p connect-hub-server

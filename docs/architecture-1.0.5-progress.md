@@ -166,6 +166,28 @@ It is not a release announcement. The current published source version remains
   guests. Results are pending; real Telegram production services and every
   third-party client application are not part of this test.
 
+## Explicit same-protocol connection application checkpoint
+
+- Added an authenticated explicit listener replacement in the same dedicated
+  core. It requires the existing and candidate records to be enabled and
+  the protocol unchanged. Candidate validation and observed port conflicts
+  are checked while the old generation remains active. A valid replacement
+  durably stops the old generation and saves an exact full-row CAS. A
+  committed security/transport replacement is not silently reverted on
+  activation failure. Unverified restart is visible to the operator.
+- Both key application and revocation now use one committed database
+  snapshot for the exact expected identity and IPC payload. Additive key
+  rollback uses a full-record CAS rather than separate read and update.
+- Added SQLite/PostgreSQL scope/CAS coverage and a combined real-controller
+  fixture for an occupied replacement port (old generation stays active)
+  followed by a valid listener port replacement.
+- The previous exact-source real-core independence test and PostgreSQL test
+  of key add/replace/revoke passed (run 51970807389). Native provisioning
+  on both architectures passed (run 51969276847). The first native real
+  traffic job verified both architectures' core digests but failed on jq's
+  streaming executable selection before tests executed; the new selection
+  uses a slurped list and requires exactly one executable per harness.
+
 ## Required before 1.0.5 can be considered complete
 
 | Acceptance area | Remaining work |

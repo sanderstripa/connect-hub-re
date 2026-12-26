@@ -193,6 +193,30 @@ os.execv(real,[real,*args])
     result=request(f'/api/v1/connections/{xray_record["id"]}/clients/{changed["client_id"]}/revoke',{})
     assert result["restarted"] and not result["restart_needed"],result
     assert_running(*kinds)
+    # A running listener replacement checks the new port before interrupting
+    # its old generation. The unchanged old listener and DB must be retained
+    # when an unrelated process holds the proposed new listener.
+    listener_path=f'/api/v1/connections/{xray_record["id"]}'
+    replacement=dict(draft,port=24446,name="updated listener")
+    blocker=subprocess.Popen(["nsenter","--target",str(pid("xray")),"--net","python3","-u","-c",
+        "import socket,time; s=socket.socket(); s.bind(('127.0.0.1',24446)); s.listen(); print('ready',flush=True); time.sleep(60)"],
+        stdout=subprocess.PIPE,text=True)
+    try:
+        assert blocker.stdout.readline().strip()=="ready"
+        try:
+            request(listener_path+"/apply",replacement)
+            raise AssertionError("running listener replacement accepted an occupied port")
+        except urllib.error.HTTPError as error:
+            assert error.code==409 and b"observed conflicting" in error.read()
+        assert request(listener_path)["port"]==24443
+        assert_running(*kinds)
+    finally:
+        blocker.terminate()
+        blocker.wait(timeout=10)
+    applied=request(listener_path+"/apply",replacement)
+    assert not applied["restart_needed"] and applied["runtime"]["phase"]=="running",applied
+    assert request(listener_path)["port"]==24446
+    assert_running(*kinds)
     first=records["xray"][1]
     result=request(f'/api/v1/connections/{xray_record["id"]}/clients/{first["id"]}/revoke',{})
     assert result["client_id"]==first["id"] and result["restarted"] and not result["restart_needed"], result

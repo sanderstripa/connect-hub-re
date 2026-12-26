@@ -77,6 +77,30 @@ fn connection(name: &str) -> Value {
 }
 
 #[tokio::test]
+async fn explicit_connection_apply_requires_same_enabled_protocol_and_exact_row() {
+    let (_directory,app,db)=app().await;
+    let cookie=login(&app).await;
+    let mut original:connect_hub_domain::ConnectionDraft=serde_json::from_value(connection("apply listener")).unwrap();
+    original.enabled=true;
+    let old=data::create_connection(&db,original.clone()).await.unwrap();
+    let path=format!("/api/v1/connections/{}/apply",old.id);
+    let mut draft=original.clone();
+    draft.name=" renamed ".into();draft.port=8443;
+    let request=serde_json::to_value(&draft).unwrap();
+    assert_eq!(call(&app,"POST",&path,None,Some(ORIGIN),Some(request.clone())).await.status(),StatusCode::UNAUTHORIZED);
+    let result:connect_hub_domain::ConnectionApplyResult=body(call(&app,"POST",&path,Some(&cookie),Some(ORIGIN),Some(request)).await).await;
+    assert!(!result.restart_needed&&result.runtime.is_none());
+    let saved=data::get_connection(&db,&old.id).await.unwrap();
+    assert_eq!(saved.config.name,"renamed");assert_eq!(saved.config.port,8443);assert_eq!(saved.config.settings,old.config.settings);
+    let mut rejected=draft.clone();rejected.protocol=connect_hub_domain::Protocol::Trojan;
+    assert_eq!(call(&app,"POST",&path,Some(&cookie),Some(ORIGIN),Some(serde_json::to_value(rejected).unwrap())).await.status(),StatusCode::BAD_REQUEST);
+    let mut rejected=draft.clone();rejected.enabled=false;
+    assert_eq!(call(&app,"POST",&path,Some(&cookie),Some(ORIGIN),Some(serde_json::to_value(rejected).unwrap())).await.status(),StatusCode::BAD_REQUEST);
+    assert!(matches!(data::save_connection_candidate(&db,&old,&old).await,Err(data::StoreError::Conflict)));
+    assert_eq!(data::get_connection(&db,&old.id).await.unwrap(),saved);
+}
+
+#[tokio::test]
 async fn explicit_client_apply_saves_exact_scoped_candidate_when_stopped() {
     let (_directory,app,db)=app().await;
     let cookie=login(&app).await;

@@ -492,6 +492,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
                 .put(connection_update)
                 .delete(connection_delete),
         )
+        .route("/connections/{id}/apply",post(connection_apply).layer(DefaultBodyLimit::max(131072)))
         .route(
             "/connections/{id}/clients",
             get(clients).post(client_create),
@@ -868,6 +869,59 @@ async fn connection_update(
     guard_connection_write(&s,Some(&old),Some(&input)).await?;
     Ok(Json(data::update_connection(&s.db, &id, input).await?))
 }
+/// Replace an existing enabled listener within its own dedicated controller.
+/// Preflight validation and port checks occur without stopping the old
+/// generation. A committed replacement is never silently reverted to old
+/// security/transport settings. Stop or retry explicitly on failed restart.
+async fn connection_apply(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>,
+    Json(mut draft):Json<ConnectionDraft>)->Result<Json<connect_hub_domain::ConnectionApplyResult>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    let task=tokio::spawn(async move{
+        use connect_hub_domain::{ConnectionApplyResult,RuntimePhase};
+        let _lease=s.configuration.write().await;
+        let old=data::get_connection(&s.db,&id).await?;
+        draft.validate().map_err(data::StoreError::Validation)?;
+        draft.name=draft.name.trim().into();
+        if draft.protocol!=old.config.protocol||!draft.enabled||!old.config.enabled{
+            return Err(ApiError(StatusCode::BAD_REQUEST,"explicit apply requires an existing enabled connection and unchanged protocol".into()));
+        }
+        let candidate=Connection{id:id.clone(),config:draft,created_at:old.created_at,updated_at:crate::now()};
+        #[cfg(target_os="linux")]
+        if let Some(worker)=s.runtime.isolated_primary(old.config.protocol).await {
+            let conflict=|e:String|ApiError(StatusCode::CONFLICT,e);
+            worker.reconcile(&s.db).await.map_err(conflict)?;
+            let before=worker.status().await.map_err(conflict)?;
+            if before.phase==RuntimePhase::Running {
+                let (mut prospective,policy)=data::runtime_snapshot_with_policy(&s.db,worker.is_xray()).await?;
+                let row=&mut prospective.iter_mut().find(|(row,_)|row.id==id).ok_or(data::StoreError::NotFound)?.0;
+                if *row!=old{return Err(data::StoreError::Conflict.into());}
+                *row=candidate.clone();
+                let expected=worker.snapshot_identity(&prospective,policy.as_ref()).map_err(conflict)?;
+                worker.preflight_snapshot(&prospective,policy).await.map_err(conflict)?;
+                let stopped=worker.action(&s.db,RuntimeAction::Stop).await.map_err(conflict)?;
+                if stopped.phase!=RuntimePhase::Stopped||stopped.active_connections!=0 {
+                    return Err(ApiError(StatusCode::CONFLICT,"old connection generation not confirmed stopped; replacement not committed".into()));
+                }
+                data::save_connection_candidate(&s.db,&candidate,&old).await?;
+                let unknown=||RuntimeStatus{phase:RuntimePhase::Failed,active_connections:0,started_at:None,message:Some("replacement committed; restart or reconciliation unconfirmed".into())};
+                let mut observed=match worker.start_expected(&s.db,expected).await {
+                    Ok(status)=>status,
+                    Err(_)=>worker.status().await.unwrap_or_else(|_|unknown()),
+                };
+                if observed.phase==RuntimePhase::Running {
+                    observed=if worker.reconcile(&s.db).await.is_ok(){worker.status().await.unwrap_or_else(|_|unknown())}else{unknown()};
+                }
+                return Ok(ConnectionApplyResult{connection_id:id,restart_needed:observed.phase!=RuntimePhase::Running,runtime:Some(observed)});
+            }
+            if before.phase!=RuntimePhase::Stopped{return Err(ApiError(StatusCode::CONFLICT,"stop or recover target controller before applying connection".into()));}
+        }
+        guard_connection_write(&s,Some(&old),Some(&candidate.config)).await?;
+        data::save_connection_candidate(&s.db,&candidate,&old).await?;
+        Ok::<_,ApiError>(ConnectionApplyResult{connection_id:id,restart_needed:false,runtime:None})
+    });
+    Ok(Json(task.await.map_err(|_|ApiError::internal())??))
+}
+
 async fn connection_delete(
     State(s): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -962,7 +1016,7 @@ async fn client_apply(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(conne
                     *current=candidate.clone();
                 } else {clients.push(candidate.clone());}
                 let expected=worker.snapshot_identity(&prospective,policy.as_ref()).map_err(conflict)?;
-                worker.validate_snapshot(&prospective,policy).await.map_err(conflict)?;
+                worker.preflight_snapshot(&prospective,policy).await.map_err(conflict)?;
                 let stopped=worker.action(&s.db,RuntimeAction::Stop).await.map_err(conflict)?;
                 if stopped.phase!=RuntimePhase::Stopped||stopped.active_connections!=0 {
                     return Err(ApiError(StatusCode::CONFLICT,"prior generation not confirmed stopped; candidate not committed".into()));
@@ -972,7 +1026,7 @@ async fn client_apply(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(conne
                 let mut saved_enabled=true;
                 let mut observed=RuntimeStatus{phase:RuntimePhase::Failed,active_connections:0,started_at:None,message:Some("candidate committed; desired state or worker status could not be verified".into())};
                 if worker.desired_identity(&s.db).await.ok()==Some(expected) {
-                    if let Ok(status)=worker.action(&s.db,RuntimeAction::Start).await {
+                    if let Ok(status)=worker.start_expected(&s.db,expected).await {
                         observed=status;
                     } else if let Ok(status)=worker.status().await {
                         observed=status;
@@ -988,12 +1042,14 @@ async fn client_apply(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(conne
                             // Only additive rollback is automatic. Disable
                             // the new record, keep its audit identity, and
                             // recover only the exact old desired set.
+                            let mut disabled=candidate.clone();
+                            disabled.config.enabled=false;
+                            disabled.updated_at=crate::now();
                             if worker.action(&s.db,RuntimeAction::Stop).await.is_ok_and(|s|s.phase==RuntimePhase::Stopped&&s.active_connections==0)
-                                && data::get_client(&s.db,&connection,&candidate.id).await.is_ok_and(|row|row==candidate)
-                                && data::revoke_client(&s.db,&connection,&candidate.id).await.is_ok() {
+                                && data::save_client_candidate(&s.db,&disabled,Some(&candidate)).await.is_ok() {
                                 rolled_back=true;saved_enabled=false;
                                 if worker.desired_identity(&s.db).await.ok()==Some(before_identity) {
-                                    observed=worker.action(&s.db,RuntimeAction::Start).await.unwrap_or_else(|_|RuntimeStatus{phase:RuntimePhase::Failed,active_connections:0,started_at:None,message:Some("new key disabled; previous generation recovery unconfirmed".into())});
+                                    observed=worker.start_expected(&s.db,before_identity).await.unwrap_or_else(|_|RuntimeStatus{phase:RuntimePhase::Failed,active_connections:0,started_at:None,message:Some("new key disabled; previous generation recovery unconfirmed".into())});
                                 } else {observed=RuntimeStatus{phase:RuntimePhase::Stopped,active_connections:0,started_at:None,message:Some("new key disabled; desired configuration changed".into())};}
                             }
                         }
@@ -1041,13 +1097,14 @@ async fn client_revoke(State(s):State<Arc<AppState>>,headers:HeaderMap,
             }
             // Do not block revocation just because no remaining candidate is
             // viable. Only try to restart a core if its replacement validates.
-            let mut can_restart=false;
+            let mut expected=None;
             if was_running {
                 let (mut prospective,policy)=data::runtime_snapshot_with_policy(&s.db,worker.is_xray()).await?;
                 let row=prospective.iter_mut().find(|(row,_)|row.id==connection).ok_or(data::StoreError::NotFound)?;
                 let client=row.1.iter_mut().find(|client|client.id==id).ok_or(data::StoreError::NotFound)?;
                 client.config.enabled=false;
-                can_restart=worker.validate_snapshot(&prospective,policy).await.is_ok();
+                let identity=worker.snapshot_identity(&prospective,policy.as_ref()).ok();
+                if worker.validate_snapshot(&prospective,policy).await.is_ok(){expected=identity;}
             }
             // Stop even a failed/recovering controller: only a successful
             // explicit stop proves the private journal was invalidated.
@@ -1058,7 +1115,7 @@ async fn client_revoke(State(s):State<Arc<AppState>>,headers:HeaderMap,
             data::revoke_client(&s.db,&connection,&id).await?;
             // Read/validate the newly committed authoritative snapshot again;
             // never reuse the prevalidation copy or the pre-revocation intent.
-            let result=if can_restart {worker.action(&s.db,RuntimeAction::Start).await.ok()} else {None};
+            let result=if let Some(expected)=expected {worker.start_expected(&s.db,expected).await.ok()} else {None};
             let restarted=result.as_ref().is_some_and(|r|r.phase==RuntimePhase::Running);
             let observed=if let Some(result)=result {result} else {
                 worker.status().await.unwrap_or(RuntimeStatus{phase:RuntimePhase::Failed,active_connections:0,started_at:None,message:Some("worker status unavailable after committed revocation".into())})

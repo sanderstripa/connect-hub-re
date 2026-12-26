@@ -251,6 +251,20 @@ pub async fn update_connection(
     }
     get_connection(db, id).await
 }
+/// Commit the exact prevalidated replacement only if every prior stored
+/// field still matches. This also preserves record identity and timestamps.
+pub async fn save_connection_candidate(db:&Store,candidate:&Connection,old:&Connection)->Result<(),StoreError>{
+    candidate.config.validate()?;
+    if candidate.id!=old.id||candidate.created_at!=old.created_at{return Err(StoreError::Conflict);}
+    let n=&candidate.config;
+    let o=&old.config;
+    let affected=with_pool!(db,|pool|sqlx::query("UPDATE connections SET name=$1, protocol=$2, listen=$3, port=$4, enabled=$5, settings=$6, updated_at=$7 WHERE id=$8 AND updated_at=$9 AND created_at=$10 AND name=$11 AND protocol=$12 AND listen=$13 AND port=$14 AND enabled=$15 AND settings=$16")
+        .bind(&n.name).bind(n.protocol.name()).bind(n.listen.to_string()).bind(i64::from(n.port)).bind(n.enabled).bind(n.settings.to_string()).bind(candidate.updated_at).bind(&candidate.id)
+        .bind(old.updated_at).bind(old.created_at).bind(&o.name).bind(o.protocol.name()).bind(o.listen.to_string()).bind(i64::from(o.port)).bind(o.enabled).bind(o.settings.to_string())
+        .execute(pool).await.map(|r|r.rows_affected()))?;
+    if affected==1 {Ok(())}else{Err(StoreError::Conflict)}
+}
+
 pub async fn delete_connection(db: &Store, id: &str) -> Result<(), StoreError> {
     let result = with_pool!(db, |pool| sqlx::query("DELETE FROM connections WHERE id = $1").bind(id).execute(pool).await.map(|r|r.rows_affected()))?;
     if result == 0 {

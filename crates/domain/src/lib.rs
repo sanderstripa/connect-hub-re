@@ -260,6 +260,14 @@ pub struct RuntimeStatus {
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeAction { Validate, Start, Stop, Restart }
 
+/// Explicit same-protocol listener replacement; ordinary CRUD remains guarded.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectionApplyResult {
+    pub connection_id: String,
+    pub restart_needed: bool,
+    pub runtime: Option<RuntimeStatus>,
+}
+
 /// Explicit candidate application; ordinary CRUD retains the stopped-scope guard.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

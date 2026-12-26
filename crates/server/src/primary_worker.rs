@@ -100,6 +100,7 @@ enum Request {
     Metrics {},
     // Private IPC only: never return a credential-derived digest over HTTP.
     Reconcile { candidate: Option<[u8; 32]> },
+    Preflight { rows: Rows, policy: Option<XrayNetworkPolicy> },
     Action {
         action: RuntimeAction,
         rows: Rows,
@@ -645,6 +646,19 @@ impl Supervisor {
             Request::Usage {} | Request::Online {} | Request::Metrics {} => {
                 self.engine.xray_stats(request).await
             }
+            Request::Preflight { rows, policy } => {
+                if maintenance() || self.journal_failed || self.pending_stop {
+                    return Err("worker maintenance or durable stop pending".into());
+                }
+                if !allowed(self.kind,&rows)||(self.kind==Kind::Xray)!=policy.is_some() {
+                    return Err("invalid worker candidate scope".into());
+                }
+                self.engine.action(&rows,policy.as_ref(),RuntimeAction::Validate).await?;
+                let records:Vec<_>=rows.iter().map(|(record,_)|record.clone()).collect();
+                let replacing_uid=(self.engine.status().phase==RuntimePhase::Running).then(euid);
+                crate::ports::check_activation(&records,replacing_uid)?;
+                Ok(Reply::Status(self.status()))
+            }
             Request::Action {
                 action,
                 rows,
@@ -969,7 +983,7 @@ impl WorkerClient {
     async fn call_raw(&self, request: Request) -> Result<Reply> {
         check_socket(self.kind.dir(), self.kind.socket(), self.panel, self.worker)?;
         let seconds = match request {
-            Request::Action { .. } | Request::Reconcile { .. } => 120,
+            Request::Action { .. } | Request::Preflight { .. } | Request::Reconcile { .. } => 120,
             _ => 10,
         };
         let reply = timeout(Duration::from_secs(seconds), async {
@@ -1070,6 +1084,28 @@ impl WorkerClient {
     pub(crate) async fn desired_identity(&self,db:&crate::data::Store)->Result<[u8;32]> {
         let (snapshot,policy)=crate::data::runtime_snapshot_with_policy(db,self.is_xray()).await.map_err(|_|"cannot read desired configuration")?;
         self.snapshot_identity(&snapshot,policy.as_ref())
+    }
+    /// Read one authoritative snapshot, compare its full identity with the
+    /// exact prevalidated candidate and send those same rows to the worker.
+    /// No second database read can silently replace the candidate before IPC.
+    pub(crate) async fn start_expected(&self,db:&crate::data::Store,expected:[u8;32])->Result<RuntimeStatus> {
+        let (snapshot,policy)=crate::data::runtime_snapshot_with_policy(db,self.is_xray()).await
+            .map_err(|_|"cannot read committed worker candidate")?;
+        let rows=selected_rows(self.kind,&snapshot)?;
+        if fingerprint(self.kind,&rows,policy.as_ref(),self.publication.as_ref())?!=expected {
+            return Err("committed desired configuration differs from validated candidate".into());
+        }
+        match self.call(Request::Action{action:RuntimeAction::Start,rows,policy}).await? {
+            Reply::Status(status)=>Ok(status),
+            _=>Err("unexpected worker action response".into()),
+        }
+    }
+    pub(crate) async fn preflight_snapshot(&self,snapshot:&Rows,policy:Option<XrayNetworkPolicy>)->Result<()> {
+        let rows=selected_rows(self.kind,snapshot)?;
+        match self.call(Request::Preflight{rows,policy}).await? {
+            Reply::Status(_)=>Ok(()),
+            _=>Err("unexpected candidate preflight response".into()),
+        }
     }
     pub(crate) async fn validate_snapshot(&self,snapshot:&Rows,policy:Option<XrayNetworkPolicy>)->Result<()> {
         let rows=selected_rows(self.kind,snapshot)?;

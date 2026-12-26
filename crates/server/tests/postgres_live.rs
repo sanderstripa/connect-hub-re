@@ -223,6 +223,14 @@ async fn postgres_copy_api_runtime_and_reopen(){
     let links:Value=body(response).await;
     let native=connect_hub_server::mtproto::profile(&sub_c,&sub_p,&connect_hub_domain::MtprotoProfileRequest{server_host:"example.test".into()},connect_hub_server::now()).unwrap().link+"\n";
     assert!(links["data"].as_str()==Some(native.as_str()),"export must preserve native link");
+    let mut listener=sub_c.config.clone();listener.name="replacement listener".into();listener.port=21101;
+    let resp=call(&app,"POST",&format!("/api/v1/connections/{}/apply",sub_c.id),Some(&cookie),Some(ORIGIN),Some(serde_json::to_value(&listener).unwrap())).await;
+    assert_eq!(resp.status(),StatusCode::OK);
+    let listener_result:connect_hub_domain::ConnectionApplyResult=body(resp).await;
+    assert_eq!(listener_result.connection_id,sub_c.id);assert!(!listener_result.restart_needed);
+    let saved_listener=data::get_connection(&pg,&sub_c.id).await.unwrap();
+    assert_eq!(saved_listener.config,listener);
+    assert!(matches!(data::save_connection_candidate(&pg,&sub_c,&sub_c).await,Err(data::StoreError::Conflict)));
     let apply_path=format!("/api/v1/connections/{}/clients/apply",sub_c.id);
     let mut replacement=sub_p.config.clone();
     replacement.name="replacement".into();
