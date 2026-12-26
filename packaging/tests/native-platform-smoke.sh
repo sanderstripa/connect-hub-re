@@ -16,6 +16,27 @@ fi
 [[ $(dpkg-deb -f "$1" Architecture) == "$(dpkg --print-architecture)" ]]
 dpkg -i "$1"
 useradd --system --user-group --home-dir "$state" --no-create-home --shell /usr/sbin/nologin "$name"
+# Inject a conflicting unrelated identity: helper must reject it without
+# creating the other two accounts or changing the existing account.
+useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$name-mtproto"
+collision=$(getent passwd "$name-mtproto")
+if "$app/provision-primary-accounts.sh"; then
+    echo "Unexpected adoption of conflicting account" >&2; exit 1
+fi
+[[ $(getent passwd "$name-mtproto") == "$collision" ]]
+if getent passwd "$name-xray" || getent passwd "$name-sudoku"; then
+    echo "Partial provisioning after conflict" >&2; exit 1
+fi
+userdel "$name-mtproto"
+if getent group "$name-mtproto"; then groupdel "$name-mtproto"; fi
+"$app/provision-primary-accounts.sh"
+identities=$(getent passwd "$name-xray" "$name-sudoku" "$name-mtproto")
+"$app/provision-primary-accounts.sh"
+[[ $(getent passwd "$name-xray" "$name-sudoku" "$name-mtproto") == "$identities" ]]
+for kind in xray sudoku mtproto; do
+    [[ $(getent shadow "$name-$kind" | cut -d: -f2) == '!'* ]]
+    [[ ! -e /var/lib/$name-$kind ]]
+done
 install -d -m 0700 -o "$name" -g "$name" "$state"
 install -d -m 0755 "$config"
 printf 'CONNECT_HUB_BIND=127.0.0.1:18080\nCONNECT_HUB_ORIGIN=%s\n' "$origin" > "$config/environment"

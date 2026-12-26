@@ -205,6 +205,13 @@ printf '%s  %s\n' "${checksum,,}" "$cache/next.deb" | sha256sum -c --status || d
 printf '\n[Установка 2/5] Устанавливаю проверенный пакет...\n'
 dpkg -i "$cache/next.deb"
 useradd --system --user-group --home-dir "$state" --no-create-home --shell /usr/sbin/nologin "$name"
+# Older SHA-pinned release packages intentionally lack this helper. Invoke
+# only a helper actually supplied by the newly verified package.
+primary_helper=/usr/lib/connect-hub-re/provision-primary-accounts.sh
+if dpkg-query -L "$name" | grep -Fx "$primary_helper" >/dev/null; then
+    [[ -f $primary_helper && ! -L $primary_helper && $(stat -c '%u:%a' "$primary_helper") == 0:755 ]] || die "неверный помощник настройки системных пользователей"
+    "$primary_helper"
+fi
 install -d -m 0700 -o "$name" -g "$name" "$state"
 install -d -m 0755 "$config"
 printf 'CONNECT_HUB_BIND=127.0.0.1:%s\nCONNECT_HUB_ORIGIN=%s\n' "$port" "$origin" >"$config/environment"

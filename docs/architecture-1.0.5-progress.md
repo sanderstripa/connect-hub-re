@@ -43,6 +43,9 @@ It is not a release announcement. The current published source version remains
   libraries. A separate native CI matrix prepares both architectures and
   installs the candidate on the four standard-support target Linux systems.
   See [native platforms](native-platforms.md).
+- The packaged identity-provisioning helper validates existing service users and
+  creates missing locked accounts without enabling any worker. Fresh candidate
+  installs invoke it; the native matrix exercises collisions and idempotence.
 - This matrix tests panel/service startup and login only. The existing stable
   bootstrap and guided installer are intentionally not advertised on any
   additional system until the full install, network and rollback gates pass.

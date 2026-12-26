@@ -14,9 +14,7 @@ A mismatched root-owned executable or publication configuration is rejected.
 
 ## Configuration boundaries
 
-The service unit is installed by the Debian package. On an isolated test host,
-create a dedicated system user and group named `connect-hub-re-xray`,
-`connect-hub-re-sudoku` or `connect-hub-re-mtproto` (no login or home).
+The service unit and `provision-primary-accounts.sh` helper are installed by the Debian package. The fresh guided candidate installer provisions locked, non-login identities for all three controllers without enabling them. On an isolated existing candidate host, root may explicitly run `/usr/lib/connect-hub-re/provision-primary-accounts.sh` after the panel account exists. It refuses incompatible existing users/groups and state paths and never rewrites them. Compatible existing identities are preserved; an interrupted provisioning may leave inert identities for a retry.
 Install the verified external core into an executable root-owned path whose
 parents are not writable by other users. Configure a root-only environment file
 `/etc/connect-hub-re/primary-<kind>` with `ENGINE_BINARY=/absolute/path` and
@@ -48,8 +46,7 @@ server before testing and review.
   Xray mode. The existing legacy configuration remains available.
 - The worker journal stores credentials by necessity. It is not a substitute
   for a transactional, generation-aware database design or encrypted backups.
-- Existing update tooling does not yet support preserving these opt-in flags,
-  and the installer does not provision or enable the new service accounts.
+- Existing update tooling does not yet support preserving these opt-in flags. Fresh candidate installs provision identities but do not enable or configure the workers.
 - Port inventory adds the kernel socket UID where available. It does not claim
   the PID or resolve every private/auxiliary listener.
 - The disposable CI fixture tests real service ownership, restart, failure and
