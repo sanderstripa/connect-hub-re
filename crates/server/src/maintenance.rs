@@ -139,7 +139,9 @@ mod linux {
             let mut digest=Sha256::new();let mut block=[0;32*1024];let mut count=0u64;
             loop{let n=file.read(&mut block).ok()?;if n==0{break;}count+=n as u64;digest.update(&block[..n]);}
             if count!=meta.len(){return None;}
-            (hex::encode(digest.finalize())==pin).then(||version.to_owned())
+            if hex::encode(digest.finalize())==pin {Some(version.to_owned())}
+            else if id=="xray" {crate::geodata::managed_manifest(std::path::Path::new(path)).map(|(tag,_,_)|tag.trim_start_matches('v').to_owned())}
+            else {None}
         })();
         let state=if result.is_some(){"verified"}else if fs::symlink_metadata(path).is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound){"not_installed"}else{"unknown"};
         ComponentVersion{id:id.into(),group:"network".into(),label:label.into(),installed:result,candidate:Some(version.into()),state:state.into()}

@@ -231,13 +231,11 @@ check_private_network(){
 # upgrade. Preserve exact known files or the legacy absent pair.
 geodata_files() {
     local ip=/usr/lib/connect-hub-re/geoip.dat site=/usr/lib/connect-hub-re/geosite.dat
-    if [[ ! -e $ip && ! -L $ip && ! -e $site && ! -L $site ]]; then
-        printf '%s\n' absent
-        return 0
-    fi
-    known_dropin "$ip" 283119b5c7679d3cc9a750e1b6da693ecfd42e5d5036b57f0c2d0505f76e36f4 &&
-        known_dropin "$site" daaae9760ab5e687845817967257a6e9883d42ac9c09f4b774a32bd5cb39b4d7 || return 1
-    sha256sum "$ip" "$site"
+    for f in "$ip" "$site"; do
+        if [[ ! -e $f && ! -L $f ]]; then printf '%s absent\n' "$f"; continue; fi
+        owned_file "$f" 0:644 || return 1
+        sha256sum "$f" || return 1
+    done
 }
 geodata_fingerprint=
 if ((engine)); then
@@ -351,6 +349,15 @@ worker_accounts() {
         printf ':%s:%s' "$tu" "$tg"
     fi
 }
+verified_managed_xray(){
+    local binary=/usr/lib/connect-hub-re/xray manifest=/usr/lib/connect-hub-re/core-xray.assets version digest ip site actual
+    actual=$(sha256sum "$binary") || return 1
+    actual=${actual%% *}
+    [[ $actual == e87bce586acdb9136aa5b1f1d9c8db9f1ea1d145b6d86368c7f6f662f9f6a66d ]] && return 0
+    owned_file "$manifest" 0:644 || return 1
+    read -r version digest ip site < "$manifest" || return 1
+    [[ $version =~ ^v?[0-9][A-Za-z0-9.+-]{1,79}$ && $digest == "$actual" ]]
+}
 check_worker_deployment() {
     ((worker_mode)) || return 0
     local expected current_files accounts
@@ -364,7 +371,7 @@ check_worker_deployment() {
         known_dropin "$worker_dependency" e8642cf47ae2436c9ca0598ec4c5a0fe9d095be6b32c68002b6c088bb50684d8 &&
         owned_file "$worker_policy" 0:644 &&
         owned_file /usr/lib/connect-hub-re/xray 0:755 &&
-        printf '%s  %s\n' e87bce586acdb9136aa5b1f1d9c8db9f1ea1d145b6d86368c7f6f662f9f6a66d /usr/lib/connect-hub-re/xray | sha256sum -c --status || return 1
+        verified_managed_xray || return 1
     [[ -d $worker_unit.d && ! -L $worker_unit.d && $(stat -c '%u:%a' "$worker_unit.d") == 0:755 &&
        -d $state/tls && ! -L $state/tls ]] &&
        owned_file "$state/tls/cert.pem" "$(id -u "$name"):600" &&

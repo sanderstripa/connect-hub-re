@@ -62,6 +62,14 @@ enum Command {
     /// Installed, fixed-source, typed local update coordinator.
     #[cfg(target_os="linux")]
     ServeUpdateCenter,
+    /// Root-only local managed Xray control, never exposed by the HTTP API.
+    #[cfg(target_os="linux")]
+    PublishedCoreControl {
+        #[arg(value_enum)]
+        action:connect_hub_server::published_update::ControlAction,
+        #[arg(long)]
+        candidate:Option<PathBuf>,
+    },
     /// Manage only the local SSH jail from an explicitly confirmed root terminal.
     #[cfg(target_os="linux")]
     SshGuard { #[command(subcommand)] action: connect_hub_server::security::GuardAction },
@@ -306,6 +314,8 @@ async fn main() -> anyhow::Result<()> {
         Command::ServeSshGuard => connect_hub_server::security::serve_guard().await?,
         #[cfg(target_os="linux")]
         Command::ServeUpdateCenter => connect_hub_server::update_center::serve().await?,
+        #[cfg(target_os="linux")]
+        Command::PublishedCoreControl{action,candidate}=>connect_hub_server::published_update::control(action,candidate).await?,
         #[cfg(target_os="linux")]
         Command::SshGuard { action } => connect_hub_server::security::maintain(action).await?,
         #[cfg(target_os = "linux")]
@@ -554,6 +564,8 @@ async fn main() -> anyhow::Result<()> {
             #[cfg(target_os="linux")]
             http::start_primary_reconciliation(&state,xray_worker,sudoku_worker,mtproto_worker);
             if let Some(agent)=node_control_agent{http::start_node_control_agent(&state,agent,managed_network);}
+            #[cfg(target_os="linux")]
+            http::start_published_update(&state).await?;
             let app = http::router(state, if api_only { None } else { Some(ui_dir) });
             let listener = tokio::net::TcpListener::bind(bind).await?;
             tracing::info!(address=%listener.local_addr()?,"Connect Hub Rust Edition listening");

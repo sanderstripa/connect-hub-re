@@ -63,3 +63,6 @@ pub mod update_center;
 
 #[cfg(target_os="linux")]
 pub mod primary_worker;
+
+#[cfg(target_os="linux")]
+pub mod published_update;

@@ -56,7 +56,7 @@ host = os.getenv("CONNECT_HUB_RE_CI_HOST", "127.0.0.1")
 complete_fixture = os.getenv("CONNECT_HUB_RE_CI_COMPLETE_INSTALL") == "1"
 expected_version = os.getenv("CONNECT_HUB_RE_CI_EXPECTED_VERSION", "1.0.0")
 if complete_fixture:
-    assert bootstrap and host == "192.0.2.10" and expected_version in {"1.0.1","1.0.2","1.0.3","1.0.4","1.0.5","1.0.6","1.0.7", "1.0.8", "1.0.9", "1.1.0", "1.1.1"}
+    assert bootstrap and host == "192.0.2.10" and expected_version in {"1.0.1","1.0.2","1.0.3","1.0.4","1.0.5","1.0.6","1.0.7", "1.0.8", "1.0.9", "1.1.0", "1.1.1", "1.1.2"}
 publication = os.getenv("CONNECT_HUB_RE_CI_PUBLICATION") == "1"
 grpc_fixture = os.getenv("CONNECT_HUB_RE_CI_GRPC") == "1"
 coexist_fixture = os.getenv("CONNECT_HUB_RE_CI_COEXIST") == "1"
@@ -170,7 +170,7 @@ if bootstrap:
         assert package_tar.extractfile("./usr/share/connect-hub-re/BUILD_SOURCE").read().decode().strip() == pinned[1]
     assert subprocess.run(["runuser", "-u", "connect-hub-re", "--", "test", "-r", str(archive)]).returncode != 0
     print(f"Guided Debian bootstrap: prebuilt {expected_version}, all ten visible stages, exact package retained in private root archive; no compilation")
-    if expected_version in {"1.0.6", "1.0.7", "1.0.8", "1.0.9", "1.1.0", "1.1.1"}:
+    if expected_version in {"1.0.6", "1.0.7", "1.0.8", "1.0.9", "1.1.0", "1.1.1", "1.1.2"}:
         assert label("УСТАНОВКА ЗАВЕРШЕНА", "INSTALLATION COMPLETE") in decoded
         assert label("Вход администратора проверен.", "Administrator login verified.") in decoded
         for unit in ("connect-hub-re.service", "connect-hub-re-https.service"):
@@ -588,6 +588,47 @@ if publication:
         with os.fdopen(fd, "w") as stream:
             stream.write(profile["uri"])
 
+    if os.getenv("CONNECT_HUB_RE_CI_TEST_CORE_UPDATE") == "1":
+        assert not expiry_client and not coexist_fixture
+        import zipfile
+        app=Path("/usr/lib/connect-hub-re")
+        state=Path("/var/lib/connect-hub-re-updates")
+        binary=app/"xray"
+        digest=lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+        initial=binary.read_bytes()
+        files={f:digest(app/f) for f in ("geoip.dat","geosite.dat")}
+        units=("connect-hub-re.service","connect-hub-re-https.service")
+        def pids():
+            return [subprocess.check_output(["systemctl","show","-p","MainPID","--value",unit]).strip() for unit in units]
+        before=pids()
+        env=Path("/etc/connect-hub-re/environment").read_bytes()
+        def apply(candidate,ok):
+            archive=state/"test-core.zip"
+            with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_DEFLATED) as z:
+                z.writestr("xray",candidate)
+                for f in files:z.write(app/f,f)
+            result=subprocess.run([str(app/"update-core.sh"),"xray",str(archive),digest(archive),"v26.11.9",digest(binary)],timeout=150)
+            assert (result.returncode==0)==ok
+            archive.unlink()
+            assert pids()==before
+            observed=json.load(opener.open(origin+"/api/v1/runtime/xray",timeout=10))
+            assert observed["phase"]=="running" and observed["active_connections"]==len(entries)
+            assert Path("/etc/connect-hub-re/environment").read_bytes()==env
+            assert files=={f:digest(app/f) for f in files}
+            assert not Path("/etc/connect-hub-re/primary-maintenance").exists()
+            for kind,ids in entries.items():
+                path="/api/v1/connections/{connection_id}/clients/{client_id}/published-".format(**ids)
+                assert post(path+kind,None)["uri"]==Path(f"/var/tmp/re-ci-published-profile-{kind}").read_text()
+        # Real ELF replacement, followed by a candidate that validates but dies
+        # on startup, exercising rollback from the already published binary.
+        candidate=initial+b"\x00"
+        apply(candidate,True)
+        assert binary.read_bytes()==candidate
+        apply(Path("/fixture/failing-xray").read_bytes(),False)
+        assert binary.read_bytes()==candidate
+        apply(initial,True)
+        assert binary.read_bytes()==initial
+        print("Published core update: active generation recovered, rollback verified, identical profiles, GeoData and HTTPS/panel PIDs")
     if not bootstrap:
         choices = json.load(opener.open(origin + "/api/v1/subscriptions/published/clients", timeout=5))
         assert choices["available"]

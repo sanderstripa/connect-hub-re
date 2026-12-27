@@ -1668,6 +1668,42 @@ fn arm_observed_usage(state: &Arc<AppState>) {
         }
     });
 }
+/// Keep the HTTPS panel and the in-process runtime alive during a root-managed core update.
+#[cfg(target_os="linux")]
+pub async fn start_published_update(state:&Arc<AppState>)->anyhow::Result<()>{
+    {
+        let engine=state.runtime.xray.lock().await;
+        if engine.is_dedicated()||engine.binary_path().as_deref()!=Some(std::path::Path::new(crate::published_update::BINARY)){return Ok(())}
+    }
+    let Ok(panel)=crate::local_worker::account("connect-hub-re") else{return Ok(())};
+    if crate::local_worker::euid()!=panel.uid||crate::local_worker::egid()!=panel.gid{return Ok(())}
+    let (listener,guard)=crate::published_update::bind().map_err(anyhow::Error::msg)?;
+    let owner=Arc::downgrade(state);
+    tokio::spawn(async move{
+        let _guard=guard;
+        loop {
+            let Some((stream,request))=crate::published_update::accept(&listener).await else{continue};
+            let Some(state)=owner.upgrade() else{break};
+            let _lease=state.configuration.write().await;
+            let mut engine=state.runtime.xray.lock().await;
+            use crate::published_update::Request::*;
+            let restart=matches!(request,Restart);
+            let result=match request{
+                Status=>Ok(engine.status()),
+                Validate{candidate}=>if !crate::primary_worker::maintenance(){Err("core maintenance is not locked".into())}
+                    else{engine.validate_core_update(&state.db,candidate).await},
+                Restart=>if !crate::primary_worker::maintenance(){Err("core maintenance is not locked".into())}
+                    else{engine.action(&state.db,RuntimeAction::Restart).await},
+            };
+            let watch=restart.then(||engine.expiry_watch()).flatten();
+            drop(engine);
+            if let Some(watch)=watch{if result.is_ok(){arm_xray_expiry(&state,watch);}}
+            crate::published_update::reply(stream,result).await;
+        }
+    });
+    Ok(())
+}
+
 async fn runtime_action(State(s): State<Arc<AppState>>, headers: HeaderMap, Json(action): Json<RuntimeAction>) -> Result<Json<RuntimeStatus>, ApiError> {
     authorize_write(&s,&headers).await?;
     // Own the action in a task: a browser disconnect must not interrupt a stop/start.

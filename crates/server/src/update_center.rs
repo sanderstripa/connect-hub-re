@@ -216,7 +216,7 @@ mod linux{
         let config_ok=fs::symlink_metadata(config).is_ok_and(|m|m.is_file()&&m.uid()==0&&m.mode()&0o022==0&&m.len()<16384) &&
             fs::read_to_string(config).is_ok_and(|v|v.lines().any(|l|l=="CONNECT_HUB_XRAY_BINARY=/usr/lib/connect-hub-re/xray"));
         app_ok&&config_ok&&fs::symlink_metadata(&binary).is_ok_and(|m|m.is_file()&&m.uid()==0&&m.mode()&0o6022==0)&&
-            file_hash(&binary,64*1024*1024).ok().as_deref()==Some(XRAY_SHA)
+            (file_hash(&binary,64*1024*1024).ok().as_deref()==Some(XRAY_SHA)||crate::geodata::managed_manifest(&binary).is_some())
     }
     fn geo_status()->Vec<GeoFileUpdateStatus>{
         let available=managed_xray()&&(Path::new("/usr/bin/unzip").is_file()||Path::new("/usr/bin/python3").is_file());
@@ -226,10 +226,15 @@ mod linux{
             let actual=if available&&meta.as_ref().is_ok_and(|m|m.is_file()&&m.uid()==0&&m.mode()&0o022==0){
                 file_hash(&path,32*1024*1024).ok()
             }else{None};
-            let state=if !available{"unavailable"}else if actual.as_deref()==Some(*digest){"verified"}
-                else if meta.is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound){"missing"}else{"unknown"};
-            GeoFileUpdateStatus{name:(*name).into(),installed_sha256:actual,supported_sha256:(*digest).into(),
-                supported_release:XRAY_RELEASE.into(),state:state.into()}
+            let manifest=crate::geodata::managed_manifest(&Path::new(APP).join("xray"));
+            let known=manifest.as_ref().map(|(_,ip,site)|if *name=="geoip.dat"{ip}else{site});
+            let source=crate::geodata::asset_source(&Path::new(APP).join("xray"),name);
+            let supported=source.as_ref().map_or(*digest,|(sha,_,_)|sha.as_str());
+            let release=source.as_ref().map_or(XRAY_RELEASE,|(_,tag,_)|tag.as_str());
+            let state=if !available{"unavailable"}else if actual.as_deref().is_some_and(|a|a==*digest||known.is_some_and(|k|k==a)){"verified"}
+                else if meta.is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound)&&known.is_none_or(|k|k==supported){"missing"}else{"unknown"};
+            GeoFileUpdateStatus{name:(*name).into(),installed_sha256:actual,supported_sha256:supported.into(),
+                supported_release:release.into(),state:state.into()}
         }).collect()
     }
     fn selected_geo(r:&UpdateRequest)->Option<Vec<&'static str>>{
@@ -247,19 +252,24 @@ mod linux{
             meta.st_uid==0 && meta.st_mode&0o077==0,"invalid root installation lock");
         flock(&lock,FlockOperation::NonBlockingLockExclusive)?;
         let current=geo_status();
-        anyhow::ensure!(current==approved&&current.iter().all(|g|matches!(g.state.as_str(),"missing"|"verified")),"GeoData changed or is not managed; check again");
+        anyhow::ensure!(current==approved&&current.iter().filter(|g|selected_geo(r).unwrap().contains(&g.name.as_str())).all(|g|matches!(g.state.as_str(),"missing"|"verified")),"GeoData changed or is not managed; check again");
         let selected=selected_geo(r).unwrap();
         let wanted=current.iter().filter(|g|g.state=="missing"&&selected.contains(&g.name.as_str())).collect::<Vec<_>>();
         anyhow::ensure!(!wanted.is_empty(),"no selected supported missing asset");
         let directory=tempfile::tempdir_in(STATE)?;
-        let archive=directory.path().join("Xray-linux-64.zip");
-        let url=format!("https://github.com/XTLS/Xray-core/releases/download/v{XRAY_RELEASE}/Xray-linux-64.zip");
-        file_download(&url,&archive,PACKAGE_MAX).await?;
-        anyhow::ensure!(file_hash(&archive,PACKAGE_MAX)?==ZIP_SHA,"Xray asset archive checksum mismatch");
-        // The archive is verified against the built-in digest before
-        // extracting only the two literal filenames.
         let mut staged=Vec::new();
         for row in wanted{
+            let source=crate::geodata::asset_source(&Path::new(APP).join("xray"),&row.name);
+            let (tag,zip_digest,asset)=match source{
+                Some((sha,tag,digest)) if sha==row.supported_sha256&&tag==row.supported_release=>{
+                    (tag,digest,if architecture()=="arm64"{"Xray-linux-arm64-v8a.zip"}else{"Xray-linux-64.zip"})
+                },
+                _=>(format!("v{XRAY_RELEASE}"),ZIP_SHA.to_owned(),"Xray-linux-64.zip"),
+            };
+            let archive=directory.path().join(format!("{}.zip",row.name));
+            let url=format!("https://github.com/XTLS/Xray-core/releases/download/{tag}/{asset}");
+            file_download(&url,&archive,PACKAGE_MAX).await?;
+            anyhow::ensure!(file_hash(&archive,PACKAGE_MAX)?==zip_digest,"Xray asset archive checksum mismatch");
             let mut file=tempfile::NamedTempFile::new_in(APP)?;
             let child_out=file.reopen()?;
             let mut command=if Path::new("/usr/bin/unzip").is_file(){

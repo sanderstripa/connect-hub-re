@@ -175,7 +175,7 @@ jobs:
             docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_TEST_PRIMARY_UPDATE=1 \
               -e CONNECT_HUB_RE_CI_PACKAGE="/package/connect-hub-re_${{ matrix.architecture }}.deb" "$box" python3 /packaging/update-smoke.py
             docker rm -f "$box"
-            if [[ "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.6 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.7 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.8 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.9 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.1.0 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.1.1 ]]; then
+            if [[ "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.6 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.7 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.8 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.9 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.1.0 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.1.1 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.1.2 ]]; then
             # Public loader with exact native digest and real TLS download/redirect.
             mkdir -p out/bootstrap
             cp "out/connect-hub-re_${{ matrix.architecture }}.deb" out/bootstrap/
@@ -202,6 +202,77 @@ jobs:
             fi
             trap - EXIT
             echo "::endgroup::"
+          done
+      - name: Verify live published HTTPS Xray core upgrade and rollback
+        if: matrix.architecture == 'amd64'
+        run: |
+          set -Eeuo pipefail
+          fixture=$(mktemp -d)
+          net=re-package-vless-test
+          box=re-package-vless-host
+          triple_block=re-package-triple-block
+          control_node=re-package-control-node
+          trap 'docker exec "$box" journalctl -u connect-hub-re -u connect-hub-re-hy2.service -u connect-hub-re-tuic.service --no-pager || true; docker rm -f "$box" "$triple_block" "$control_node" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
+          docker build -t re-native-publication-test - <<'DOCKER'
+          FROM debian:13-slim
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd-sysv libgcc-s1 passwd curl util-linux ca-certificates iproute2 python3 openssl && rm -rf /var/lib/apt/lists/*
+          DOCKER
+          cat >"$fixture/failing.c" <<'C'
+          #include <stdio.h>
+          #include <string.h>
+          int main(int argc,char **argv){
+            if(argc>1 && strcmp(argv[1],"version")==0){puts("Xray 26.11.9");return 0;}
+            if(argc>2 && strcmp(argv[2],"-test")==0)return 0;
+            return 1;
+          }
+          C
+          cc -static "$fixture/failing.c" -o "$fixture/failing-xray"
+          curl -fsSL https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o "$fixture/xray.zip"
+          echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $fixture/xray.zip" | sha256sum --check
+          unzip -q "$fixture/xray.zip" xray geoip.dat geosite.dat -d "$fixture"
+          chmod 755 "$fixture/xray"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Disposable Release Test CA' \
+            -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+            -addext 'subjectKeyIdentifier=hash' -keyout "$fixture/ca.key" -out "$fixture/ca.crt"
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=panel.fixture.invalid' \
+            -keyout "$fixture/key.pem" -out "$fixture/request.csr"
+          printf '%s\n' 'subjectAltName=DNS:panel.fixture.invalid' 'basicConstraints=critical,CA:FALSE' \
+            'keyUsage=critical,digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' \
+            'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid,issuer' > "$fixture/leaf.ext"
+          openssl x509 -req -days 1 -in "$fixture/request.csr" -CA "$fixture/ca.crt" -CAkey "$fixture/ca.key" \
+            -CAcreateserial -extfile "$fixture/leaf.ext" -out "$fixture/leaf.pem"
+          openssl verify -x509_strict -purpose sslserver -verify_hostname panel.fixture.invalid \
+            -CAfile "$fixture/ca.crt" "$fixture/leaf.pem"
+          cat "$fixture/leaf.pem" "$fixture/ca.crt" > "$fixture/fullchain.pem"
+          rm -- "$fixture/ca.key"
+          docker network create --internal --subnet 11.78.0.0/28 "$net"
+          docker run -d --name "$box" --privileged --cgroupns=private --network "$net" --ip 11.78.0.2 \
+            --add-host panel.fixture.invalid:127.0.0.1 --tmpfs /run --tmpfs /run/lock \
+            -v "$PWD/out:/package:ro" -v "$fixture:/fixture:ro" \
+            -v "$fixture/xray:/usr/local/bin/xray:ro" -v "$fixture/geoip.dat:/usr/local/share/xray/geoip.dat:ro" -v "$fixture/geosite.dat:/usr/local/share/xray/geosite.dat:ro" -v "$PWD/packaging/debian:/packaging:ro" \
+            re-native-publication-test /sbin/init
+          for i in {1..20}; do
+            docker exec "$box" systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec "$box" systemctl disable --now caddy.service || true
+          docker exec "$box" bash -euc '
+            install -D -m 0644 /fixture/ca.crt /usr/local/share/ca-certificates/re-fixture.crt
+            update-ca-certificates
+            dir=/etc/letsencrypt/live/panel.fixture.invalid
+            install -D -m 0600 /fixture/key.pem "$dir/privkey.pem"
+            install -D -m 0644 /fixture/fullchain.pem "$dir/fullchain.pem"
+          '
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_PUBLICATION=1 \
+            -e CONNECT_HUB_RE_CI_PROTOCOL=all -e CONNECT_HUB_RE_CI_TEST_CORE_UPDATE=1 \
+            -e CONNECT_HUB_RE_CI_HOST=panel.fixture.invalid -e CONNECT_HUB_RE_CI_CA=/fixture/ca.crt \
+            "$box" python3 /packaging/guided-smoke.py
+          for protocol in vless trojan vmess; do
+            docker exec "$box" cat "/var/tmp/re-ci-published-profile-$protocol" > "$fixture/profile"
+            docker run --rm --network "$net" --ip 11.78.0.3 -e CONNECT_HUB_RE_CI_PROTOCOL="$protocol" \
+              -v "$fixture:/fixture:ro" -v "$fixture/xray:/usr/local/bin/xray:ro" \
+              -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" \
+              re-native-publication-test python3 /client.py
           done
       - name: Preserve tested native candidate (not a stable release)
         uses: actions/upload-artifact@v4

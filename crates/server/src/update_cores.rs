@@ -40,7 +40,15 @@ fn trusted_binary(s:Spec)->bool{
     ["/","/usr","/usr/lib",APP,"/etc","/etc/connect-hub-re"].iter().all(|p|fs::symlink_metadata(p).is_ok_and(|m|m.is_dir()&&m.uid()==0&&m.mode()&0o022==0))
         &&fs::symlink_metadata(p).is_ok_and(|m|m.is_file()&&m.uid()==0&&m.gid()==0&&m.mode()&0o7777==0o755)
 }
+fn local_xray(s:Spec)->bool{
+    let p="/etc/connect-hub-re/environment";
+    s.kind=="xray"&&trusted_binary(s)&&fs::symlink_metadata("/etc/connect-hub-re/primary-xray").is_err_and(|e| e.kind()==std::io::ErrorKind::NotFound)
+        &&fs::symlink_metadata(p).is_ok_and(|m|m.is_file()&&m.uid()==0&&m.gid()==0&&m.mode()&0o7777==0o600&&m.len()<16384)
+        &&fs::read_to_string(p).is_ok_and(|v|v.lines().filter(|l|*l=="CONNECT_HUB_XRAY_BINARY=/usr/lib/connect-hub-re/xray").count()==1&&!v.lines().any(|l|l.starts_with("CONNECT_HUB_XRAY_WORKER=")))
+        &&crate::published_update::socket().is_ok()
+}
 fn managed(s:Spec)->bool{
+    if local_xray(s){return true;}
     let p=format!("/etc/connect-hub-re/primary-{}",s.kind);
     let args=if s.kind=="sudoku"{"--allow-sudoku-wildcard"}else{""};
     trusted_binary(s)&&fs::symlink_metadata(&p).is_ok_and(|m|m.is_file()&&m.uid()==0&&m.gid()==0&&m.mode()&0o7777==0o600)
@@ -50,10 +58,11 @@ fn recorded(s:Spec)->Option<String>{
     let bin=Path::new(APP).join(s.binary);
     if !trusted_binary(s){return None}
     let hash=file_hash(&bin,PACKAGE_MAX).ok()?;
-    if s.kind=="xray"&&hash==XRAY_SHA{return Some(XRAY_RELEASE.into())}
+
     let p=format!("{STATE}/core-{}.version",s.kind);
+    if s.kind=="xray"&&hash==XRAY_SHA&&!Path::new(&p).exists(){return Some(XRAY_RELEASE.into())}
     let m=fs::symlink_metadata(&p).ok()?;
-    if !m.is_file()||m.uid()!=0||m.mode()&0o022!=0||m.len()>256{return None}
+    if !m.is_file()||m.uid()!=0||m.mode()&0o022!=0||m.len()>512{return None}
     let text=fs::read_to_string(p).ok()?;
     let mut fields=text.split_whitespace();let version=fields.next()?;let digest=fields.next()?;
     (valid_tag(version)&&digest==hash).then(||version.into())
@@ -61,7 +70,7 @@ fn recorded(s:Spec)->Option<String>{
 async fn detected(s:Spec)->Option<String>{
     if let Some(v)=recorded(s){return Some(v)}
     if !managed(s){return None}
-    let account=format!("connect-hub-re-{}",s.kind);
+    let account=if local_xray(s){"connect-hub-re".to_owned()}else{format!("connect-hub-re-{}",s.kind)};
     let path=format!("{APP}/{}",s.binary);
     let flag=if s.kind=="xray"{"version"}else{"--version"};
     let (code,output)=command("/usr/sbin/runuser",&["-u",&account,"--","/usr/bin/env","-i","PATH=/usr/bin:/bin",&path,flag],4096,10).await.ok()?;

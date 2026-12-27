@@ -40,6 +40,39 @@ fn tags(mut bytes:&[u8])->Option<Vec<String>>{
     }
     result.sort();result.dedup();(!result.is_empty()).then_some(result)
 }
+#[cfg(target_os="linux")]
+fn manifest_fields(binary:&Path)->Option<Vec<String>>{
+    use std::os::unix::fs::MetadataExt;
+    let parent=binary.parent()?;
+    if binary!=Path::new(crate::published_update::BINARY)&&crate::published_update::candidate(binary).is_err(){return None;}
+    if binary.canonicalize().ok().as_deref()!=Some(binary){return None;}
+    let manifest=parent.join("core-xray.assets");
+    let m=std::fs::symlink_metadata(&manifest).ok()?;
+    if !m.is_file()||m.uid()!=0||m.gid()!=0||m.mode()&0o7777!=0o644||m.len()>512{return None;}
+    let m=std::fs::symlink_metadata(parent).ok()?;
+    if !m.is_dir()||m.uid()!=0||m.mode()&0o022!=0{return None;}
+    let raw=std::fs::read_to_string(manifest).ok()?;
+    let fields:Vec<_>=raw.split_whitespace().collect();
+    if !matches!(fields.len(),4|8)||!tag(fields[0]){return None;}
+    let mut f=std::fs::File::open(binary).ok()?;
+    if f.metadata().ok()?.len()>100*1024*1024{return None;}
+    let mut hash=Sha256::new();
+    std::io::copy(&mut f,&mut hash).ok()?;
+    if hex::encode(hash.finalize())!=fields[1]{return None;}
+    Some(fields.into_iter().map(str::to_owned).collect())
+}
+#[cfg(not(target_os="linux"))]
+fn manifest_fields(_: &Path)->Option<Vec<String>>{None}
+pub(crate) fn managed_manifest(binary:&Path)->Option<(String,String,String)>{
+    let f=manifest_fields(binary)?;Some((f[0].clone(),f[2].clone(),f[3].clone()))
+}
+pub(crate) fn asset_source(binary:&Path,name:&str)->Option<(String,String,String)>{
+    let f=manifest_fields(binary)?;
+    if f.len()!=8{return None;}
+    let (digest,release,archive)=if name=="geoip.dat"{(&f[2],&f[4],&f[5])}else if name=="geosite.dat"{(&f[3],&f[6],&f[7])}else{return None;};
+    let sha=|v:&str|v.len()==64&&v.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'));
+    (sha(digest)&&sha(archive)&&tag(release)&&release.as_bytes().iter().any(u8::is_ascii_digit)).then(||(digest.clone(),release.clone(),archive.clone()))
+}
 fn asset(binary:Option<&Path>,name:&str,digest:&str)->GeoDataAsset{
     let mut report=GeoDataAsset{name:name.into(),size_bytes:None,sha256:None,verified:false,tags:vec![]};
     let Some(path)=binary.and_then(|p|p.canonicalize().ok()).and_then(|p|p.parent().map(|d|d.join(name))) else{return report;};
@@ -51,7 +84,7 @@ fn asset(binary:Option<&Path>,name:&str,digest:&str)->GeoDataAsset{
     report.size_bytes=Some(bytes.len() as u64);
     let actual=hex::encode(Sha256::digest(&bytes));
     report.sha256=Some(actual.clone());
-    if actual==digest {
+    if actual==digest || binary.and_then(managed_manifest).is_some_and(|(_,ip,site)|actual==if name=="geoip.dat"{ip}else{site}) {
         if let Some(tags)=tags(&bytes){report.tags=tags;report.verified=true;}
     }
     report

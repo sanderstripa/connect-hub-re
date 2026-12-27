@@ -474,6 +474,18 @@ impl Runtime {
         Ok(value)
     }
 
+    #[cfg(target_os="linux")]
+    pub(crate) async fn validate_core_update(&mut self,db:&Store,candidate:PathBuf)->Result<RuntimeStatus,String>{
+        if self.is_dedicated()||self.binary.as_deref()!=Some(std::path::Path::new(crate::published_update::BINARY)){return Err("not the local managed Xray".into());}
+        crate::published_update::candidate(&candidate)?;
+        let stopped=self.status().phase==RuntimePhase::Stopped;
+        let previous=self.binary.replace(candidate);
+        let result=self.action(db,RuntimeAction::Validate).await;
+        self.binary=previous;
+        if stopped && result.as_ref().is_err_and(|e|e=="no supported enabled connection was selected"){return Ok(self.status());}
+        result
+    }
+
     pub async fn action(
         &mut self,
         db: &Store,
