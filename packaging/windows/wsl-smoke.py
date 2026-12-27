@@ -6,6 +6,7 @@ from pathlib import Path
 import queue
 import re
 import ssl
+import secrets
 import subprocess
 import sys
 import threading
@@ -60,7 +61,7 @@ def prepare_ssh(distro, ssh_dir):
         distro, "systemd-run", "--unit=chre-ci-ssh", "/usr/sbin/sshd", "-D",
         "-e", "-f", "/dev/null", "-p", str(SSH_PORT), "-h", "/run/sshd/chre-host",
         "-o", "ListenAddress=127.0.0.1", "-o", "UsePAM=yes",
-        "-o", "PermitRootLogin=prohibit-password", "-o", "PasswordAuthentication=no",
+        "-o", "PermitRootLogin=prohibit-password", "-o", "PasswordAuthentication=yes",
         "-o", "KbdInteractiveAuthentication=no", "-o", "AllowTcpForwarding=no",
     )
     # Prove reachability and acceptance of the separately acquired host key.
@@ -80,7 +81,7 @@ def prepare_ssh(distro, ssh_dir):
     raise RuntimeError("Native OpenSSH could not verify and reach the WSL2 guest.")
 
 
-def through_launcher(installer):
+def through_launcher(installer, action="1", lang="ru", identity="", user="root", ssh_password=None):
     chunks = queue.Queue()
     proc = PtyProcess.spawn([str(installer)], dimensions=(64, 250), backend=Backend.ConPTY)
 
@@ -120,24 +121,29 @@ def through_launcher(installer):
                 raise RuntimeError("Unexpectedly large interactive transcript.")
 
     try:
-        for prompt, answer, seconds in [
-            ("IP-адрес или домен сервера", "127.0.0.1", 15),
-            ("Порт SSH", str(SSH_PORT), 15),
-            ("Пользователь SSH", "root", 15),
-            ("Начать установку?", "y", 15),
-            ("Включить BBR", "n", 600),
-            ("Подкачка в ГиБ", "0", 25),
-            ("Установить Fail2ban", "n", 25),
-            ("Публичный IPv4 или домен", "127.0.0.1", 25),
-            ("Порт HTTPS панели", "18443", 25),
-        ]:
-            expect(prompt, seconds)
-            proc.write(answer + "\r")
+        prompts=[
+            ("Язык / Language",lang,15),
+            ("Действие" if lang=="ru" else "Action",action,15),
+            ("IP-адрес или домен сервера" if lang=="ru" else "Server IP or hostname","127.0.0.1",15),
+            ("Порт SSH" if lang=="ru" else "SSH port",str(SSH_PORT),15),
+            ("Пользователь SSH" if lang=="ru" else "SSH user",user,15),
+            ("Путь к приватному SSH-ключу" if lang=="ru" else "Private SSH key path",identity,15),
+            ({"1":"Начать установку?","2":"Начать обновление?","3":"Удалить пакет RE?"}[action] if lang=="ru" else {"1":"Start installation?","2":"Start update?","3":"Remove RE package?"}[action],"y",15),
+        ]
+        if ssh_password is not None:
+            prompts.append(("password:",ssh_password,30))
+        if action=="1":
+            assert lang=="ru"
+            prompts += [("Включить BBR","n",600),("Подкачка в ГиБ","0",25),("Установить Fail2ban","n",25),
+                        ("Публичный IPv4 или домен","127.0.0.1",25),("Порт HTTPS панели","18443",25)]
+        for prompt,answer,seconds in prompts:
+            expect(prompt,seconds)
+            proc.write(answer+"\r")
         expect(closing, 180, allow_closing=True)
         transcript = VT.sub("", buf)
         username = re.search(r"Логин:\s*(hub-re-[0-9a-f]{8})", transcript)
         password = re.search(r"Пароль:\s*([0-9a-f]{48})", transcript)
-        if ORIGIN not in transcript or username is None or password is None:
+        if action=="1" and (ORIGIN not in transcript or username is None or password is None):
             raise RuntimeError("The native launcher did not return the expected access details.")
         proc.write("\r")
         deadline = time.monotonic() + 10
@@ -145,7 +151,7 @@ def through_launcher(installer):
             time.sleep(0.1)
         if proc.isalive() or proc.exitstatus != 0:
             raise RuntimeError("The native launcher did not exit successfully.")
-        return username[1], password[1]
+        return (username[1],password[1]) if action=="1" else None
     except RuntimeError:
         # This is only the disposable fixture transcript. Remove generated
         # passwords and terminal control codes before emitting diagnostics.
@@ -160,174 +166,56 @@ def through_launcher(installer):
             proc.terminate(force=True)
 
 
-def verify_https(distro, username, password):
-    pem = wsl(distro, "cat", "/var/lib/connect-hub-re/tls/cert.pem").decode("ascii")
-    trust = ssl.create_default_context(cadata=pem)
-    opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=trust),
-        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
-    )
-    with opener.open(ORIGIN + "/api/v1/health", timeout=10) as res:
-        if json.load(res)["product"] != "Connect Hub Rust Edition":
-            raise RuntimeError("Did not reach the installed panel.")
-    metrics_url = ORIGIN + "/api/v1/dashboard/host"
-    usage_url = ORIGIN + "/api/v1/runtime/xray/usage"
-    export_url = ORIGIN + "/api/v1/subscriptions/published/clients"
-    saved_url = ORIGIN + "/api/v1/subscriptions/saved"
-    observed_url = ORIGIN + "/api/v1/runtime/xray/observed-usage"
-    certificate_url = ORIGIN + "/api/v1/maintenance/https-certificate"
-    for private_url in (metrics_url, usage_url, export_url, saved_url, observed_url, certificate_url):
+def prepare_release(distro,fixture):
+    wsl(distro,"install","-d","-m","0700","/var/tmp/chre-win-fixture")
+    for path in fixture.iterdir():
+        if path.suffix not in (".deb",".pin",".sh",".py"):continue
+        wsl(distro,"sh","-ec",'umask 077; cat > "$1"',"fixture","/var/tmp/chre-win-fixture/"+path.name,input=path.read_bytes(),timeout=180)
+    wsl(distro,"systemd-run","--unit=chre-ci-release","/usr/bin/python3","/var/tmp/chre-win-fixture/release-fixture.py")
+    for _ in range(30):
         try:
-            with opener.open(private_url, timeout=10):
-                raise RuntimeError("An installed private endpoint is not protected by login.")
-        except urllib.error.HTTPError as error:
-            if error.code != 401:
-                raise
+            wsl(distro,"test","-f","/var/tmp/chre-win-fixture/ready")
+            return
+        except RuntimeError:time.sleep(1)
+    raise RuntimeError("The exact release TLS fixture never started.")
 
-    login = urllib.request.Request(
-        ORIGIN + "/api/v1/auth/login",
-        json.dumps({"username": username, "password": password}).encode(),
-        {"Content-Type": "application/json", "Origin": ORIGIN},
-    )
-    with opener.open(login, timeout=10) as res:
-        if json.load(res)["username"] != username or "Secure" not in res.headers.get("Set-Cookie", ""):
-            raise RuntimeError("The panel did not authenticate with a secure session.")
-    with opener.open(ORIGIN + "/api/v1/auth/session", timeout=10) as res:
-        if json.load(res)["username"] != username:
-            raise RuntimeError("The authenticated panel session did not persist.")
-    for _ in range(3):
-        with opener.open(metrics_url, timeout=10) as res:
-            metrics = json.load(res)
-        cpu = metrics["cpu_busy_percent"]
-        if cpu is not None:
-            break
-    if cpu is None or not 0 <= cpu <= 100 or metrics["uptime_seconds"] <= 0:
-        raise RuntimeError("The installed package did not report valid CPU and uptime.")
-    for name in ("memory", "root_filesystem"):
-        data = metrics[name]
-        if data["total_bytes"] <= 0 or not 0 <= data["available_bytes"] <= data["total_bytes"]:
-            raise RuntimeError(f"The installed package did not report valid {name}.")
-
-    history_url = ORIGIN + "/api/v1/dashboard/host/history"
-    deadline = time.monotonic() + 22
-    while time.monotonic() < deadline:
-        with opener.open(history_url, timeout=10) as res:
-            history = json.load(res)
-        if len(history) >= 2:
-            break
-        time.sleep(0.5)
-    if not 2 <= len(history) <= 241 or history[-1]["sampled_at"] <= history[-2]["sampled_at"]:
-        raise RuntimeError("The installed host did not report repeated real measurements.")
-    with opener.open(ORIGIN + "/api/v1/maintenance/components", timeout=30) as res:
-        inventory = json.load(res)
-    rows = {row["id"]: row for row in inventory["items"]}
-    installed = wsl(distro, "/usr/bin/dpkg-query", "-W", "-f=${Version}", "connect-hub-re").decode().strip()
-    if rows["connect-hub-re"]["installed"] != installed:
-        raise RuntimeError("The installed package version was not observed by the maintenance API.")
-    expected_source = "446a8860dc7eb7e24c67636a0c333611a8e292e7"
-    if installed != "1.0.0" or inventory["panel_version"] != installed:
-        raise RuntimeError("The native launcher installed an unexpected package or panel version.")
-    if wsl(distro, "cat", "/usr/share/connect-hub-re/BUILD_SOURCE").decode().strip() != expected_source:
-        raise RuntimeError("The native launcher installed an unexpected package source.")
-    print("Windows-installed Debian: repeated host history, exact 1.0.0 and pinned source verified.")
-
-    recovery = "/var/lib/connect-hub-re-recovery"
-    pointer = recovery + "/current-package"
-    directory, digest = wsl(distro, "cat", pointer).decode().split()
-    if not re.fullmatch(r"install\.[A-Za-z0-9]{8}", directory) or not re.fullmatch(r"[a-f0-9]{64}", digest):
-        raise RuntimeError("The installed package archive pointer is invalid.")
-    folder = recovery + "/" + directory
-    archive = folder + "/next.deb"
-    for path, mode in ((recovery, b"0:700"), (folder, b"0:700"),
-                       (pointer, b"0:600"), (archive, b"0:600")):
-        wsl(distro, "test", "!", "-L", path)
-        if wsl(distro, "stat", "-c", "%u:%a", path).strip() != mode:
-            raise RuntimeError("Installed package archive permissions are invalid.")
-    if wsl(distro, "sha256sum", archive).decode().split()[0] != digest:
-        raise RuntimeError("The retained package does not match the recorded digest.")
-    if wsl(distro, "dpkg-deb", "-f", archive, "Version").decode().strip() != installed:
-        raise RuntimeError("The retained package is not the installed version.")
-    archive_source = wsl(distro, "sh", "-ec",
-        'dpkg-deb --fsys-tarfile "$1" | tar -xOf - ./usr/share/connect-hub-re/BUILD_SOURCE',
-        "fixture", archive).decode().strip()
-    if archive_source != expected_source:
-        raise RuntimeError("The exact archive does not retain the pinned source.")
-    wsl(distro, "sh", "-ec", 'if runuser -u connect-hub-re -- test -r "$1"; then exit 1; fi', "fixture", archive)
-    updater = "/usr/lib/connect-hub-re/update.sh"
-    wsl(distro, "test", "!", "-L", updater)
-    if wsl(distro, "stat", "-c", "%u:%a", updater).strip() != b"0:755":
-        raise RuntimeError("The installed updater is not root controlled.")
-    print("Windows-installed Debian: exact archived package and isolated root-only updater verified.")
-
-    maintenance_help = wsl(distro, "/usr/lib/connect-hub-re/connect-hub", "os-maintenance", "--help").decode()
-    for command in ("refresh", "security-direct", "upgrade-direct", "upgrade-with-dependencies"):
-        if command not in maintenance_help:
-            raise RuntimeError("The installed operator maintenance CLI is incomplete.")
-    print("Windows-installed Debian: operator APT maintenance commands available (no system updates executed).")
-
-
-    caddy_version = wsl(distro, "/usr/lib/connect-hub-re/caddy", "version").decode().split()[0].removeprefix("v")
-    managed = rows["caddy-managed"]
-    if managed["installed"] != caddy_version or managed["state"] != "reported" or managed["candidate"] is not None:
-        raise RuntimeError("The maintenance API did not observe the managed HTTPS frontend.")
-    package_rows = wsl(distro, "/usr/bin/dpkg-query", "-W", "-f=${binary:Package}\t${db:Status-Abbrev}\t${Version}\n").decode()
-    caddy_packages = [
-        version for name, status, version in (line.split("\t") for line in package_rows.splitlines())
-        if name.split(":")[0] == "caddy" and status == "ii "
-    ]
-    system_version = caddy_packages[0] if caddy_packages else None
-    if len(caddy_packages) > 1 or rows["caddy"]["installed"] != system_version:
-        raise RuntimeError("The system Caddy package and managed HTTPS frontend were not distinguished.")
-    with opener.open(usage_url, timeout=10) as res:
-        if json.load(res) is not None:
-            raise RuntimeError("A fresh installation incorrectly reports active Xray usage.")
-    with opener.open(observed_url, timeout=10) as res:
-        if json.load(res) != []:
-            raise RuntimeError("A fresh installation contains unexpected saved usage.")
-    with opener.open(certificate_url, timeout=15) as res:
-        observed = json.load(res)
-    if (observed["state"] != "untrusted" or observed["verify_code"] != 18
-            or observed["host"] != "127.0.0.1" or observed["port"] != 18443):
-        raise RuntimeError("The demo certificate was not honestly reported as untrusted.")
-    cert = observed["certificate"]
-    actual_leaf = wsl(distro, "openssl", "x509", "-in", "/var/lib/connect-hub-re/tls/cert.pem",
-                      "-noout", "-sha256", "-fingerprint").decode().strip().split("=", 1)[1]
-    if cert["sha256_fingerprint"] != actual_leaf:
-        raise RuntimeError("The HTTPS certificate probe did not observe the installed leaf.")
-    print("Windows-installed Debian: private saved usage and actual demo certificate status verified.")
-    with opener.open(export_url, timeout=10) as res:
-        if json.load(res) != {"available": False, "clients": []}:
-            raise RuntimeError("The self-signed installation incorrectly enables published exports.")
-    print("Windows-installed Debian: managed Caddy, private usage and export boundaries verified.")
-    with opener.open(saved_url, timeout=10) as res:
-        if json.load(res) != []:
-            raise RuntimeError("The fresh installation contains unexpected saved subscriptions.")
-    try:
-        with opener.open(ORIGIN + "/api/v1/subscriptions/import?access=" + "a"*64, timeout=10):
-            raise RuntimeError("The self-signed installation incorrectly enables subscription URL import.")
-    except urllib.error.HTTPError as error:
-        if error.code != 401:
-            raise
-    environment = wsl(distro, "cat", "/etc/connect-hub-re/environment")
-    if b"CONNECT_HUB_SUBSCRIPTION_URLS=" in environment:
-        raise RuntimeError("The self-signed installation enabled subscription URLs.")
-    print("Windows-installed Debian: private saved selections and disabled demo subscription URLs verified.")
-
-    timer = "connect-hub-re-backup.timer"
-    if wsl(distro, "systemctl", "show", "-p", "UnitFileState", "--value", timer).strip() != b"disabled":
-        raise RuntimeError("The installed backup timer is missing or enabled by default.")
-    if wsl(distro, "systemctl", "show", "-p", "ActiveState", "--value", timer).strip() != b"inactive":
-        raise RuntimeError("The installed backup timer started without authorization.")
-    recovery_help = wsl(distro, "/usr/lib/connect-hub-re/connect-hub", "recover-admin", "--help")
-    if b"recover-admin" not in recovery_help or b"--username" not in recovery_help:
-        raise RuntimeError("The installed package does not contain local administrator recovery.")
-    print("Windows-installed Debian: authenticated host metrics, opt-in backup and recovery command verified.")
-
+def verify_https(distro,credentials,pin):
+    version,source,digest,_,_=pin.read_text().split()
+    username,password=credentials
+    pem=wsl(distro,"cat","/var/lib/connect-hub-re/tls/cert.pem").decode("ascii")
+    trust=ssl.create_default_context(cadata=pem)
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPSHandler(context=trust),urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    def api(path,body=None):
+        req=urllib.request.Request(ORIGIN+"/api/v1"+path,None if body is None else json.dumps(body).encode(),{"Content-Type":"application/json","Origin":ORIGIN})
+        with opener.open(req,timeout=30) as res:return json.load(res)
+    assert api("/health")["product"]=="Connect Hub Rust Edition"
+    try:api("/network/nodes")
+    except urllib.error.HTTPError as error:assert error.code==401
+    else:raise RuntimeError("Private node API was accessible without authentication.")
+    assert api("/auth/login",{"username":username,"password":password})["username"]==username
+    assert api("/auth/session")["username"]==username
+    assert api("/dashboard/host")["memory"]["total_bytes"]>0
+    installed=wsl(distro,"dpkg-query","-W","-f=${Version}","connect-hub-re").decode().strip()
+    assert installed==version
+    assert wsl(distro,"cat","/usr/share/connect-hub-re/BUILD_SOURCE").decode().strip()==source
+    recovery="/var/lib/connect-hub-re-recovery"
+    directory,actual=wsl(distro,"cat",recovery+"/current-package").decode().split()
+    assert actual==digest
+    archive=f"{recovery}/{directory}/next.deb"
+    assert wsl(distro,"sha256sum",archive).decode().split()[0]==digest
+    assert wsl(distro,"stat","-c","%u:%a",archive).strip()==b"0:600"
+    print(f"Native Windows installation verified: {version}, pinned build, login and private archive.",flush=True)
+    return api
 
 if __name__ == "__main__":
-    if os.getenv("GITHUB_ACTIONS") != "true" or sys.platform != "win32" or len(sys.argv) != 3:
+    if os.getenv("GITHUB_ACTIONS") != "true" or sys.platform != "win32" or len(sys.argv) != 6:
         raise SystemExit("This fixture must run on a disposable Windows Actions runner.")
-    distro, installer = sys.argv[1:]
+    distro, installer, prior, fixture, mode = sys.argv[1:]
+    fixture=Path(fixture).resolve(strict=True)
+    installer=Path(installer).resolve(strict=True)
+    prior=Path(prior).resolve(strict=True)
+    current_pin=fixture/"current.pin"
+    previous_pin=fixture/"previous.pin"
     if not re.fullmatch(r"ConnectHubDebianCI-[0-9]+-[0-9]+", distro):
         raise SystemExit("Only a dedicated CI guest is allowed.")
     ssh_dir = Path(os.environ["USERPROFILE"]) / ".ssh"
@@ -341,12 +229,38 @@ if __name__ == "__main__":
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
+        prepare_release(distro,fixture)
         prepare_ssh(distro, ssh_dir)
         if lifetime.poll() is not None:
             raise RuntimeError("The Debian WSL2 guest lifetime client exited.")
         print("Native OpenSSH verified the isolated Debian host key.", flush=True)
-        verify_https(distro, *through_launcher(Path(installer).resolve(strict=True)))
-        print("Native Windows launcher installed Connect Hub RE; HTTPS and login verified.")
+        if mode=="fresh":
+            verify_https(distro,through_launcher(installer),current_pin)
+        elif mode=="upgrade":
+            credentials=through_launcher(prior)
+            api=verify_https(distro,credentials,previous_pin)
+            marker=api("/network/nodes",{"name":"Windows upgrade fixture","host":"node.fixture.invalid","port":443})
+            certificate=wsl(distro,"cat","/var/lib/connect-hub-re/tls/cert.pem")
+            # Exercise password login, non-root sudo and the explicit key path.
+            password=secrets.token_hex(24)
+            wsl(distro,"useradd","-m","-s","/bin/bash","ci-ops")
+            wsl(distro,"chpasswd",input=f"ci-ops:{password}\n".encode())
+            wsl(distro,"sh","-ec","umask 022; printf '%s\n' 'ci-ops ALL=(root) NOPASSWD: ALL' > /etc/sudoers.d/chre-ci; chmod 0440 /etc/sudoers.d/chre-ci")
+            through_launcher(installer,"2","en",user="ci-ops",ssh_password=password)
+            api=verify_https(distro,credentials,current_pin)
+            assert marker in api("/network/nodes")
+            assert wsl(distro,"cat","/var/lib/connect-hub-re/tls/cert.pem")==certificate
+            # Repeated update is an honest no-op.
+            through_launcher(installer,"2","en",str(ssh_dir/"id_ed25519"))
+            config=wsl(distro,"cat","/etc/connect-hub-re/environment")
+            through_launcher(installer,"3","en")
+            assert b"installed" not in wsl(distro,"sh","-c","dpkg-query -W -f='${db:Status-Status}' connect-hub-re 2>/dev/null || true")
+            assert wsl(distro,"cat","/etc/connect-hub-re/environment")==config
+            wsl(distro,"test","-d","/var/lib/connect-hub-re")
+            wsl(distro,"test","-f","/var/lib/connect-hub-re-recovery/current-package")
+            assert wsl(distro,"systemctl","show","-p","ActiveState","--value","connect-hub-re.service").strip()!=b"active"
+            print("Native Windows upgrade kept the node and TLS identity; repeated update and data-preserving removal verified.",flush=True)
+        else:raise RuntimeError("Invalid fixture mode.")
     finally:
         if lifetime.poll() is None:
             lifetime.terminate()

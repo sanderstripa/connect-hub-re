@@ -32,12 +32,11 @@ Use a trusted certificate for published connections.
 
 ## Install from Windows (x64)
 
-Download the previous `Connect-Hub-RE-Installer.exe` from
-[1.0.0 release](https://github.com/sanderstripa/connect-hub-re/releases/tag/v1.0.0), run it,
-enter the Debian server's SSH address and account and confirm the wizard.
-The 1.0.1 patch is for the Linux installer. The existing Windows executable
-uses Windows OpenSSH and the original checksum-pinned 1.0.0 bootstrap; it has
-not been rebuilt for this Linux patch. It does not store SSH credentials.
+Download `Connect-Hub-RE-Installer.exe` from the
+[1.1.5 release](https://github.com/sanderstripa/connect-hub-re/releases/tag/v1.1.5).
+Use the native Russian/English Windows launcher to install, upgrade or
+remove the panel on a supported Linux server via verified SSH.
+The executable pins the exact release package and installation wizard.
 See [Windows installation](packaging/windows/README.md).
 
 ## Features

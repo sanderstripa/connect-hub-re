@@ -1,89 +1,77 @@
 name: Windows installer verification
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'packaging/windows/**'
-      - '.github/workflows/windows-installer.yml'
-  workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:
-  verify:
-    runs-on: windows-2025
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.100.1
-      - name: Verify the embedded Debian bootstrap
-        shell: pwsh
-        run: |
-          $parts = (Get-Content 'packaging/windows/bootstrap.txt' -Raw).Trim().Split()
-          if ($parts.Length -ne 2 -or $parts[0] -cnotmatch '^[0-9a-f]{40}$' -or $parts[1] -cnotmatch '^[0-9a-f]{64}$') {
-            throw 'Invalid installer pin'
-          }
-          $bootstrap = Join-Path $env:RUNNER_TEMP 'connect-hub-install.sh'
-          $url = "https://raw.githubusercontent.com/sanderstripa/connect-hub-re/$($parts[0])/install.sh"
-          Invoke-WebRequest -Uri $url -OutFile $bootstrap
-          if ((Get-FileHash $bootstrap -Algorithm SHA256).Hash -ne $parts[1]) {
-            throw 'Installer digest mismatch'
-          }
-      - name: Run native tests and build the executable
-        shell: pwsh
-        run: |
-          $env:RUSTUP_TOOLCHAIN = '1.100.1'
-          $tests = Join-Path $env:RUNNER_TEMP 'installer-tests.exe'
-          $installer = Join-Path $env:RUNNER_TEMP 'Connect-Hub-RE-Installer.exe'
-          rustc --edition=2024 --test packaging/windows/installer.rs -o $tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          rustc --edition=2024 -D warnings -O packaging/windows/installer.rs -o $installer
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $version = & $installer --version
-          if ($LASTEXITCODE -ne 0 -or $version -cne 'Connect Hub RE Installer 1.0.0') { throw 'Unexpected installer version.' }
-          Write-Host $version
   debian-fixture:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
-      - name: Prepare disposable Debian 13 systemd guest
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: connect-hub-re-native-*
+          path: native
+      - name: Prepare Debian guest and exact current/previous release inputs
         shell: bash
         run: |
+          set -Eeuo pipefail
+          mkdir windows-fixture
+          version=$(sed -n 's/^version = "\([0-9.]*\)"/\1/p' Cargo.toml | head -1)
+          read -r previous old_source old_amd old_arm old_guide < packaging/windows/bootstrap.txt
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $previous =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          dpkg --compare-versions "$previous" lt "$version"
+          for arch in amd64 arm64; do
+            dir="native/connect-hub-re-native-$arch"
+            (cd "$dir" && sha256sum --strict -c SHA256SUMS)
+            pkg="$dir/connect-hub-re_$arch.deb"
+            test "$(dpkg-deb -f "$pkg" Version)" = "$version"
+            test "$(dpkg-deb --fsys-tarfile "$pkg" | tar -xOf - ./usr/share/connect-hub-re/BUILD_SOURCE)" = "$GITHUB_SHA"
+          done
+          amd=$(sha256sum native/connect-hub-re-native-amd64/connect-hub-re_amd64.deb | cut -d' ' -f1)
+          arm=$(sha256sum native/connect-hub-re-native-arm64/connect-hub-re_arm64.deb | cut -d' ' -f1)
+          guide=$(sha256sum packaging/debian/install.sh | cut -d' ' -f1)
+          printf '%s %s %s %s %s\n' "$version" "$GITHUB_SHA" "$amd" "$arm" "$guide" > windows-fixture/current.pin
+          cp packaging/windows/bootstrap.txt windows-fixture/previous.pin
+          cp native/connect-hub-re-native-amd64/connect-hub-re_amd64.deb "windows-fixture/$version.deb"
+          cp packaging/debian/install.sh "windows-fixture/$version.sh"
+          curl --fail --location --silent --show-error --retry 2 "https://github.com/sanderstripa/connect-hub-re/releases/download/v$previous/connect-hub-re_amd64.deb" -o "windows-fixture/$previous.deb"
+          curl --fail --location --silent --show-error --retry 2 "https://raw.githubusercontent.com/sanderstripa/connect-hub-re/$old_source/packaging/debian/install.sh" -o "windows-fixture/$previous.sh"
+          printf '%s  %s\n' "$old_amd" "windows-fixture/$previous.deb" "$old_guide" "windows-fixture/$previous.sh" | sha256sum --strict -c -
+          cp packaging/windows/release-fixture.py windows-fixture/
           docker build --pull -t chre-wsl-fixture - <<'DOCKER'
           FROM debian:13-slim
           RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-              ca-certificates curl iproute2 openssl openssh-server systemd-sysv \
+              ca-certificates curl iproute2 openssl openssh-server systemd-sysv python3 passwd util-linux sudo \
               && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* /var/lib/dbus/machine-id \
               && truncate -s 0 /etc/machine-id \
               && printf '%s\n' '[boot]' 'systemd=true' '[interop]' 'enabled=false' 'appendWindowsPath=false' \
-                          '[automount]' 'enabled=false' > /etc/wsl.conf
+                          '[automount]' 'enabled=false' '[network]' 'generateHosts=false' > /etc/wsl.conf
           DOCKER
           container=$(docker create chre-wsl-fixture)
           trap 'docker rm "$container" >/dev/null' EXIT
-          docker export "$container" | gzip -1 > "$RUNNER_TEMP/debian-fixture.tar.gz"
+          docker export "$container" | gzip -1 > windows-fixture/debian-fixture.tar.gz
       - uses: actions/upload-artifact@v4
         with:
-          name: chre-disposable-debian-rootfs
-          path: ${{ runner.temp }}/debian-fixture.tar.gz
+          name: chre-disposable-windows-fixture
+          path: windows-fixture/
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
 
   windows-to-debian:
-    needs: [verify, debian-fixture]
+    needs: debian-fixture
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 35
     env:
       CHRE_GUEST: ConnectHubDebianCI-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: chre-disposable-debian-rootfs
-          path: ${{ runner.temp }}
+          name: chre-disposable-windows-fixture
+          path: ${{ runner.temp }}/windows-fixture
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.100.1
@@ -91,54 +79,67 @@ jobs:
         with:
           python-version: '3.12'
           architecture: x64
-      - name: Import and boot the Debian WSL2 fixture
+      - name: Compile exact version and run native argument/security tests
         shell: pwsh
         run: |
-          $dest = Join-Path $env:RUNNER_TEMP $env:CHRE_GUEST
-          $tar = Join-Path $env:RUNNER_TEMP 'debian-fixture.tar.gz'
-          wsl.exe --version
-          if ($LASTEXITCODE -ne 0) { throw 'WSL2 is unavailable on the Windows runner.' }
-          wsl.exe --import $env:CHRE_GUEST $dest $tar --version 2
-          if ($LASTEXITCODE -ne 0) { throw 'Could not import the disposable Debian WSL2 guest.' }
-          wsl.exe --distribution $env:CHRE_GUEST --user root --exec cat /proc/1/comm
-          if ($LASTEXITCODE -ne 0) { throw 'Could not start the disposable Debian WSL2 guest.' }
-      - name: Exercise the native installer over an authenticated SSH connection
-        shell: pwsh
-        run: |
-          $env:RUSTUP_TOOLCHAIN = '1.100.1'
+          $fixture = Join-Path $env:RUNNER_TEMP 'windows-fixture'
+          $tests = Join-Path $env:RUNNER_TEMP 'installer-tests.exe'
           $installer = Join-Path $env:RUNNER_TEMP 'Connect-Hub-RE-Installer.exe'
+          $prior = Join-Path $env:RUNNER_TEMP 'previous-fixture.exe'
+          Copy-Item (Join-Path $fixture 'previous.pin') 'packaging/windows/bootstrap.txt' -Force
+          rustc --edition=2024 -D warnings -O packaging/windows/installer.rs -o $prior
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item (Join-Path $fixture 'current.pin') 'packaging/windows/bootstrap.txt' -Force
+          rustc --edition=2024 --test packaging/windows/installer.rs -o $tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustc --edition=2024 -D warnings -O packaging/windows/installer.rs -o $installer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = & $installer --version
+          $targetVersion = ((Get-Content (Join-Path $fixture "current.pin") -Raw).Trim().Split())[0]
+          if ($LASTEXITCODE -ne 0 -or $version -cne "Connect Hub RE Installer $targetVersion") { throw "Unexpected installer version." }
           python -m pip install --only-binary=:all: --require-hashes -r packaging/windows/test-requirements.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $version = & $installer --version
-          if ($LASTEXITCODE -ne 0 -or $version -cne 'Connect Hub RE Installer 1.0.0') { throw 'Unexpected installer version.' }
+      - name: Exercise exact Windows binary with two fresh WSL2 guests over SSH
+        shell: pwsh
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP 'windows-fixture'
+          $tar = Join-Path $fixture 'debian-fixture.tar.gz'
+          $installer = Join-Path $env:RUNNER_TEMP 'Connect-Hub-RE-Installer.exe'
+          $prior = Join-Path $env:RUNNER_TEMP 'previous-fixture.exe'
           $before = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
-          python packaging/windows/wsl-smoke.py $env:CHRE_GUEST $installer
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          wsl.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'WSL2 is unavailable.' }
+          foreach ($mode in @('fresh','upgrade')) {
+            $dest = Join-Path $env:RUNNER_TEMP "$($env:CHRE_GUEST)-$mode"
+            wsl.exe --import $env:CHRE_GUEST $dest $tar --version 2
+            if ($LASTEXITCODE -ne 0) { throw 'Could not import Debian WSL2 guest.' }
+            wsl.exe --distribution $env:CHRE_GUEST --user root --exec cat /proc/1/comm
+            if ($LASTEXITCODE -ne 0) { throw 'Could not boot Debian guest.' }
+            python packaging/windows/wsl-smoke.py $env:CHRE_GUEST $installer $prior $fixture $mode
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            wsl.exe --unregister $env:CHRE_GUEST
+            if ($LASTEXITCODE -ne 0) { throw 'Could not unregister disposable guest.' }
+          }
           $after = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($before -cne $after) { throw 'The verified installer bytes changed.' }
+          if ($before -cne $after) { throw 'Verified installer bytes changed.' }
           $out = Join-Path $env:RUNNER_TEMP 'release-windows'
           New-Item -ItemType Directory -Path $out | Out-Null
           Copy-Item $installer (Join-Path $out 'Connect-Hub-RE-Installer.exe')
+          Copy-Item (Join-Path $fixture 'current.pin') (Join-Path $out 'bootstrap.txt')
           [IO.File]::WriteAllText((Join-Path $out 'SHA256SUMS'), "$after  Connect-Hub-RE-Installer.exe`n", [Text.Encoding]::ASCII)
-          if ((Get-FileHash (Join-Path $out 'Connect-Hub-RE-Installer.exe') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $after) {
-            throw 'The artifact copy changed the verified installer.'
-          }
-          Write-Host "Verified Windows installer 1.0.0 SHA-256: $after"
-      - name: Upload the exact tested Windows installer 1.0.0
+          Write-Host "Verified Windows installer 1.1.5 SHA-256: $after"
+      - name: Upload the exact tested Windows installer
         uses: actions/upload-artifact@v4
         with:
           name: connect-hub-re-windows-amd64
-          path: |
-            ${{ runner.temp }}/release-windows/Connect-Hub-RE-Installer.exe
-            ${{ runner.temp }}/release-windows/SHA256SUMS
+          path: ${{ runner.temp }}/release-windows/
           if-no-files-found: error
           retention-days: 30
-      - name: Remove the disposable guest
+      - name: Remove disposable guest
         if: always()
         shell: pwsh
         run: |
           wsl.exe --unregister $env:CHRE_GUEST
-          if ($LASTEXITCODE -ne 0) { Write-Host 'No registered fixture could be removed; the hosted runner is disposable.' }
           exit 0

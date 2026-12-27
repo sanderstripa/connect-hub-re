@@ -61,42 +61,49 @@ fn server(host: &str, port: &str, user: &str) -> Result<Server, &'static str> {
     })
 }
 
-fn remote_command(pin: &str) -> Result<String, &'static str> {
-    let mut fields = pin.split_whitespace();
-    let revision = fields.next().unwrap_or_default();
-    let sha256 = fields.next().unwrap_or_default();
-    if revision.len() != 40
-        || sha256.len() != 64
-        || !revision
-            .bytes()
-            .chain(sha256.bytes())
-            .all(|c| c.is_ascii_hexdigit())
-        || fields.next().is_some()
-    {
-        return Err("В этой сборке отсутствует проверенный адрес установщика.");
-    }
-    Ok(format!(
-        concat!(
-            "umask 077; ",
-            "d=$(mktemp -d) || exit 1; ",
-            "trap 'rm -rf -- \"$d\"' EXIT; ",
-            "curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 ",
-            "--max-time 120 --max-filesize 1048576 ",
-            "https://raw.githubusercontent.com/sanderstripa/connect-hub-re/{}/install.sh ",
-            "-o \"$d/install.sh\" && ",
-            "printf '%s  %s\\n' '{}' \"$d/install.sh\" | sha256sum -c --status || ",
-            "{{ printf '%s\\n' 'Cannot retrieve or verify the Connect Hub installer.' >&2; exit 1; }}; ",
-            "if [ \"$(id -u)\" -eq 0 ]; then bash -- \"$d/install.sh\"; ",
-            "else sudo -- bash -- \"$d/install.sh\"; fi"
-        ),
-        revision, sha256
-    ))
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Action { Install, Update, Remove }
+#[derive(Clone,Copy)]
+enum Lang { Ru, En }
+impl Lang {
+    fn text(self, ru:&'static str,en:&'static str)->&'static str { match self {Self::Ru=>ru,Self::En=>en} }
+    fn code(self)->&'static str { self.text("ru","en") }
+}
+fn pins(pin:&str)->Result<[&str;5],&'static str>{
+    let parts:Vec<_>=pin.split_whitespace().collect();
+    let Ok([version,revision,amd,arm,guide])=<[&str;5]>::try_from(parts) else {
+        return Err("Invalid embedded release metadata.");
+    };
+    if version.split('.').count()!=3 || !version.split('.').all(|s|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit()))
+        || ![revision,amd,arm,guide].iter().zip([40,64,64,64]).all(|(s,len)|s.len()==len&&s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')))
+    { return Err("Invalid embedded release metadata."); }
+    Ok([version,revision,amd,arm,guide])
+}
+fn quote(value:&str)->String{
+    format!("'{}'",value.replace('\'',"'\\''"))
+}
+fn remote_command(pin:&str,action:Action,lang:Lang)->Result<String,&'static str>{
+    let [version,revision,amd,arm,guide]=pins(pin)?;
+    let template=match action{
+        Action::Install=>include_str!("remote-install.sh"),
+        Action::Update=>include_str!("remote-update.sh"),
+        Action::Remove=>include_str!("remote-remove.sh"),
+    };
+    let common=include_str!("remote-common.sh")
+        .replace("__VERSION__",version).replace("__SOURCE__",revision)
+        .replace("__AMD64__",amd).replace("__ARM64__",arm).replace("__GUIDE__",guide)
+        .replace("__LANG__",lang.code());
+    let script=format!("{common}\n{template}");
+    let script=quote(&script);
+    Ok(format!("if [ \"$(id -u)\" -eq 0 ]; then bash -c {script}; else sudo -- bash -c {script}; fi"))
 }
 
-fn ssh_command(exe: PathBuf, target: &Server, remote: String) -> Command {
+fn ssh_command(exe: PathBuf, target: &Server, identity:Option<&std::path::Path>, remote: String) -> Command {
     let mut ssh = Command::new(exe);
     ssh.args([
         "-tt",
+        "-F",
+        "none",
         "-o",
         "StrictHostKeyChecking=ask",
         "-o",
@@ -123,10 +130,10 @@ fn ssh_command(exe: PathBuf, target: &Server, remote: String) -> Command {
         &target.user,
         "-p",
         &target.port.to_string(),
-        "--",
-        &target.host,
-        &remote,
+
     ]);
+    if let Some(path)=identity {ssh.args(["-o","IdentitiesOnly=yes","-i"]).arg(path);}
+    ssh.arg("--").arg(&target.host).arg(remote);
     ssh
 }
 
@@ -184,8 +191,9 @@ impl Drop for ConsoleCodePages {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let version=pins(BOOTSTRAP)?[0];
     if std::env::args_os().skip(1).eq(["--version"]) {
-        println!("Connect Hub RE Installer 1.0.0");
+        println!("Connect Hub RE Installer {version}");
         return Ok(());
     }
     if std::env::args_os().len() != 1 || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
@@ -203,26 +211,39 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if !ssh.is_file() {
         return Err("В Windows не установлен системный компонент «Клиент OpenSSH».".into());
     }
-    println!("CONNECT HUB RE 1.0.0 · Установка на Debian 13");
-    let host = read("IP-адрес или домен сервера: ")?;
-    let port = read("Порт SSH [22]: ")?;
-    let user = read("Пользователь SSH [root]: ")?;
-    let target = server(&host, &port, &user)?;
-    println!(
-        "Установка на {} (SSH: {}, пользователь: {}).",
-        target.host, target.port, target.user
-    );
-    println!("При первом входе сверь отпечаток ключа с отпечатком сервера у провайдера.");
-    println!("Пароль запрашивает OpenSSH, приложение его не сохраняет.");
-    if !matches!(read("Начать установку? [д/y/Н]: ")?.trim().to_lowercase().as_str(), "д" | "y") {
-        return Ok(());
-    }
     #[cfg(windows)]
     let _console_code_pages = ConsoleCodePages::utf8()?;
-    let status = ssh_command(ssh, &target, remote_command(BOOTSTRAP)?).status()?;
-    if !status.success() {
-        return Err(format!("SSH или мастер завершился с ошибкой ({status}).").into());
-    }
+    let lang=match read("Язык / Language [ru/en, ru]: ")?.trim().to_ascii_lowercase().as_str(){
+        ""|"ru"=>Lang::Ru,"en"=>Lang::En,_=>return Err("Use ru or en.".into())
+    };
+    println!("CONNECT HUB RE {version}");
+    println!("{}",lang.text("1. Установить  2. Обновить  3. Удалить (с сохранением данных)","1. Install  2. Update  3. Remove (keep data)"));
+    let action=match read(lang.text("Действие [1]: ","Action [1]: "))?.trim(){
+        ""|"1"=>Action::Install,"2"=>Action::Update,"3"=>Action::Remove,_=>return Err(lang.text("Неизвестное действие.","Invalid action.").into())
+    };
+    let host=read(lang.text("IP-адрес или домен сервера: ","Server IP or hostname: "))?;
+    let port=read(lang.text("Порт SSH [22]: ","SSH port [22]: "))?;
+    let user=read(lang.text("Пользователь SSH [root]: ","SSH user [root]: "))?;
+    let target=server(&host,&port,&user).map_err(|e|if matches!(lang,Lang::En){"Invalid SSH destination."}else{e})?;
+    let key=read(lang.text("Путь к приватному SSH-ключу [Enter — OpenSSH по умолчанию]: ","Private SSH key path [Enter — OpenSSH default]: "))?;
+    let key=key.trim().trim_matches('"');
+    let identity=if key.is_empty(){None}else{
+        let path=PathBuf::from(key);
+        if !path.is_file(){return Err(lang.text("Файл SSH-ключа не найден.","SSH key file not found.").into());}
+        Some(path)
+    };
+    println!("{}: {} (SSH: {}, {}).",lang.text("Сервер","Server"),target.host,target.port,target.user);
+    println!("{}",lang.text("Сверь отпечаток ключа сервера у провайдера. Пароль или парольную фразу запрашивает OpenSSH.","Verify the server host key with your provider. OpenSSH prompts for passwords or passphrases."));
+    if action==Action::Remove {println!("{}",lang.text("Панель и её службы будут остановлены, пакет удалён. База, конфигурация и резервные копии останутся.","Panel services will stop and the package will be removed. Database, configuration and backups are kept."));}
+    let prompt=match action{
+        Action::Install=>lang.text("Начать установку? [д/y/Н]: ","Start installation? [y/N]: "),
+        Action::Update=>lang.text("Начать обновление? [д/y/Н]: ","Start update? [y/N]: "),
+        Action::Remove=>lang.text("Удалить пакет RE? [д/y/Н]: ","Remove RE package? [y/N]: ")
+    };
+    if !matches!(read(prompt)?.trim().to_lowercase().as_str(),"д"|"y"){return Ok(());}
+    let status=ssh_command(ssh,&target,identity.as_deref(),remote_command(BOOTSTRAP,action,lang)?).status()?;
+    if !status.success(){return Err(format!("{} ({status}).",lang.text("SSH или мастер завершился с ошибкой","SSH or setup failed")).into());}
+    println!("{}",lang.text("Операция завершена.","Operation completed."));
     Ok(())
 }
 
@@ -232,7 +253,7 @@ fn main() -> ExitCode {
         eprintln!("Connect Hub RE: {error}");
     }
     if std::env::args_os().len() == 1 && io::stdin().is_terminal() && io::stdout().is_terminal() {
-        let _ = read("Нажми Enter, чтобы закрыть окно.");
+        let _ = read("Нажми Enter, чтобы закрыть окно. / Press Enter to close.");
     }
     if result.is_ok() {
         ExitCode::SUCCESS
@@ -276,16 +297,20 @@ mod tests {
     #[test]
     fn ssh_arguments_remain_separate_and_require_host_verification() {
         let dst = server("example.test", "2200", "ops").unwrap();
-        let launch = ssh_command("ssh.exe".into(), &dst, remote_command(BOOTSTRAP).unwrap());
+        let launch = ssh_command("ssh.exe".into(), &dst, None, remote_command(BOOTSTRAP,Action::Install,Lang::Ru).unwrap());
         let args: Vec<_> = launch.get_args().map(|arg| arg.to_str().unwrap()).collect();
         assert!(args.contains(&"-tt"));
         assert!(args.contains(&"StrictHostKeyChecking=ask"));
         assert!(args.contains(&"ForwardAgent=no"));
+        let explicit=ssh_command("ssh.exe".into(),&dst,Some(std::path::Path::new("C:/some key")),remote_command(BOOTSTRAP,Action::Update,Lang::En).unwrap());
+        assert!(explicit.get_args().any(|a|a=="C:/some key"));
+        assert!(remote_command(BOOTSTRAP,Action::Remove,Lang::Ru).unwrap().contains("dpkg --remove"));
+        assert!(remote_command(BOOTSTRAP,Action::Update,Lang::En).unwrap().contains("/usr/lib/connect-hub-re/update.sh"));
         assert_eq!(
             &args[args.len() - 3..args.len() - 1],
             &["--", "example.test"]
         );
-        assert!(args.last().unwrap().contains("sha256sum -c --status"));
-        assert!(remote_command("main skipped").is_err());
+        assert!(args.last().unwrap().contains("sha256sum --check --status"));
+        assert!(remote_command("main skipped",Action::Install,Lang::En).is_err());
     }
 }
