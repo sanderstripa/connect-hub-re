@@ -290,8 +290,9 @@ async fn real_tls_and_reality_traffic_with_local_certificate() {
     }
     secure_transport(json!({"network":"xhttp","path":"/secure","mode":"packet-up","extra":{"xPaddingBytes":"100-1000","xmux":{"maxConnections":3}}}),"h2").await;
     secure_transport(json!({"network":"xhttp","path":"/secure","mode":"stream-one"}),"h3").await;
+    secure_transport(json!({"network":"xhttp","path":"/secure","mode":"packet-up","extra":{"downloadSettings":{"address":"127.0.0.1","port":1,"network":"xhttp","security":"tls","tlsSettings":{"serverName":"localhost","alpn":["h2"]},"xhttpSettings":{"path":"/secure"}}}}),"h2").await;
 }
-async fn secure_transport(transport:Value,alpn:&str) {
+async fn secure_transport(mut transport:Value,alpn:&str) {
     let binary=binary();
     let dir=tempfile::tempdir().unwrap();
     let key=dir.path().join("key.pem");
@@ -305,7 +306,9 @@ async fn secure_transport(transport:Value,alpn:&str) {
     let cert=std::fs::read_to_string(&certificate).unwrap();
     let private=std::fs::read_to_string(&key).unwrap();
     let id=json!({"id":"93640058-3f65-43d9-820f-668c361d3055"});
-    let port=free_port();
+    let port=if alpn=="h3"{std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()}else{free_port()};
+    let split=transport["extra"].get("downloadSettings").is_some();
+    if split{transport["extra"]["downloadSettings"]["port"]=json!(port);}
     let (mut record,account)=records_with(port,Protocol::Vless,id.clone(),json!({"transport":transport.clone(),"security":{"type":"tls","certificate":cert.lines().collect::<Vec<_>>(),"key":private.lines().collect::<Vec<_>>(),"alpn":[alpn]}}));
     if transport["network"]=="xhttp"{record.config.listen="0.0.0.0".parse().unwrap();record.config.settings["public_listener"]=json!(true);}
     let mut tls=xray::render_local(&[(record.clone(),vec![account.clone()])],0).unwrap();
@@ -324,7 +327,7 @@ async fn secure_transport(transport:Value,alpn:&str) {
     task.await.unwrap();
     client.stop().await.unwrap();
     process.stop().await.unwrap();
-    if alpn=="h3"{return;}
+    if alpn=="h3"||split{return;}
     // Fixed synthetic X25519 bytes, not a production private key. The fallback
     // target stays on the loopback, and no external network request is made.
     let target_port=free_port();

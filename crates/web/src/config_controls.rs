@@ -92,6 +92,63 @@ fn XrayControls(raw:RwSignal<String>,method:bool,#[prop(default=false)]primary_o
                     <Text raw path="/transport/extra/xmux/maxConcurrency" label="XMUX maxConcurrency"/>
                     <Text raw path="/transport/extra/xmux/hMaxRequestTimes" label="XMUX hMaxRequestTimes"/>
                     <Text raw path="/transport/extra/xmux/hMaxReusableSecs" label="XMUX hMaxReusableSecs"/>
+                    <Text raw path="/transport/extra/xmux/cMaxReuseTimes" label="XMUX cMaxReuseTimes"/>
+                    <Text raw path="/transport/extra/xPaddingKey" label="xPaddingKey"/>
+                    <Text raw path="/transport/extra/xPaddingHeader" label="xPaddingHeader"/>
+                    <Choice raw path="/transport/extra/sessionIDPlacement" label="sessionIDPlacement" default="path" options=&["path","cookie","header","query"]/>
+                    <Text raw path="/transport/extra/sessionIDKey" label="sessionIDKey"/>
+                    <Text raw path="/transport/extra/sessionIDLength" label="sessionIDLength"/>
+                    <Text raw path="/transport/extra/sessionIDTable" label="sessionIDTable"/>
+                    <Choice raw path="/transport/extra/seqPlacement" label="seqPlacement" default="path" options=&["path","cookie","header","query"]/>
+                    <Text raw path="/transport/extra/seqKey" label="seqKey"/>
+                    {move||if display(raw,"/transport/mode","auto")=="packet-up"{
+                        view!{<Choice raw path="/transport/extra/uplinkHTTPMethod" label="HTTP method" default="POST" options=&["POST","PUT","PATCH","DELETE","OPTIONS","GET","HEAD"]/>
+                        <Choice raw path="/transport/extra/uplinkDataPlacement" label="uplinkDataPlacement" default="auto" options=&["auto","body","cookie","header"]/>}.into_any()
+                    }else{view!{<Choice raw path="/transport/extra/uplinkHTTPMethod" label="HTTP method" default="POST" options=&["POST","PUT","PATCH","DELETE","OPTIONS"]/>
+                        <Choice raw path="/transport/extra/uplinkDataPlacement" label="uplinkDataPlacement" default="auto" options=&["auto","body"]/>}.into_any()}}
+                    <Text raw path="/transport/extra/uplinkDataKey" label="uplinkDataKey"/>
+                    <Text raw path="/transport/extra/uplinkChunkSize" label="uplinkChunkSize"/>
+                    <Toggle raw path="/transport/extra/noGRPCHeader" label="noGRPCHeader" default=false/>
+                    <Toggle raw path="/transport/extra/noSSEHeader" label="noSSEHeader" default=false/>
+                    <Number raw path="/transport/extra/serverMaxHeaderBytes" label="serverMaxHeaderBytes"/>
+                    <details class="advanced-config"><summary>"HTTP/2"</summary>
+                    <Number raw path="/transport/extra/h2Params/MaxConcurrentStreams" label="MaxConcurrentStreams"/>
+                    <Number raw path="/transport/extra/h2Params/MaxDecoderHeaderTableSize" label="MaxDecoderHeaderTableSize"/>
+                    <Number raw path="/transport/extra/h2Params/MaxEncoderHeaderTableSize" label="MaxEncoderHeaderTableSize"/>
+                    <Number raw path="/transport/extra/h2Params/MaxReadFrameSize" label="MaxReadFrameSize"/>
+                    <Number raw path="/transport/extra/h2Params/MaxReceiveBufferPerConnection" label="MaxReceiveBufferPerConnection"/>
+                    <Number raw path="/transport/extra/h2Params/MaxReceiveBufferPerStream" label="MaxReceiveBufferPerStream"/>
+                    <Number raw path="/transport/extra/h2Params/SendPingTimeout" label="SendPingTimeout (ns)"/>
+                    <Number raw path="/transport/extra/h2Params/PingTimeout" label="PingTimeout (ns)"/>
+                    <Number raw path="/transport/extra/h2Params/WriteByteTimeout" label="WriteByteTimeout (ns)"/>
+                    </details>
+                    <label class="check"><input type="checkbox" prop:checked=move||value(raw,"/transport/extra/downloadSettings").is_some() on:change=move|e|{
+                        if event_target_checked(&e){
+                            let path=display(raw,"/transport/path","/");
+                            update(raw,"/transport/extra/downloadSettings",Some(json!({"address":"","port":443,"network":"xhttp","security":"tls","tlsSettings":{"serverName":"","alpn":["h2"]},"xhttpSettings":{"path":path}})));
+                        }else{update(raw,"/transport/extra/downloadSettings",None);}
+                    }/>{crate::locale::tr("Раздельный нисходящий поток","Separate download endpoint")}</label>
+                    {move||value(raw,"/transport/extra/downloadSettings").is_some().then(||view!{
+                        <Text raw path="/transport/extra/downloadSettings/address" label="Download address"/>
+                        <Number raw path="/transport/extra/downloadSettings/port" label="Download port"/>
+                        <Text raw path="/transport/extra/downloadSettings/xhttpSettings/path" label="Download path"/>
+                        <Text raw path="/transport/extra/downloadSettings/xhttpSettings/host" label="Download host"/>
+                        <label>"Download security"<select prop:value=move||display(raw,"/transport/extra/downloadSettings/security","tls") on:change=move|e|{
+                            let sec=event_target_value(&e);
+                            let mut d=value(raw,"/transport/extra/downloadSettings").unwrap_or_else(||json!({}));
+                            d["security"]=json!(sec);
+                            if let Some(obj)=d.as_object_mut(){
+                                obj.remove("tlsSettings");obj.remove("realitySettings");
+                                if sec=="tls"{obj.insert("tlsSettings".into(),json!({"serverName":"","alpn":["h2"]}));}
+                                else{obj.insert("realitySettings".into(),json!({"serverName":"","fingerprint":"chrome","password":"","shortId":""}));}
+                            }
+                            update(raw,"/transport/extra/downloadSettings",Some(d));
+                        }><option value="tls">"TLS"</option><option value="reality">"REALITY"</option></select></label>
+                        {move||if display(raw,"/transport/extra/downloadSettings/security","tls")=="tls"{
+                            view!{<Text raw path="/transport/extra/downloadSettings/tlsSettings/serverName" label="Download SNI"/><List raw path="/transport/extra/downloadSettings/tlsSettings/alpn" label="Download ALPN"/>}.into_any()
+                        }else{view!{<Text raw path="/transport/extra/downloadSettings/realitySettings/serverName" label="Download SNI"/><Choice raw path="/transport/extra/downloadSettings/realitySettings/fingerprint" label="Download fingerprint" default="chrome" options=&["chrome","firefox","safari","ios","android","edge","random","randomized"]/><Text raw path="/transport/extra/downloadSettings/realitySettings/password" label="Download public key"/><Text raw path="/transport/extra/downloadSettings/realitySettings/shortId" label="Download Short ID"/>}.into_any()}}
+                    })}
+
                     </details>
                 }.into_any(),
                 _=>view!{}.into_any(),

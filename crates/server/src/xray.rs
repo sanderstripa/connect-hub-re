@@ -310,7 +310,7 @@ pub fn client_profile(record:&Connection,clients:&[Client],client:&Client,server
     let mut outbound=json!({"protocol":record.config.protocol.name(),"settings":outbound_settings});
     if matches!(record.config.protocol,Protocol::Vless|Protocol::Vmess|Protocol::Trojan){
         let mut stream=options.render_stream().ok_or_else(||bad())?;
-        if let Some(extra)=stream["xhttpSettings"]["extra"].as_object(){
+        if let Transport::Xhttp{extra,..}=&options.transport{
             let client_extra=transport::xhttp_client_extra(extra);
             let settings=stream["xhttpSettings"].as_object_mut().ok_or_else(||bad())?;
             if client_extra.is_empty(){settings.remove("extra");}else{settings.insert("extra".into(),Value::Object(client_extra));}
@@ -349,6 +349,15 @@ pub fn client_profile(record:&Connection,clients:&[Client],client:&Client,server
                 stream["realitySettings"]=json!({"serverName":name,"fingerprint":"chrome","password":public,"shortId":short_ids[0]});
             }
         }
+        // The native export may reuse the verified public certificate for a
+        // split TLS download with the same server identity. Never export keys.
+        let name=stream["tlsSettings"]["serverName"].as_str().map(str::to_owned);
+        let cert=stream["tlsSettings"].get("certificates").cloned();
+        if let Some(d)=stream.get_mut("xhttpSettings").and_then(|x|x.get_mut("extra")).and_then(|x|x.get_mut("downloadSettings")){
+            if d["security"]=="tls" && name.as_deref()==d["tlsSettings"]["serverName"].as_str(){
+                if let Some(cert)=cert{d["tlsSettings"]["certificates"]=cert;}
+            }
+        }
         outbound["streamSettings"]=stream;
     }else if tls_server_name.is_some(){return Err(bad());}
     Ok(json!({"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":local_port,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[outbound]}))
@@ -379,7 +388,11 @@ pub fn xhttp_share(record:&Connection,clients:&[Client],client:&Client,host:&str
         uri.push_str(&format!("&sni={}",enc(r["serverName"].as_str().ok_or_else(fail)?)));
         if let Some(a)=r["alpn"].as_array(){uri.push_str(&format!("&alpn={}",enc(&a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","))));}
     }
-    if let Some(extra)=t.get("extra"){uri.push_str(&format!("&extra={}",enc(&extra.to_string())));}
+    if let Some(extra)=t.get("extra"){
+        let mut extra=extra.clone();
+        if let Some(tls)=extra.get_mut("downloadSettings").and_then(|d|d.get_mut("tlsSettings")).and_then(Value::as_object_mut){tls.remove("certificates");}
+        uri.push_str(&format!("&extra={}",enc(&extra.to_string())));
+    }
     uri.push('#');uri.push_str(&enc(&client.config.name));
     Ok(uri)
 }
@@ -740,6 +753,12 @@ mod tests {
         advanced.config.settings["transport"]["extra"]["h2Params"].as_object_mut().unwrap().remove("PermitProhibitedCipherSuites");
         assert!(xhttp_share(&advanced,&users,&users[0],"example.com",None,20).unwrap().contains("&extra="));
         advanced.config.settings["transport"]["extra"]["downloadSettings"]=json!({"security":"none"});
+        assert!(xhttp_share(&advanced,&users,&users[0],"example.com",None,20).is_err());
+        advanced.config.settings["transport"]["extra"]["downloadSettings"]=json!({"address":"example.com","port":443,"network":"xhttp","security":"tls","tlsSettings":{"serverName":"example.com","alpn":["h2"]},"xhttpSettings":{"path":"/test"}});
+        assert!(xhttp_share(&advanced,&users,&users[0],"example.com",None,20).is_ok());
+        let candidate=direct_xhttp_plan(&[(advanced.clone(),users.clone())],20).unwrap().0;
+        assert!(candidate["inbounds"][0]["streamSettings"]["xhttpSettings"]["extra"].get("downloadSettings").is_none());
+        advanced.config.settings["transport"]["extra"]["downloadSettings"]["tlsSettings"]["allowInsecure"]=json!(true);
         assert!(xhttp_share(&advanced,&users,&users[0],"example.com",None,20).is_err());
         assert!(xhttp_share(&r, &users, &users[0], "example.com", None, 20).is_ok());
         let (after, cutoff) = direct_xhttp_plan(&rows, 25).unwrap();

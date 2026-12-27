@@ -53,6 +53,43 @@ fn range(value:&Value,min:u64,max:u64)->bool{
 fn token(value:&Value)->bool{
     value.as_str().is_some_and(|v|!v.is_empty()&&v.len()<=128&&v.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'|b'.')))
 }
+fn endpoint_name(s:&str)->bool{
+    if let Ok(ip)=s.parse::<std::net::IpAddr>(){return !ip.is_unspecified()&&!ip.is_multicast();}
+    s.len()<=253&&s.split('.').all(|l|!l.is_empty()&&l.len()<=63&&!l.starts_with('-')&&!l.ends_with('-')&&l.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'))
+}
+fn fingerprint(v:&Value)->bool{
+    matches!(v.as_str(),Some("chrome"|"firefox"|"safari"|"ios"|"android"|"edge"|"360"|"qq"|"random"|"randomized"))
+}
+fn download_settings(v:&Value,mode:&XhttpMode)->bool{
+    use base64::{Engine as _,engine::general_purpose::URL_SAFE_NO_PAD};
+    if matches!(mode,XhttpMode::StreamOne){return false;}
+    let Some(m)=v.as_object()else{return false;};
+    if !m.keys().all(|k|matches!(k.as_str(),"address"|"port"|"network"|"security"|"tlsSettings"|"realitySettings"|"xhttpSettings"))
+        || !v["address"].as_str().is_some_and(endpoint_name)
+        || !v["port"].as_u64().is_some_and(|p|(1..=65535).contains(&p))
+        || v["network"]!="xhttp"{return false;}
+    let Some(x)=v["xhttpSettings"].as_object()else{return false;};
+    if !x.keys().all(|k|matches!(k.as_str(),"path"|"host"|"mode"|"extra"))
+        || !v["xhttpSettings"]["path"].as_str().is_some_and(path)
+        || x.get("host").is_some_and(|h|!h.as_str().is_some_and(host))
+        || x.get("mode").is_some_and(|m|!matches!(m.as_str(),Some("auto"|"packet-up"|"stream-up"|"stream-one")))
+        || x.get("extra").is_some_and(|e|!e.as_object().is_some_and(|e|!e.contains_key("downloadSettings")&&!e.contains_key("h2Params")&&xhttp_extra(e,&XhttpMode::PacketUp))){return false;}
+    match v["security"].as_str(){
+        Some("tls") if !m.contains_key("realitySettings")=>v["tlsSettings"].as_object().is_some_and(|t|
+            t.keys().all(|k|matches!(k.as_str(),"serverName"|"alpn"|"fingerprint"))
+            && v["tlsSettings"]["serverName"].as_str().is_some_and(endpoint_name)
+            && t.get("alpn").is_none_or(|a|a.as_array().is_some_and(|a|!a.is_empty()&&(a.iter().all(|v|matches!(v.as_str(),Some("h2"|"http/1.1")))||a.len()==1&&a[0]=="h3")))
+            && t.get("fingerprint").is_none_or(fingerprint)),
+        Some("reality") if !m.contains_key("tlsSettings")=>v["realitySettings"].as_object().is_some_and(|r|
+            r.keys().all(|k|matches!(k.as_str(),"serverName"|"fingerprint"|"password"|"shortId"|"spiderX"))
+            && v["realitySettings"]["serverName"].as_str().is_some_and(endpoint_name)
+            && v["realitySettings"].get("fingerprint").is_some_and(fingerprint)
+            && v["realitySettings"]["password"].as_str().is_some_and(|p|URL_SAFE_NO_PAD.decode(p).is_ok_and(|b|b.len()==32&&b.iter().any(|b|*b!=0)))
+            && v["realitySettings"]["shortId"].as_str().is_some_and(|s|!s.is_empty()&&s.len()<=16&&s.len()%2==0&&s.bytes().all(|b|b.is_ascii_hexdigit()))
+            && r.get("spiderX").is_none_or(|p|p.as_str().is_some_and(path))),
+        _=>false,
+    }
+}
 fn xhttp_extra(extra:&serde_json::Map<String,Value>,mode:&XhttpMode)->bool{
     extra.iter().all(|(key,value)|match key.as_str(){
         "xPaddingBytes"=>range(value,1,65536),
@@ -91,7 +128,7 @@ fn xhttp_extra(extra:&serde_json::Map<String,Value>,mode:&XhttpMode)->bool{
                 "SendPingTimeout"|"PingTimeout"|"WriteByteTimeout"=>v.as_u64().is_some_and(|n|n<=3_600_000_000_000),
                 _=>false,
             })),
-        // Nested StreamConfig is not accepted without independent validation.
+        "downloadSettings"=>download_settings(value,mode),
         _=>false,
     })
 }
@@ -118,7 +155,9 @@ impl Settings {
                 json!({"network":"httpupgrade","httpupgradeSettings":{"path":p,"host":h}}),
             _=>return None,
         };
+        if let Some(extra)=stream.get_mut("xhttpSettings").and_then(|v|v.get_mut("extra")).and_then(Value::as_object_mut){extra.remove("downloadSettings");}
         if stream["xhttpSettings"]["extra"].as_object().is_some_and(|m|m.is_empty()){stream["xhttpSettings"].as_object_mut()?.remove("extra");}
+        if matches!(&self.transport, Transport::Xhttp{extra,..} if extra.contains_key("downloadSettings")) && matches!(self.security,Security::None){return None;}
         match &self.security {
             Security::None => stream["security"]=json!("none"),
             Security::Tls {certificate,key,alpn} => {
