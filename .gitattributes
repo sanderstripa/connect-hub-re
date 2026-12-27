@@ -1,0 +1,2 @@
+packaging/windows/*.sh text eol=lf
+packaging/windows/bootstrap.txt text eol=lf

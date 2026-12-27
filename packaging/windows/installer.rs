@@ -94,7 +94,8 @@ fn remote_command(pin:&str,action:Action,lang:Lang)->Result<String,&'static str>
         .replace("__AMD64__",amd).replace("__ARM64__",arm).replace("__GUIDE__",guide)
         .replace("__LANG__",lang.code());
     let script=format!("{common}\n{template}");
-    let script=quote(&script);
+    // Git for Windows may check out shell templates with CRLF. Bash requires LF.
+    let script=quote(&script.replace("\r\n","\n"));
     Ok(format!("if [ \"$(id -u)\" -eq 0 ]; then bash -c {script}; else sudo -- bash -c {script}; fi"))
 }
 
@@ -311,6 +312,9 @@ mod tests {
             &["--", "example.test"]
         );
         assert!(args.last().unwrap().contains("sha256sum --check --status"));
+        for action in [Action::Install,Action::Update,Action::Remove] {
+            assert!(!remote_command(BOOTSTRAP,action,Lang::En).unwrap().contains('\r'));
+        }
         assert!(remote_command("main skipped",Action::Install,Lang::En).is_err());
     }
 }
