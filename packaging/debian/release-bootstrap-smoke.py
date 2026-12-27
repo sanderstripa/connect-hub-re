@@ -27,7 +27,7 @@ def pin(name, pattern):
     assert m, name
     return m[1]
 
-version = pin("release_version", r"(?:1\.0\.[123456789]|1\.1\.[012345])")
+version = pin("release_version", r"(?:1\.0\.[123456789]|1\.1\.[0123456])")
 arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
 assert arch in {"amd64", "arm64"}
 package_name = f"connect-hub-re_{arch}.deb"
