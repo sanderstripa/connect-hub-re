@@ -1,6 +1,6 @@
 # Connect Hub — Rust Edition
 
-**Version 1.1.2** · Independent Rust server control panel by Sander Stripa.
+**Version 1.1.3** · Independent Rust server control panel by Sander Stripa.
 
 A native Rust control plane (Axum/Tokio), a Rust/WebAssembly web interface
 (Leptos), and a private SQLite database by default. The project is independent
@@ -15,7 +15,7 @@ From an interactive root SSH session, run:
 bash <(curl -fsSL https://raw.githubusercontent.com/sanderstripa/connect-hub-re/main/install.sh)
 ```
 
-The current Linux launcher downloads the verified 1.1.2 native Linux package
+The current Linux launcher downloads the verified 1.1.3 native Linux package
 and checks its exact SHA-256, version, architecture and source revision before
 opening the guided installation menu. It displays each preparation and installation
 stage with real download progress. No server compilation, GitHub account,
