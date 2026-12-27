@@ -488,6 +488,8 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/connections/{id}/clients/{client}/tuic-profile",post(tuic_profile))
         .route("/runtime/mtproto", get(mtproto_status).post(mtproto_action))
         .route("/runtime/mtproto/users", get(mtproto_users))
+        .route("/runtime/xray/reality-keys", post(xray_reality_keys))
+        .route("/runtime/xray/uuid", post(xray_uuid))
         .route("/runtime/mtproto/secret", post(mtproto_secret))
         .route("/connections/{id}/clients/{client}/mtproto-profile",post(mtproto_profile))
         .route("/runtime/sudoku", get(sudoku_status).post(sudoku_action))
@@ -1816,6 +1818,14 @@ async fn mtproto_users(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<
         row.display_name=stored.iter().filter(|(r,_)|r.config.protocol==connect_hub_domain::Protocol::Mtproto).flat_map(|(_,users)|users).find(|u|u.id==row.client_id).map(|u|u.config.name.clone());
     }
     Ok(Json(rows))
+}
+async fn xray_reality_keys(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<serde_json::Value>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    Ok(Json(crate::xray::generate_reality().map_err(|e|ApiError(StatusCode::CONFLICT,e.to_string()))?))
+}
+async fn xray_uuid(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<serde_json::Value>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    Ok(Json(serde_json::json!({"id":uuid::Uuid::new_v4().to_string()})))
 }
 async fn mtproto_secret(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<MtprotoSecret>,ApiError>{
     authorize_write(&s,&headers).await?;

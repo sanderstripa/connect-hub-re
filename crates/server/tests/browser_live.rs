@@ -473,6 +473,8 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         let clients = data::list_clients(&db, &connections[0].id).await.unwrap();
         assert_eq!(clients.len(), 1);
         assert_eq!(clients[0].config.name, "Browser device");
+        assert_eq!(connections[0].config.settings["transport"]["network"],"xhttp");
+        assert!(uuid::Uuid::parse_str(clients[0].config.credentials["id"].as_str().unwrap()).is_ok());
         browser.click("xpath","//button[normalize-space(.)='Обзор']").await;
         browser.click("css selector","button[aria-label=Поиск]").await;
         browser.type_text(".cp-modal input","Browser device").await;
@@ -508,38 +510,7 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.click("xpath","//button[normalize-space(.)='Сформировать ссылку']").await;
         let link=browser.element("css selector",".modal textarea[readonly]").await;
         let value=browser.request("GET",&format!("/element/{link}/property/value"),None).await.unwrap();
-        assert!(value.as_str().is_some_and(|s|s.starts_with("tg://proxy?server=127.0.0.1&port=443&secret=ee")));
-        browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
-        // TUIC client credential generation and TLS-safe profile in the real UI.
-        browser.click("xpath","//button[normalize-space(.)='Создать подключение']").await;
-        browser.type_text(".modal input[required]","Browser TUIC").await;
-        browser.click("css selector",".modal select option[value=tuic]").await;
-        browser.click("xpath","//button[normalize-space(.)='Шаблон TUIC']").await;
-        browser.click("css selector",".modal input[type=checkbox]").await;
-        browser.click("css selector",".modal button.primary").await;
-        browser.click("xpath","//button[contains(@class,'connection-select')][strong[normalize-space(.)='Browser TUIC']]").await;
-        browser.click("xpath","//button[normalize-space(.)='Создать клиента']").await;
-        browser.type_text(".modal input[required]","TUIC browser device").await;
-        browser.click("xpath","//button[normalize-space(.)='Создать UUID и пароль TUIC']").await;
-        browser.click("css selector",".modal details.advanced-config summary").await;
-        let credentials=browser.element("css selector",".modal textarea[data-advanced-json]").await;
-        let mut generated=false;
-        for _ in 0..80{
-            let value=browser.request("GET",&format!("/element/{credentials}/property/value"),None).await.unwrap();
-            if value.as_str().and_then(|v|serde_json::from_str::<Value>(v).ok()).is_some_and(|v|v["uuid"].as_str().is_some_and(|s|s.len()==36)&&v["password"].as_str().is_some_and(|s|s.len()==64)){
-                generated=true;break;
-            }
-            sleep(Duration::from_millis(100)).await;
-        }
-        assert!(generated,"TUIC UUID and password were not generated");
-        browser.click("css selector",".modal button.primary").await;
-        browser.element("xpath","//strong[normalize-space(.)='TUIC browser device']").await;
-        browser.click("xpath","//button[normalize-space(.)='Профиль']").await;
-        browser.type_text(".modal input[required]","127.0.0.1").await;
-        browser.click("xpath","//button[normalize-space(.)='Сформировать профиль']").await;
-        let link=browser.element("css selector",".modal textarea[readonly]").await;
-        let value=browser.request("GET",&format!("/element/{link}/property/value"),None).await.unwrap();
-        assert!(value.as_str().is_some_and(|s|s.starts_with("tuic://")&&s.contains("@127.0.0.1:443?")&&s.contains("allow_insecure=0")));
+        assert!(value.as_str().is_some_and(|s|s.starts_with("tg://proxy?server=127.0.0.1&port=8445&secret=ee")));
         browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
         // A real browser renders an export QR from the Rust API, not an
         // external QR image service. Inspect only dimensions, not secret pixels.
@@ -556,140 +527,46 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         }
         assert!(loaded,"native QR image failed to render");
         browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
-        // Hysteria2 client credential generation and TLS-safe profile in the real UI.
+        // Sudoku setup and actual generated master/device key without an external core.
         browser.click("xpath","//button[normalize-space(.)='Создать подключение']").await;
-        browser.type_text(".modal input[required]","Browser Hysteria2").await;
-        browser.click("css selector",".modal select option[value=hysteria2]").await;
-        browser.click("xpath","//button[normalize-space(.)='Шаблон Hysteria2']").await;
-        browser.click("css selector",".modal input[type=checkbox]").await;
+        browser.type_text(".modal input[required]","Browser Sudoku").await;
+        browser.click("css selector",".modal select option[value=sudoku]").await;
+        browser.click("xpath","//button[normalize-space(.)='Создать набор ключей Sudoku']").await;
+        let master=browser.element("xpath","//label[contains(.,'Приватный мастер-ключ')]//textarea").await;
+        let generated=browser.request("GET",&format!("/element/{master}/property/value"),None).await.unwrap();
+        let master=generated.as_str().unwrap().to_owned();
+        assert_eq!(master.len(),64);
         browser.click("css selector",".modal button.primary").await;
-        browser.click("xpath","//button[contains(@class,'connection-select')][strong[normalize-space(.)='Browser Hysteria2']]").await;
+        browser.click("xpath","//button[contains(@class,'connection-select')][strong[normalize-space(.)='Browser Sudoku']]").await;
         browser.click("xpath","//button[normalize-space(.)='Создать клиента']").await;
-        browser.type_text(".modal input[required]","Hysteria2 browser device").await;
-        browser.click("xpath","//button[normalize-space(.)='Создать токен Hysteria2']").await;
+        browser.type_text(".modal input[required]","Sudoku browser key").await;
+        browser.type_text(".modal input[type=password]",&master).await;
+        browser.click("xpath","//button[normalize-space(.)='Создать ключ устройства']").await;
         browser.click("css selector",".modal details.advanced-config summary").await;
         let credentials=browser.element("css selector",".modal textarea[data-advanced-json]").await;
         let mut generated=false;
         for _ in 0..80{
             let value=browser.request("GET",&format!("/element/{credentials}/property/value"),None).await.unwrap();
-            if value.as_str().and_then(|v|serde_json::from_str::<Value>(v).ok()).is_some_and(|v|v["auth"].as_str().is_some_and(|s|s.len()==64)){
-                generated=true;break;
-            }
+            if value.as_str().and_then(|v|serde_json::from_str::<Value>(v).ok()).is_some_and(|v|v["key"].as_str().is_some_and(|k|k.len()==128)){generated=true;break;}
             sleep(Duration::from_millis(100)).await;
         }
-        assert!(generated,"Hysteria2 token were not generated");
+        assert!(generated);
         browser.click("css selector",".modal button.primary").await;
-        browser.element("xpath","//strong[normalize-space(.)='Hysteria2 browser device']").await;
-        browser.click("xpath","//button[normalize-space(.)='Профиль']").await;
-        browser.type_text(".modal input[required]","127.0.0.1").await;
-        browser.click("xpath","//button[normalize-space(.)='Сформировать профиль']").await;
-        let link=browser.element("css selector",".modal textarea[readonly]").await;
-        let value=browser.request("GET",&format!("/element/{link}/property/value"),None).await.unwrap();
-        assert!(value.as_str().is_some_and(|s|s.starts_with("hysteria2://")&&s.contains("@127.0.0.1:443/?")&&s.contains("insecure=0")));
-        browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
-        // Independent AWG key/config generation and profile in a real browser.
+        browser.element("xpath","//strong[normalize-space(.)='Sudoku browser key']").await;
+        // A new connection offers only the three approved protocol families.
         browser.click("xpath","//button[normalize-space(.)='Создать подключение']").await;
-        browser.type_text(".modal input[required]","Browser AWG").await;
-        browser.click("css selector",".modal select option[value=amneziawg]").await;
-        browser.click("xpath","//button[normalize-space(.)='Создать настройки AmneziaWG']").await;
-        browser.click("css selector",".modal details.advanced-config summary").await;
-        let settings=browser.element("css selector",".modal textarea[data-advanced-json]").await;
-        let mut generated=false;
-        for _ in 0..80{
-            let value=browser.request("GET",&format!("/element/{settings}/property/value"),None).await.unwrap();
-            if value.as_str().and_then(|v|serde_json::from_str::<Value>(v).ok()).is_some_and(|v|v["server_private_key"].as_str().is_some_and(|s|s.len()==44)&&v["obfuscation"]["random_trailers"]==true){generated=true;break;}
-            sleep(Duration::from_millis(100)).await;
-        }
-        assert!(generated,"AWG server configuration was not generated");
-        browser.click("css selector",".modal input[type=checkbox]").await;
-        browser.click("css selector",".modal button.primary").await;
-        browser.click("xpath","//button[contains(@class,'connection-select')][strong[normalize-space(.)='Browser AWG']]").await;
-        browser.click("xpath","//button[normalize-space(.)='Создать клиента']").await;
-        browser.type_text(".modal input[required]","AWG browser device").await;
-        browser.click("xpath","//button[normalize-space(.)='Создать ключи AmneziaWG']").await;
-        browser.click("css selector",".modal details.advanced-config summary").await;
-        let keys=browser.element("css selector",".modal textarea[data-advanced-json]").await;
-        let mut generated=false;
-        for _ in 0..80{
-            let value=browser.request("GET",&format!("/element/{keys}/property/value"),None).await.unwrap();
-            if value.as_str().and_then(|v|serde_json::from_str::<Value>(v).ok()).is_some_and(|v|v["private_key"].as_str().is_some_and(|s|s.len()==44)&&v["address"]=="10.77.0.2"){generated=true;break;}
-            sleep(Duration::from_millis(100)).await;
-        }
-        assert!(generated,"AWG peer credentials were not generated");
-        browser.click("css selector",".modal button.primary").await;
-        browser.element("xpath","//strong[normalize-space(.)='AWG browser device']").await;
-        browser.click("xpath","//button[normalize-space(.)='Профиль']").await;
-        browser.type_text(".modal input[required]","198.18.0.1").await;
-        browser.click("xpath","//button[normalize-space(.)='Сформировать профиль']").await;
-        let config=browser.element("css selector",".modal textarea[readonly]").await;
-        let value=browser.request("GET",&format!("/element/{config}/property/value"),None).await.unwrap();
-        assert!(value.as_str().is_some_and(|s|s.contains("Endpoint = 198.18.0.1:443")&&s.contains("AllowedIPs = 10.77.0.0/24")&&s.contains("RandomTrailers = true")));
-        browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
-        // Independent WG key/config generation and profile in a real browser.
-        browser.click("xpath","//button[normalize-space(.)='Создать подключение']").await;
-        browser.type_text(".modal input[required]","Browser WG").await;
-        browser.click("css selector",".modal select option[value=wireguard]").await;
-        browser.click("xpath","//button[normalize-space(.)='Создать настройки WireGuard']").await;
-        browser.click("css selector",".modal details.advanced-config summary").await;
-        let settings=browser.element("css selector",".modal textarea[data-advanced-json]").await;
-        let mut generated=false;
-        for _ in 0..80{
-            let value=browser.request("GET",&format!("/element/{settings}/property/value"),None).await.unwrap();
-            if value.as_str().and_then(|v|serde_json::from_str::<Value>(v).ok()).is_some_and(|v|v["server_private_key"].as_str().is_some_and(|s|s.len()==44)&&v.get("obfuscation").is_none()){generated=true;break;}
-            sleep(Duration::from_millis(100)).await;
-        }
-        assert!(generated,"WG server configuration was not generated");
-        browser.click("css selector",".modal input[type=checkbox]").await;
-        browser.click("css selector",".modal button.primary").await;
-        browser.click("xpath","//button[contains(@class,'connection-select')][strong[normalize-space(.)='Browser WG']]").await;
-        browser.click("xpath","//button[normalize-space(.)='Создать клиента']").await;
-        browser.type_text(".modal input[required]","WG browser device").await;
-        browser.click("xpath","//button[normalize-space(.)='Создать ключи WireGuard']").await;
-        browser.click("css selector",".modal details.advanced-config summary").await;
-        let keys=browser.element("css selector",".modal textarea[data-advanced-json]").await;
-        let mut generated=false;
-        for _ in 0..80{
-            let value=browser.request("GET",&format!("/element/{keys}/property/value"),None).await.unwrap();
-            if value.as_str().and_then(|v|serde_json::from_str::<Value>(v).ok()).is_some_and(|v|v["private_key"].as_str().is_some_and(|s|s.len()==44)&&v["address"]=="10.78.0.2"){generated=true;break;}
-            sleep(Duration::from_millis(100)).await;
-        }
-        assert!(generated,"WG peer credentials were not generated");
-        browser.click("css selector",".modal button.primary").await;
-        browser.element("xpath","//strong[normalize-space(.)='WG browser device']").await;
-        browser.click("xpath","//button[normalize-space(.)='Профиль']").await;
-        browser.type_text(".modal input[required]","198.18.0.1").await;
-        browser.click("xpath","//button[normalize-space(.)='Сформировать профиль']").await;
-        let config=browser.element("css selector",".modal textarea[readonly]").await;
-        let value=browser.request("GET",&format!("/element/{config}/property/value"),None).await.unwrap();
-        assert!(value.as_str().is_some_and(|s|s.contains("Endpoint = 198.18.0.1:443")&&s.contains("AllowedIPs = 10.78.0.0/24")&&!s.contains("RandomTrailers")&&!s.contains("H1 =")));
-        browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
-        // A device-generated public key only is enrolled without transmitting its private key.
-        let local=connect_hub_server::awg::generate_credentials().unwrap();
-        browser.click("xpath","//button[normalize-space(.)='Создать клиента']").await;
-        browser.type_text(".modal input[required]","WG public-only device").await;
-        browser.click("css selector",".modal details.advanced-config summary").await;
-        let credentials=browser.element("css selector",".modal textarea[data-advanced-json]").await;
-        browser.request("POST",&format!("/element/{credentials}/clear"),Some(json!({}))).await.unwrap();
-        browser.type_text(".modal textarea[data-advanced-json]",&json!({"public_key":local.public_key,"address":"10.78.0.3"}).to_string()).await;
-        browser.click("css selector",".modal button.primary").await;
-        browser.element("xpath","//strong[normalize-space(.)='WG public-only device']").await;
-        browser.click("xpath","//div[contains(@class,'client-row')][.//strong[normalize-space(.)='WG public-only device']]//button[normalize-space(.)='Параметры']").await;
-        browser.type_text(".modal input[required]","198.18.0.1").await;
-        browser.click("xpath","//button[normalize-space(.)='Получить параметры']").await;
-        let config=browser.element("css selector",".modal textarea[readonly]").await;
-        let value=browser.request("GET",&format!("/element/{config}/property/value"),None).await.unwrap();
-        assert!(value.as_str().is_some_and(|s|s.contains("Address = 10.78.0.3/32")&&s.contains("AllowedIPs = 10.78.0.0/24")&&!s.contains("PrivateKey")&&!s.contains("PresharedKey")&&!s.contains(&local.private_key)));
-        browser.click("xpath","//button[normalize-space(.)='Закрыть']").await;
-        // Native fixed forwarding template and stored configuration.
-        browser.click("xpath","//button[normalize-space(.)='Создать подключение']").await;
-        browser.type_text(".modal input[required]","Browser DokodemoDoor").await;
-        browser.click("css selector",".modal select option[value=dokodemo-door]").await;
-        browser.click("xpath","//button[normalize-space(.)='Шаблон DokodemoDoor']").await;
-        browser.click("css selector",".modal button.primary").await;
-        browser.element("xpath","//strong[normalize-space(.)='Browser DokodemoDoor']").await;
-        let connections=data::list_connections(&db).await.unwrap();
-        let f=connections.iter().find(|r|r.config.name=="Browser DokodemoDoor").unwrap();
-        assert_eq!(f.config.settings["network"],"tcp,udp");assert_eq!(f.config.settings["address"],"127.0.0.1");
+        let gated=browser.request("POST","/execute/sync",Some(json!({"script":"const a=[...document.querySelectorAll('.modal select:first-of-type option')].filter(o=>['tuic','hysteria2','wireguard','amneziawg','vmess','trojan','shadowsocks','socks','http','dokodemo-door'].includes(o.value));return a.length===10&&a.every(o=>o.disabled&&o.textContent.includes('Coming soon'));","args":[]}))).await.unwrap();
+        assert_eq!(gated,true);
+        browser.click("xpath","//button[normalize-space(.)='Отмена']").await;
+        // A historical record stays visible and editable but cannot acquire new keys.
+        let legacy=data::create_connection(&db,serde_json::from_value(json!({"name":"Existing TUIC","protocol":"tuic","listen":"127.0.0.1","port":18444,"enabled":false,"settings":{"sni":"example.test"}})).unwrap()).await.unwrap();
+        data::create_client(&db,&legacy.id,serde_json::from_value(json!({"name":"Existing key","enabled":false,"credentials":{"uuid":"93640058-3f65-43d9-820f-668c361d3055","password":"legacy-key"}})).unwrap()).await.unwrap();
+        browser.click("xpath","//button[normalize-space(.)='Обзор']").await;
+        browser.click("xpath","//button[normalize-space(.)='Подключения']").await;
+        browser.click("xpath","//button[contains(@class,'connection-select')][strong[normalize-space(.)='Existing TUIC']]").await;
+        browser.element("xpath","//strong[normalize-space(.)='Existing key']").await;
+        browser.element("xpath","//span[normalize-space(.)='Coming soon']").await;
+        let no_create=browser.request("POST","/execute/sync",Some(json!({"script":"return ![...document.querySelectorAll('.detail button')].some(b=>b.textContent.includes('Создать клиента'));","args":[]}))).await.unwrap();assert_eq!(no_create,true);
         browser
             .click("xpath", "//button[normalize-space(.)='Выйти']")
             .await;

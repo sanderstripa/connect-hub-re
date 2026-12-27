@@ -278,6 +278,11 @@ async fn real_xhttp_and_websocket_traffic() {
 #[tokio::test]
 #[ignore = "requires a verified external Xray core and OpenSSL"]
 async fn real_tls_and_reality_traffic_with_local_certificate() {
+    for transport in std::iter::once(json!({"network":"raw"})).chain(["auto","packet-up","stream-up","stream-one"].into_iter().map(|mode|json!({"network":"xhttp","path":"/secure","mode":mode}))) {
+        secure_transport(transport).await;
+    }
+}
+async fn secure_transport(transport:Value) {
     let binary=binary();
     let dir=tempfile::tempdir().unwrap();
     let key=dir.path().join("key.pem");
@@ -292,7 +297,8 @@ async fn real_tls_and_reality_traffic_with_local_certificate() {
     let private=std::fs::read_to_string(&key).unwrap();
     let id=json!({"id":"93640058-3f65-43d9-820f-668c361d3055"});
     let port=free_port();
-    let (record,account)=records_with(port,Protocol::Vless,id.clone(),json!({"security":{"type":"tls","certificate":cert.lines().collect::<Vec<_>>(),"key":private.lines().collect::<Vec<_>>(),"alpn":["h2"]}}));
+    let (mut record,account)=records_with(port,Protocol::Vless,id.clone(),json!({"transport":transport.clone(),"security":{"type":"tls","certificate":cert.lines().collect::<Vec<_>>(),"key":private.lines().collect::<Vec<_>>(),"alpn":["h2"]}}));
+    if transport["network"]=="xhttp"{record.config.listen="0.0.0.0".parse().unwrap();record.config.settings["public_listener"]=json!(true);}
     let mut tls=xray::render_local(&[(record.clone(),vec![account.clone()])],0).unwrap();
     let (echo,task)=target().await;
     tls["outbounds"][0]["settings"]=json!({"finalRules":[{"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":echo.port()}]});
@@ -300,6 +306,10 @@ async fn real_tls_and_reality_traffic_with_local_certificate() {
     let client_port=free_port();
     let client_config=xray::client_profile(&record,&[account.clone()],&account,"127.0.0.1",client_port,Some("localhost"),0).unwrap();
     assert!(!client_config.to_string().contains("PRIVATE KEY"),"client profile includes server secret");
+    if transport["network"]=="xhttp" {
+        let link=xray::xhttp_share(&record,&[account.clone()],&account,"127.0.0.1",Some("localhost"),0).unwrap();
+        assert!(link.contains("type=xhttp&security=tls")&&link.contains("path=%2Fsecure")&&!link.contains("PRIVATE"));
+    }
     let mut client=start_fixture(&binary,&client_config).await;
     timeout(Duration::from_secs(12),relay(client_port,echo,false)).await.unwrap();
     task.await.unwrap();
@@ -316,7 +326,8 @@ async fn real_tls_and_reality_traffic_with_local_certificate() {
         .kill_on_drop(true).spawn().unwrap();
     drop(connect(target_port).await);
     let server_port=free_port();
-    let (record,account)=records_with(server_port,Protocol::Vless,id,json!({"security":{"type":"reality","target":format!("127.0.0.1:{target_port}"),"server_names":["localhost"],"private_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA","short_ids":["0123456789abcdef"]}}));
+    let (mut record,account)=records_with(server_port,Protocol::Vless,id,json!({"transport":transport.clone(),"security":{"type":"reality","target":format!("127.0.0.1:{target_port}"),"server_names":["localhost"],"private_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA","short_ids":["0123456789abcdef"]}}));
+    if transport["network"]=="xhttp"{record.config.listen="0.0.0.0".parse().unwrap();record.config.settings["public_listener"]=json!(true);}
     let mut reality=xray::render_local(&[(record.clone(),vec![account.clone()])],0).unwrap();
     let (echo,task)=target().await;
     reality["outbounds"][0]["settings"]=json!({"finalRules":[{"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":echo.port()}]});
@@ -325,6 +336,10 @@ async fn real_tls_and_reality_traffic_with_local_certificate() {
     let client_config=xray::client_profile(&record,&[account.clone()],&account,"127.0.0.1",client_port,None,0).unwrap();
     assert_eq!(client_config["outbounds"][0]["streamSettings"]["realitySettings"]["password"],"B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw");
     assert!(!client_config.to_string().contains("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"));
+    if transport["network"]=="xhttp"{
+        let link=xray::xhttp_share(&record,&[account.clone()],&account,"127.0.0.1",None,0).unwrap();
+        assert!(link.contains("type=xhttp&security=reality")&&link.contains("pbk=B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw")&&!link.contains("AQIDBAUGBwg"));
+    }
     let mut client=start_fixture(&binary,&client_config).await;
     timeout(Duration::from_secs(12),relay(client_port,echo,false)).await.unwrap();
     task.await.unwrap();

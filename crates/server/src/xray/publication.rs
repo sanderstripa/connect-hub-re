@@ -162,8 +162,13 @@ impl Publication {
     pub(crate) fn xray_snapshot<'a>(&self,records:&'a [(Connection,Vec<Client>)])
         ->Result<std::borrow::Cow<'a,[(Connection,Vec<Client>)]>,EngineError>{
         self.worker_records(records)?;
+        // Sudoku and MTProto have independent lifecycle owners and never enter an Xray candidate.
+        for (r,_) in records.iter().filter(|(r,_)|r.config.enabled&&matches!(r.config.protocol,Protocol::Sudoku|Protocol::Mtproto)){
+            if records.iter().any(|(other,_)|other.id!=r.id&&other.config.enabled&&other.config.port==r.config.port){return Err(EngineError::DuplicateBind(r.id.clone()));}
+        }
         let owned=|r:&Connection| {
-            (self.worker_hy2.is_some()&&r.config.protocol==Protocol::Hysteria2)
+            matches!(r.config.protocol,Protocol::Sudoku|Protocol::Mtproto)
+                || (self.worker_hy2.is_some()&&r.config.protocol==Protocol::Hysteria2)
                 ||(self.worker_tuic.is_some()&&r.config.protocol==Protocol::Tuic)
         };
         if records.iter().any(|(r,_)|owned(r)){
@@ -282,6 +287,12 @@ impl Publication {
         now: i64,
     ) -> Result<PublishedVlessProfile, EngineError> {
         self.plan(records, now)?;
+        if kind==Kind::Vless {
+            if let Some((r,clients))=records.iter().find(|(r,_)|r.id==connection_id && r.config.protocol==Protocol::Vless && r.config.settings["public_listener"]==true) {
+                let c=clients.iter().find(|c|c.id==client_id).ok_or_else(||EngineError::Credentials(r.id.clone()))?;
+                return Ok(PublishedVlessProfile{uri:super::xhttp_share(r,clients,c,&self.host,None,now)?});
+            }
+        }
         let (record, clients) = Self::record_for(records, kind)
             .ok_or_else(|| EngineError::UnsupportedSettings(connection_id.to_owned()))?;
         if record.id != connection_id {
@@ -355,11 +366,18 @@ impl Publication {
     }
 
     fn validate_routes(&self, records: &[(Connection, Vec<Client>)]) -> Result<usize, EngineError> {
+        let mut direct = 0;
         let mut vless = false;
         let mut trojan = false;
         let mut vmess = false;
         for (record, _) in records.iter().filter(|(record, _)| record.config.enabled) {
             let fail = || EngineError::UnsupportedSettings(record.id.clone());
+            let settings: Settings = serde_json::from_value(record.config.settings.clone()).map_err(|_|fail())?;
+            if record.config.protocol==Protocol::Vless && settings.public_listener && settings.secure_xhttp() {
+                if record.config.listen.is_loopback() || record.config.port<1024 || matches!(record.config.port,PUBLISHED_WS_PORT|TROJAN_WS_PORT|VMESS_WS_PORT|VLESS_GRPC_PORT) || record.config.port==self.port {return Err(fail());}
+                direct+=1;
+                continue;
+            }
             let (kind, seen) = match record.config.protocol {
                 Protocol::Vless => (Kind::Vless, &mut vless),
                 Protocol::Trojan if self.trojan => (Kind::Trojan, &mut trojan),
@@ -367,8 +385,6 @@ impl Publication {
                 _ => return Err(fail()),
             };
             if *seen || record.config.listen != Ipv4Addr::LOCALHOST { return Err(fail()); }
-            let settings: Settings =
-                serde_json::from_value(record.config.settings.clone()).map_err(|_| fail())?;
             let websocket = record.config.port == kind.port()
                 && matches!(&settings.transport, Transport::Websocket { path, host }
                     if path == kind.path() && host.is_empty());
@@ -383,7 +399,7 @@ impl Publication {
             }
             *seen = true;
         }
-        let count = usize::from(vless) + usize::from(trojan) + usize::from(vmess);
+        let count = direct + usize::from(vless) + usize::from(trojan) + usize::from(vmess);
         if count == 0 {
             Err(EngineError::Empty)
         } else {
@@ -392,7 +408,7 @@ impl Publication {
     }
 }
 
-fn encode_component(value: &str) -> String {
+pub(super) fn encode_component(value: &str) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     for b in value.bytes() {

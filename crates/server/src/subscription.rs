@@ -102,9 +102,12 @@ async fn one(record:&Connection,clients:&[Client],c:&Client,e:&Entry,now:i64,sud
     if !is_xray&&e.tls_server_name.is_some(){return Err(Error::Invalid);}
     let (link,config)=match record.config.protocol{
         Protocol::Vless|Protocol::Vmess|Protocol::Trojan|Protocol::Shadowsocks|Protocol::Socks|Protocol::Http=>{
-            if format!=Format::Profiles{return Err(Error::Unsupported);}
-            let config=xray::client_profile(record,clients,c,&server_host,local_port()?,e.tls_server_name.as_deref(),now).map_err(|_|Error::Invalid)?;
-            (None,Some(config))
+            let link=if record.config.protocol==Protocol::Vless && record.config.settings["transport"]["network"]=="xhttp" && matches!(record.config.settings["security"]["type"].as_str(),Some("tls"|"reality")){
+                Some(xray::xhttp_share(record,clients,c,&server_host,e.tls_server_name.as_deref(),now).map_err(|_|Error::Invalid)?)
+            }else{None};
+            if format!=Format::Profiles && link.is_none(){return Err(Error::Unsupported);}
+            let config=if format==Format::Profiles{Some(xray::client_profile(record,clients,c,&server_host,local_port()?,e.tls_server_name.as_deref(),now).map_err(|_|Error::Invalid)?)}else{None};
+            (link,config)
         }
         Protocol::Mtproto=>{
             let p=mtproto::profile(record,c,&MtprotoProfileRequest{server_host},now).map_err(invalid)?;

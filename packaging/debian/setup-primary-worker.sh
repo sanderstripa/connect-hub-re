@@ -40,8 +40,14 @@ unit_check() {
     local service=$1 hash=$2 file=$unitdir/$1.service
     [[ -f $file ]] && trusted "$file" 644 || die "unexpected unit $service"
     [[ $(sha256sum "$file" | cut -d' ' -f1) == "$hash" ]] || die "unit hash mismatch $service"
+    local drops
+    drops=$(systemctl show -p DropInPaths --value "$service")
+    if [[ -n $drops ]]; then
+        [[ $service == "$name" && $kind != xray && $drops == /etc/systemd/system/connect-hub-re.service.d/30-published-vless.conf &&
+           -f $drops && $(stat -c '%u:%a' "$drops") == 0:644 && ! -L $drops &&
+           $(sha256sum "$drops" | cut -d' ' -f1) == 45fad884bbafff98cd9d9f8e686d5db98bef9a0667ec4a4a637230d1f503db77 ]] || die 'unknown service override'
+    fi
     [[ $(readlink -f -- "$(systemctl show -p FragmentPath --value "$service")") == "$(readlink -f -- "$file")" &&
-       -z $(systemctl show -p DropInPaths --value "$service") &&
        $(systemctl show -p ActiveState --value "$service") == inactive &&
        $(systemctl show -p MainPID --value "$service") == 0 ]] || die "service must be packaged, inactive and unmodified: $service"
 }
@@ -54,7 +60,7 @@ while IFS= read -r line || [[ -n $line ]]; do
     key=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
     [[ ! -v "settings[$key]" ]] || die 'duplicate environment key'
     case "$key:$value" in
-      CONNECT_HUB_BIND:127.0.0.1:*|CONNECT_HUB_ORIGIN:http://127.0.0.1:*|CONNECT_HUB_XRAY_BINARY:/usr/lib/connect-hub-re/xray|CONNECT_HUB_SUDOKU_BINARY:/usr/lib/connect-hub-re/sudoku|CONNECT_HUB_TELEMT_BINARY:/usr/lib/connect-hub-re/telemt|CONNECT_HUB_XRAY_WORKER:true|CONNECT_HUB_SUDOKU_WORKER:true|CONNECT_HUB_MTPROTO_WORKER:true|CONNECT_HUB_ALLOW_SUDOKU_WILDCARD:true) ;;
+      CONNECT_HUB_BIND:127.0.0.1:*|CONNECT_HUB_ORIGIN:http://127.0.0.1:*|CONNECT_HUB_ORIGIN:https://*|CONNECT_HUB_XRAY_PUBLISHED_WS:true|CONNECT_HUB_XRAY_PUBLISHED_TROJAN:true|CONNECT_HUB_XRAY_PUBLISHED_VMESS:true|CONNECT_HUB_XRAY_PUBLISHED_GRPC:true|CONNECT_HUB_SUBSCRIPTION_URLS:true|CONNECT_HUB_XRAY_BINARY:/usr/lib/connect-hub-re/xray|CONNECT_HUB_SUDOKU_BINARY:/usr/lib/connect-hub-re/sudoku|CONNECT_HUB_TELEMT_BINARY:/usr/lib/connect-hub-re/telemt|CONNECT_HUB_XRAY_WORKER:true|CONNECT_HUB_SUDOKU_WORKER:true|CONNECT_HUB_MTPROTO_WORKER:true|CONNECT_HUB_ALLOW_SUDOKU_WILDCARD:true) ;;
       CONNECT_HUB_DATABASE:/var/lib/connect-hub-re/*.sqlite)
         [[ $value =~ ^/var/lib/connect-hub-re/[A-Za-z0-9][A-Za-z0-9_.-]*\.sqlite$ && -f $value && ! -L $value ]] || die 'invalid isolated database path' ;;
       *) die 'not a supported isolated panel environment' ;;
@@ -64,9 +70,22 @@ done < "$envfile"
 bind=${settings[CONNECT_HUB_BIND]:-}
 [[ $bind =~ ^127\.0\.0\.1:([1-9][0-9]{0,4})$ ]] || die 'isolated loopback bind required'
 ((BASH_REMATCH[1] >= 1024 && BASH_REMATCH[1] <= 65535)) || die 'invalid panel port'
-[[ ${settings[CONNECT_HUB_ORIGIN]:-} == "http://$bind" ]] || die 'isolated origin mismatch'
+origin=${settings[CONNECT_HUB_ORIGIN]:-}
+published_edge=0
+if [[ $origin != "http://$bind" ]]; then
+    [[ $origin =~ ^https://[a-z0-9.-]+:[0-9]{4,5}$ &&
+       $(systemctl show -p FragmentPath --value "$name-https.service" | xargs -r readlink -f) == /usr/lib/systemd/system/$name-https.service &&
+       $(systemctl is-active "$name-https.service") == active &&
+       -f $config/https.caddy && ! -L $config/https.caddy && $(stat -c '%u:%a' "$config/https.caddy") == 0:644 ]] || die 'unknown HTTPS deployment'
+    if [[ -v 'settings[CONNECT_HUB_XRAY_PUBLISHED_WS]' ]]; then
+        [[ $kind != xray && ${settings[CONNECT_HUB_XRAY_PUBLISHED_TROJAN]:-} == true && ${settings[CONNECT_HUB_XRAY_PUBLISHED_VMESS]:-} == true &&
+           ${settings[CONNECT_HUB_XRAY_BINARY]:-} == "$app/xray" && ! -v 'settings[CONNECT_HUB_XRAY_WORKER]' ]] || die 'unsupported published topology'
+        published_edge=1
+    fi
+fi
 for pair in XRAY:XRAY SUDOKU:SUDOKU MTPROTO:TELEMT; do
     f=${pair%:*} b=${pair#*:}
+    if [[ $f == XRAY && $published_edge == 1 ]]; then continue; fi
     if [[ -v "settings[CONNECT_HUB_${f}_WORKER]" || -v "settings[CONNECT_HUB_${b}_BINARY]" ]]; then
         [[ $f != "$flag" && -v "settings[CONNECT_HUB_${f}_WORKER]" && -v "settings[CONNECT_HUB_${b}_BINARY]" ]] || die 'inconsistent or existing worker configuration'
     fi

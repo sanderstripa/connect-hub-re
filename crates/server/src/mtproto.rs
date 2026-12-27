@@ -14,7 +14,12 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
+    #[serde(default)]
     fake_tls_domain: String,
+    #[serde(default)]
+    public_listener: bool,
+    #[serde(default)]
+    web: Option<WebSettings>,
     #[serde(default)]
     mask_target: Option<SocketAddr>,
     #[serde(default)]
@@ -24,11 +29,32 @@ struct Settings {
     #[serde(default)]
     socks5_upstream: Option<SocketAddr>,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebSettings {
+    host:String,
+    public_addr:SocketAddr,
+    #[serde(default)]
+    base_path:String,
+    decoy:SocketAddr,
+    #[serde(default="default_carrier")]
+    carrier:String,
+}
+fn default_carrier()->String{"https".into()}
+impl WebSettings {
+    fn valid(&self, port:u16)->bool {
+        domain(&self.host) && self.public_addr.port()==443 && !self.public_addr.ip().is_unspecified() && !self.public_addr.ip().is_loopback() && !self.public_addr.ip().is_multicast()
+        && self.decoy.ip().is_loopback() && self.decoy.port()!=0 && self.decoy.port()!=port
+        && self.base_path.len()<=128 && (self.base_path.is_empty() || self.base_path.split('/').all(|s|!s.is_empty()&&s.as_bytes()[0].is_ascii_alphanumeric()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')))
+        && matches!(self.carrier.as_str(),"https"|"https-lanes"|"websocket"|"websocket-lanes")
+    }
+}
 impl Settings {
     fn parse(record: &Connection) -> Result<Self> {
         if record.config.protocol != Protocol::Mtproto { return Err("not an MTProto connection".into()); }
         let s: Self=serde_json::from_value(record.config.settings.clone()).map_err(|_|"invalid or unsupported MTProto settings")?;
-        if !domain(&s.fake_tls_domain)
+        if s.web.as_ref().is_some_and(|w| !w.valid(record.config.port) || s.public_listener || !record.config.listen.is_loopback() || s.mask_target.is_some() || !s.fake_tls_domain.is_empty())
+            || s.web.is_none() && !domain(&s.fake_tls_domain)
             || s.mask_proxy_protocol>2
             || s.mask_proxy_protocol!=0 && s.mask_target.is_none()
             || s.mask_target.is_some_and(|a|!a.ip().is_loopback()||a.port()==0||a.port()==record.config.port)
@@ -61,7 +87,12 @@ fn key(secret:&str,domain:&str)->Result<String>{
 impl Credentials {
     fn parse(c:&Client,s:&Settings)->Result<Self>{
         let mut v:Self=serde_json::from_value(c.config.credentials.clone()).map_err(|_|"invalid or unsupported MTProto client credentials")?;
-        v.secret=key(&v.secret,&s.fake_tls_domain)?;
+        v.secret=if s.web.is_some() {
+            let input=v.secret.strip_prefix("dd").filter(|_|v.secret.len()==34).unwrap_or(&v.secret);
+            let bytes=hex::decode(input).map_err(|_|"invalid WEB secret")?;
+            if bytes.len()!=16{return Err("WEB requires a raw or dd 16-byte secret".into());}
+            hex::encode(bytes)
+        }else{key(&v.secret,&s.fake_tls_domain)?};
         if v.max_unique_ips.is_some_and(|n|n>100_000)||v.max_tcp_conns.is_some_and(|n|n>100_000){return Err("MTProto client limit exceeds supported range".into());}
         Ok(v)
     }
@@ -101,6 +132,15 @@ pub fn profile(record:&Connection,client:&Client,request:&MtprotoProfileRequest,
     check_policy(client)?;
     let s=Settings::parse(record)?;
     let c=Credentials::parse(client,&s)?;
+    if let Some(w)=&s.web{
+        use base64::{Engine as _,engine::general_purpose::URL_SAFE_NO_PAD};
+        if request.server_host!=w.host{return Err("WEB profile must use the exact configured HTTPS hostname".into());}
+        let (host,secret)=if w.base_path.is_empty(){(w.host.clone(),format!("dd{}",c.secret))}else{
+            let mut raw=vec![0x70,0xdd];raw.extend(hex::decode(&c.secret).map_err(|_|"invalid WEB secret")?);
+            (format!("{}%2F{}",w.host,w.base_path.replace('/',"%2F")),URL_SAFE_NO_PAD.encode(raw))
+        };
+        return Ok(MtprotoProfile{link:format!("tg://webproxy?server={host}&secret={secret}")});
+    }
     let host=&request.server_host;
     // Domains are ASCII. For IPv6, percent encode colon in the URI query value.
     let host=if let Ok(ip)=host.parse::<IpAddr>(){
@@ -113,10 +153,10 @@ pub fn profile(record:&Connection,client:&Client,request:&MtprotoProfileRequest,
 /// Render strict TOML using only validated ASCII strings and numeric values; do
 /// not accept arbitrary TOML snippets from clients or forward external URLs.
 fn render(record:&Connection,clients:&[Client],now:i64,api_port:u16,token:&str)->Result<Zeroizing<String>>{
-    if !record.config.listen.is_loopback() || record.config.port==0 || record.config.port==api_port {
-        return Err("MTProto requires an isolated loopback listener and distinct controller port".into());
-    }
     let s=Settings::parse(record)?;
+    if (!record.config.listen.is_loopback() && !(s.public_listener && s.web.is_none() && record.config.port>=1024 && !record.config.listen.is_multicast())) || record.config.port==0 || record.config.port==api_port {
+        return Err("MTProto requires loopback or explicit public FakeTLS and a distinct controller port".into());
+    }
     if clients.len()>4096{return Err("MTProto user limit exceeded".into());}
     let mut users=Vec::new();
     let mut seen=HashSet::new();
@@ -131,6 +171,14 @@ fn render(record:&Connection,clients:&[Client],now:i64,api_port:u16,token:&str)-
     let mut result=Zeroizing::new(format!(
         "[general]\nconfig_strict = true\nuse_middle_proxy = false\nlog_level = \"silent\"\n[general.modes]\nclassic = false\nsecure = false\ntls = true\n[general.links]\nshow = []\n[network]\nipv4 = true\nipv6 = {}\nprefer = {}\nstun_use = false\nhttp_ip_detect_urls = []\n[server]\nport = {}\nlisten_tcp = true\n[[server.listeners]]\nip = \"{}\"\nport = {}\n[server.api]\nenabled = true\nlisten = \"127.0.0.1:{api_port}\"\nwhitelist = [\"127.0.0.1/32\"]\nread_only = true\nauth_header = \"Bearer {token}\"\nminimal_runtime_enabled = false\n[censorship]\ntls_domain = \"{}\"\ntls_emulation = false\nmask = {}\nunknown_sni_action = \"{}\"\n",
         s.prefer_ipv6 || record.config.listen.is_ipv6(), if s.prefer_ipv6 {6}else{4},record.config.port,record.config.listen,record.config.port,s.fake_tls_domain,s.mask_target.is_some(),if s.mask_target.is_some(){"mask"}else{"drop"}));
+    if let Some(w)=&s.web{
+        let text=result.replace("classic = false\nsecure = false\ntls = true","classic = true\nsecure = true\ntls = false")
+            .replace("[server.api]","transport = \"web\"\nproxy_protocol = false\nweb_client_ip_source = \"x_forwarded_for\"\nweb_trusted_proxy_cidrs = [\"127.0.0.1/32\", \"::1/128\"]\n[server.api]")
+            .replace("tls_domain = \"\"","tls_domain = \"example.com\"");
+        *result=text;
+        write!(result,"[web]\nenabled = true\ncarrier = \"{}\"\n[[web.vhosts]]\nhost = \"{}\"\nbase_path = \"{}\"\npublic_addr = \"{}\"\n[web.vhosts.decoy]\nmode = \"http_upstream\"\nupstream = \"http://{}\"\n",w.carrier,w.host,w.base_path,w.public_addr,w.decoy).map_err(|_|"could not write WEB configuration")?;
+        for (id,_,_) in &users {writeln!(result,"[[web.vhosts.profiles]]\nuser = \"{id}\"\nsecret_mode = \"dd\"").map_err(|_|"could not write WEB profile")?;}
+    }
     if let Some(target)=s.mask_target {
         write!(result,"mask_host = \"{}\"\nmask_port = {}\nmask_proxy_protocol = {}\n",target.ip(),target.port(),s.mask_proxy_protocol).map_err(|_|"could not write MTProto configuration")?;
     }
@@ -206,7 +254,7 @@ impl Running {
             loop {
                 if active.child.try_wait().map_err(|_|"could not observe Telemt")?.is_some(){return Err("Telemt exited during startup".to_owned());}
                 if api(port,&active.token,"/v1/health").await.is_ok_and(|v|v["status"]=="ok"&&v["read_only"]==true)
-                    && timeout(Duration::from_secs(1),TcpStream::connect(bind)).await.is_ok_and(|v|v.is_ok()) {return Ok(());}
+                    && timeout(Duration::from_secs(1),TcpStream::connect(if bind.ip().is_unspecified(){SocketAddr::new(if bind.is_ipv6(){"::1".parse().unwrap()}else{"127.0.0.1".parse().unwrap()},bind.port())}else{bind})).await.is_ok_and(|v|v.is_ok()) {return Ok(());}
                 sleep(Duration::from_millis(200)).await;
             }
         }).await;
@@ -314,6 +362,19 @@ mod tests{
         let c=Connection{id:"connection".into(),created_at:0,updated_at:0,config:ConnectionDraft{name:"Telegram".into(),protocol:Protocol::Mtproto,listen:"127.0.0.1".parse().unwrap(),port:12345,enabled:true,settings:json!({"fake_tls_domain":"example.test"})}};
         let u=Client{id:uuid::Uuid::new_v4().to_string(),connection_id:c.id.clone(),created_at:0,updated_at:0,config:ClientDraft{name:"device".into(),enabled:true,quota_bytes:None,expires_at:None,credentials:json!({"secret":"0123456789abcdef0123456789abcdef","max_tcp_conns":4})}};
         (c,u)
+    }
+    #[test]
+    fn web_profile_and_private_ingress_are_exact(){
+        let (mut r,c)=fixture();
+        r.config.settings=json!({"web":{"host":"proxy.example.test","public_addr":"203.0.113.10:443","base_path":"telegram/web","decoy":"127.0.0.1:18081","carrier":"https"}});
+        let config=render(&r,&[c.clone()],0,1025,"fixture").unwrap();
+        assert!(config.contains("transport = \"web\"")&&config.contains("secret_mode = \"dd\""));
+        let p=profile(&r,&c,&MtprotoProfileRequest{server_host:"proxy.example.test".into()},0).unwrap();
+        assert!(p.link.starts_with("tg://webproxy?server=proxy.example.test%2Ftelegram%2Fweb&secret="));
+        assert!(profile(&r,&c,&MtprotoProfileRequest{server_host:"wrong.example.test".into()},0).is_err());
+        r.config.listen="0.0.0.0".parse().unwrap();assert!(render(&r,&[c.clone()],0,1025,"fixture").is_err());
+        r.config.settings=json!({"fake_tls_domain":"example.test","public_listener":true});
+        assert!(render(&r,&[c],0,1025,"fixture").is_ok());
     }
     #[test]fn native_secret_and_legacy_link(){
         let (r,mut c)=fixture();

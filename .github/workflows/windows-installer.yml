@@ -136,7 +136,7 @@ jobs:
           Copy-Item $installer (Join-Path $out 'Connect-Hub-RE-Installer.exe')
           Copy-Item (Join-Path $fixture 'current.pin') (Join-Path $out 'bootstrap.txt')
           [IO.File]::WriteAllText((Join-Path $out 'SHA256SUMS'), "$after  Connect-Hub-RE-Installer.exe`n", [Text.Encoding]::ASCII)
-          Write-Host "Verified Windows installer 1.1.5 SHA-256: $after"
+          Write-Host "Verified Windows installer SHA-256: $after"
       - name: Upload the exact tested Windows installer
         uses: actions/upload-artifact@v4
         with:

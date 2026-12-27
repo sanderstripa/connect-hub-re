@@ -8,6 +8,7 @@ pub(super) struct Settings {
     pub transport: Transport,
     pub security: Security,
     pub method: Option<String>,
+    pub public_listener: bool,
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(tag = "network", rename_all = "kebab-case", deny_unknown_fields)]
@@ -21,7 +22,7 @@ pub(super) enum Transport {
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-enum XhttpMode {
+pub(super) enum XhttpMode {
     #[default]
     Auto,
     PacketUp,
@@ -43,6 +44,10 @@ fn text(s: &str, max: usize) -> bool {
 fn path(s: &str) -> bool { text(s, 2048) && s.starts_with('/') }
 fn host(s: &str) -> bool { s.is_empty() || (text(s, 253) && !s.chars().any(char::is_whitespace)) }
 impl Settings {
+    pub fn secure_xhttp(&self) -> bool {
+        matches!(self.transport, Transport::Xhttp{..}) && matches!(self.security, Security::Tls{..}|Security::Reality{..}) && self.method.is_none()
+    }
+
     pub fn render_stream(&self) -> Option<Value> {
         let mut stream = match &self.transport {
             Transport::Raw => json!({"network":"raw"}),

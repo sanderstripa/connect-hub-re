@@ -25,7 +25,7 @@ use transport::{Settings, Security, Transport};
 pub enum EngineError {
     #[error("no supported enabled connection was selected")]
     Empty,
-    #[error("connection {0}: this local runtime milestone accepts only loopback addresses")]
+    #[error("connection {0}: public binding requires explicit VLESS/XHTTP with TLS or REALITY and a non-privileged port")]
     PublicBind(String),
     #[error("connection {0}: duplicate listen address and port")]
     DuplicateBind(String),
@@ -96,14 +96,17 @@ fn render_local_with_expiry(records: &[(Connection, Vec<Client>)], now: i64, gov
         }
         let key = connection.id.clone();
         let config = &connection.config;
-        if !config.listen.is_loopback() {
-            return Err(EngineError::PublicBind(key));
-        }
         if config.port == 0 || !bindings.insert((config.listen, config.port)) {
             return Err(EngineError::DuplicateBind(key));
         }
         let options: Settings = serde_json::from_value(config.settings.clone())
             .map_err(|_|EngineError::UnsupportedSettings(key.clone()))?;
+        if !config.listen.is_loopback() && !(config.protocol==Protocol::Vless && options.public_listener && options.secure_xhttp() && config.port>=1024 && !config.listen.is_multicast()) {
+            return Err(EngineError::PublicBind(key));
+        }
+        if options.public_listener && (config.protocol!=Protocol::Vless || !options.secure_xhttp()) {
+            return Err(EngineError::UnsupportedSettings(key));
+        }
         if !matches!(config.protocol, Protocol::Socks | Protocol::Http | Protocol::Vless | Protocol::Vmess | Protocol::Trojan | Protocol::Shadowsocks) {
             return Err(EngineError::Unsupported(key));
         }
@@ -210,9 +213,10 @@ fn render_local_with_expiry(records: &[(Connection, Vec<Client>)], now: i64, gov
     if inbounds.is_empty() {
         return Err(EngineError::Empty);
     }
-    Ok(
-        json!({"log":{"loglevel":"warning","access":"none"},"inbounds":inbounds,"outbounds":[{"tag":"direct","protocol":"freedom"}]}),
-    )
+    let public=records.iter().any(|(r,_)|r.config.enabled&&r.config.protocol==Protocol::Vless&&!r.config.listen.is_loopback());
+    let mut rendered=json!({"log":{"loglevel":"warning","access":"none"},"inbounds":inbounds,"outbounds":[{"tag":"direct","protocol":"freedom"}]});
+    if public{rendered["outbounds"][0]["settings"]=json!({"firewall":[{"action":"block","network":"udp","delay":0}]});}
+    Ok(rendered)
 }
 
 /// Native client profile for the pinned local Xray runtime. Reuse the
@@ -295,6 +299,45 @@ pub fn client_profile(record:&Connection,clients:&[Client],client:&Client,server
         outbound["streamSettings"]=stream;
     }else if tls_server_name.is_some(){return Err(bad());}
     Ok(json!({"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":local_port,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[outbound]}))
+}
+
+/// Standard XHTTP VLESS share link. TLS links rely on the client trust store;
+/// a private CA requires the native JSON export instead.
+pub fn xhttp_share(record:&Connection,clients:&[Client],client:&Client,host:&str,sni:Option<&str>,now:i64)->Result<String,EngineError>{
+    let fail=||EngineError::UnsupportedSettings(record.id.clone());
+    if record.config.protocol!=Protocol::Vless{return Err(fail());}
+    let options:Settings=serde_json::from_value(record.config.settings.clone()).map_err(|_|fail())?;
+    if !options.secure_xhttp(){return Err(fail());}
+    let config=client_profile(record,clients,client,host,1080,sni,now)?;
+    let o=&config["outbounds"][0];
+    let stream=&o["streamSettings"];
+    let t=&stream["xhttpSettings"];
+    let enc=publication::encode_component;
+    let host=if host.parse::<std::net::Ipv6Addr>().is_ok(){format!("[{host}]")}else{host.to_owned()};
+    let id=o["settings"]["id"].as_str().ok_or_else(fail)?;
+    let security=stream["security"].as_str().ok_or_else(fail)?;
+    let mut uri=format!("vless://{id}@{host}:{}?encryption=none&type=xhttp&security={security}&path={}&mode={}",record.config.port,enc(t["path"].as_str().ok_or_else(fail)?),enc(t["mode"].as_str().ok_or_else(fail)?));
+    if let Some(h)=t["host"].as_str().filter(|h|!h.is_empty()){uri.push_str(&format!("&host={}",enc(h)));}
+    if security=="reality" {
+        let r=&stream["realitySettings"];
+        uri.push_str(&format!("&sni={}&fp=chrome&pbk={}&sid={}",enc(r["serverName"].as_str().ok_or_else(fail)?),enc(r["password"].as_str().ok_or_else(fail)?),enc(r["shortId"].as_str().ok_or_else(fail)?)));
+    }else{
+        let r=&stream["tlsSettings"];
+        uri.push_str(&format!("&sni={}",enc(r["serverName"].as_str().ok_or_else(fail)?)));
+        if let Some(a)=r["alpn"].as_array(){uri.push_str(&format!("&alpn={}",enc(&a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","))));}
+    }
+    uri.push('#');uri.push_str(&enc(&client.config.name));
+    Ok(uri)
+}
+
+pub fn generate_reality()->Result<Value,EngineError>{
+    use base64::{Engine as _,engine::general_purpose::URL_SAFE_NO_PAD};
+    use rand_core::{OsRng,RngCore};
+    use zeroize::Zeroizing;
+    let mut key=Zeroizing::new([0u8;32]);let mut sid=[0u8;8];
+    OsRng.try_fill_bytes(&mut *key).map_err(|_|EngineError::UnsupportedSettings("OS randomness unavailable".into()))?;
+    OsRng.try_fill_bytes(&mut sid).map_err(|_|EngineError::UnsupportedSettings("OS randomness unavailable".into()))?;
+    Ok(json!({"private_key":URL_SAFE_NO_PAD.encode(*key),"short_id":hex::encode(sid)}))
 }
 
 pub async fn stored_records(

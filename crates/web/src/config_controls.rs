@@ -59,7 +59,7 @@ fn List(raw:RwSignal<String>,path:&'static str,label:&'static str,#[prop(default
     }}</label>}
 }
 #[component]
-fn XrayControls(raw:RwSignal<String>,method:bool)->impl IntoView{
+fn XrayControls(raw:RwSignal<String>,method:bool,#[prop(default=false)]primary_only:bool)->impl IntoView{
     let transport=Memo::new(move|_|display(raw,"/transport/network","raw"));
     let security=Memo::new(move|_|display(raw,"/security/type","none"));
     view!{
@@ -73,7 +73,7 @@ fn XrayControls(raw:RwSignal<String>,method:bool)->impl IntoView{
                     "httpupgrade"=>json!({"network":"httpupgrade","path":"/","host":""}),
                     _=>json!({"network":"raw"}),
                 };update(raw,"/transport",Some(transport));
-            }><option value="raw">"TCP / RAW"</option><option value="websocket">"WebSocket"</option><option value="grpc">"gRPC"</option><option value="xhttp">"XHTTP"</option><option value="httpupgrade">"HTTPUpgrade"</option></select></label>
+            }><option value="raw" disabled=primary_only>"TCP / RAW"</option><option value="websocket" disabled=primary_only>"WebSocket"</option><option value="grpc" disabled=primary_only>"gRPC"</option><option value="xhttp">"XHTTP"</option><option value="httpupgrade" disabled=primary_only>"HTTPUpgrade"</option></select></label>
             {move||match transport.get().as_str(){
                 "websocket"|"httpupgrade"=>view!{<Text raw path="/transport/path" label="Путь"/><Text raw path="/transport/host" label="Host"/>}.into_any(),
                 "grpc"=>view!{<Text raw path="/transport/service_name" label="Service name"/><Toggle raw path="/transport/multi_mode" label="Multi mode" default=false/>}.into_any(),
@@ -89,23 +89,24 @@ fn XrayControls(raw:RwSignal<String>,method:bool)->impl IntoView{
                     "reality"=>json!({"type":"reality","target":"","server_names":[],"private_key":"","short_ids":[],"max_time_diff":0}),
                     _=>json!({"type":"none"}),
                 };update(raw,"/security",Some(security));
-            }><option value="none">"Нет"</option><option value="tls">"TLS"</option><option value="reality">"REALITY"</option></select></label>
+            }><option value="none" disabled=primary_only>"Нет"</option><option value="tls">"TLS"</option><option value="reality">"REALITY"</option></select></label>
             {move||match security.get().as_str(){
                 "tls"=>view!{<List raw path="/security/certificate" label="Сертификат (PEM)" lines=true/><List raw path="/security/key" label="Закрытый ключ (PEM)" lines=true/><List raw path="/security/alpn" label="ALPN"/>}.into_any(),
                 "reality"=>view!{<Text raw path="/security/target" label="Target"/><List raw path="/security/server_names" label="SNI / Server names"/><Text raw path="/security/private_key" label="Закрытый ключ" secret=true/><List raw path="/security/short_ids" label="Short ID"/><Number raw path="/security/max_time_diff" label="Макс. разница времени" default="0"/>}.into_any(),
                 _=>view!{}.into_any(),
             }}
         </div>
+        {move|| (transport.get()=="xhttp").then(||view!{<Toggle raw path="/public_listener" label="Разрешить публичный XHTTP (выберите внешний адрес и свободный порт)" default=false/>})}
         {method.then(||view!{<Text raw path="/method" label="Метод шифрования"/>})}
     }
 }
 
 #[component]
-pub(crate) fn ConnectionControls(raw:RwSignal<String>,protocol:RwSignal<String>)->impl IntoView{
+pub(crate) fn ConnectionControls(raw:RwSignal<String>,protocol:RwSignal<String>,#[prop(default=false)]primary_only:bool)->impl IntoView{
     let invalid=move||!serde_json::from_str::<Value>(&raw.get()).is_ok_and(|v|v.is_object());
     view!{<Show when=invalid><p class="error" role="status">"Исправьте дополнительную конфигурацию JSON, чтобы продолжить редактирование полей."</p></Show><fieldset class="config-controls" disabled=invalid>
         {move||match protocol.get().as_str(){
-            "vless"|"vmess"|"trojan"|"socks"|"http"=>view!{<XrayControls raw method=false/>}.into_any(),
+            "vless"|"vmess"|"trojan"|"socks"|"http"=>view!{<XrayControls raw method=false primary_only/>}.into_any(),
             "shadowsocks"=>view!{<XrayControls raw method=true/>}.into_any(),
             "sudoku"=>view!{<div class="config-group"><h3>"Sudoku"</h3>
                 <Text raw path="/master_public_key" label="Публичный мастер-ключ"/>
@@ -121,9 +122,19 @@ pub(crate) fn ConnectionControls(raw:RwSignal<String>,protocol:RwSignal<String>)
                 <Text raw path="/fallback_address" label="Fallback адрес"/>
             </div>}.into_any(),
             "mtproto"=>view!{<div class="config-group"><h3>"MTProto"</h3>
-                <Text raw path="/fake_tls_domain" label="FakeTLS SNI"/>
-                <Text raw path="/mask_target" label="Mask target"/>
-                <Number raw path="/mask_proxy_protocol" label="PROXY protocol" default="0"/>
+                {move||if value(raw,"/web").is_some(){view!{
+                    <Text raw path="/web/host" label="WEB HTTPS hostname"/>
+                    <Text raw path="/web/public_addr" label="Публичный IP:443"/>
+                    <Text raw path="/web/base_path" label="WEB base path"/>
+                    <Text raw path="/web/decoy" label="Локальный HTTP decoy IP:порт"/>
+                    <Choice raw path="/web/carrier" label="WEB carrier" default="https" options=&["https","https-lanes","websocket","websocket-lanes"]/>
+                    <p class="muted">"WEB: требуется настроенный TLS-прокси на 443, который передаёт весь указанный путь локальному Telemt."</p>
+                }.into_any()}else{view!{
+                    <Text raw path="/fake_tls_domain" label="FakeTLS SNI"/>
+                    <Toggle raw path="/public_listener" label="Разрешить публичный FakeTLS (выберите внешний адрес и свободный порт)" default=false/>
+                    <Text raw path="/mask_target" label="Mask target"/>
+                    <Number raw path="/mask_proxy_protocol" label="PROXY protocol" default="0"/>
+                }.into_any()}}
                 <Toggle raw path="/prefer_ipv6" label="Предпочитать IPv6" default=false/>
                 <Text raw path="/socks5_upstream" label="SOCKS5 upstream"/>
             </div>}.into_any(),
@@ -153,7 +164,7 @@ pub(crate) fn CredentialControls(raw:RwSignal<String>,protocol:Option<Protocol>)
             Some(Protocol::Trojan|Protocol::Shadowsocks)=>view!{<Text raw path="/password" label="Пароль" secret=true/>}.into_any(),
             Some(Protocol::Socks|Protocol::Http)=>view!{<Text raw path="/username" label="Имя пользователя"/><Text raw path="/password" label="Пароль" secret=true/>}.into_any(),
             Some(Protocol::Sudoku)=>view!{<Text raw path="/key" label="Ключ устройства" secret=true/>}.into_any(),
-            Some(Protocol::Mtproto)=>view!{<Text raw path="/secret" label="Секрет" secret=true/>}.into_any(),
+            Some(Protocol::Mtproto)=>view!{<Text raw path="/secret" label="Секрет" secret=true/><Number raw path="/max_unique_ips" label="Макс. уникальных IP" default=""/><Number raw path="/max_tcp_conns" label="Макс. TCP-подключений" default=""/>}.into_any(),
             Some(Protocol::Tuic)=>view!{<Text raw path="/uuid" label="UUID"/><Text raw path="/password" label="Пароль" secret=true/>}.into_any(),
             Some(Protocol::Hysteria2)=>view!{<Text raw path="/auth" label="Токен аутентификации" secret=true/>}.into_any(),
             Some(Protocol::Wireguard|Protocol::Amneziawg)=>view!{<Text raw path="/address" label="IPv4 адрес"/><Text raw path="/public_key" label="Публичный ключ"/><Text raw path="/private_key" label="Приватный ключ (необязательно для WireGuard)" secret=true/><Text raw path="/preshared_key" label="Предварительный ключ" secret=true/><Text raw path="/keepalive" label="Persistent keepalive"/>}.into_any(),

@@ -224,3 +224,37 @@ async fn real_telemt_authentication_users_and_lifecycle(){
     assert!(TcpStream::connect(("127.0.0.1",port)).await.is_err());
     fixture.abort();
 }
+
+
+#[tokio::test]
+#[ignore="requires trusted checksum-verified Telemt and isolated network"]
+async fn real_web_listener_decoy_and_link(){
+    let bin=PathBuf::from(std::env::var("CONNECT_HUB_TELEMT_TEST_BINARY").unwrap());
+    let dir=tempfile::tempdir().unwrap();
+    let db=data::open(&dir.path().join("db.sqlite")).await.unwrap();
+    auth::create_admin(&db,"admin",PASSWORD.into()).await.unwrap();
+    let app=http::router(http::AppState::with_all_engines(db,ORIGIN.into(),None,None,false,Some(bin)).await.unwrap(),None);
+    let cookie=login(&app).await;
+    let port=free_port();
+    let decoy=TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr=decoy.local_addr().unwrap();
+    let task=tokio::spawn(async move{
+        loop{let (mut stream,_)=decoy.accept().await.unwrap();tokio::spawn(async move{
+            let mut data=[0u8;4096];let _=stream.read(&mut data).await;
+            let _=stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nWEB-DECO").await;
+        });}
+    });
+    let r:Connection=post(&app,"/api/v1/connections",&cookie,json!({"name":"Telegram WEB","protocol":"mtproto","listen":"127.0.0.1","port":port,"enabled":true,"settings":{"web":{"host":"proxy.example.test","public_addr":"203.0.113.10:443","base_path":"telegram/web","decoy":addr,"carrier":"https"}}})).await;
+    let c:Client=post(&app,&format!("/api/v1/connections/{}/clients",r.id),&cookie,json!({"name":"web","enabled":true,"credentials":{"secret":"0123456789abcdef0123456789abcdef"}})).await;
+    let p:MtprotoProfile=post(&app,&format!("/api/v1/connections/{}/clients/{}/mtproto-profile",r.id,c.id),&cookie,json!({"server_host":"proxy.example.test"})).await;
+    assert!(p.link.starts_with("tg://webproxy?server=proxy.example.test%2Ftelegram%2Fweb&secret="));
+    let status:RuntimeStatus=post(&app,"/api/v1/runtime/mtproto",&cookie,json!("start")).await;
+    assert_eq!(status.phase,RuntimePhase::Running);
+    let mut s=TcpStream::connect(("127.0.0.1",port)).await.unwrap();
+    s.write_all(b"GET /telegram/web/ HTTP/1.1\r\nHost: proxy.example.test\r\nX-Forwarded-For: 198.51.100.12\r\nConnection: close\r\n\r\n").await.unwrap();
+    let mut response=Vec::new();
+    timeout(Duration::from_secs(8),s.read_to_end(&mut response)).await.unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&response).contains("WEB-DECO"));
+    let _:RuntimeStatus=post(&app,"/api/v1/runtime/mtproto",&cookie,json!("stop")).await;
+    task.abort();
+}

@@ -347,7 +347,7 @@ fn Connections(initial_all_keys:bool,search_target:RwSignal<Option<(String,Optio
         {move||if list.get().is_empty(){Some(view!{<p class="muted">"Нет конфигураций подключений."</p>})}else{None}}
         {move||list.get().into_iter().filter(|c|format!("{} {}",c.config.name,c.config.protocol.name()).to_lowercase().contains(&filter.get().to_lowercase())).map(|c|{let id=c.id.clone();let highlight=id.clone();let edit=c.clone();view!{<div class="connection-row" class:selected=move||selected.get().as_deref()==Some(highlight.as_str())><button class="connection-select" on:click=move|_|{clients.set(vec![]);selected.set(Some(id.clone()));refresh_clients(selected,clients,error);}><strong class="connection-title">{c.config.name}<i title=if c.config.enabled{"Включение запрошено"}else{"Выключено"} class:configured=c.config.enabled></i></strong><span>{format!("{} · {}:{}",c.config.protocol.name().to_uppercase(),c.config.listen,c.config.port)}</span></button><button aria-label="Изменить подключение" on:click=move|_|editor.set(Some(ConnectionEdit::Existing(edit.clone())))><Icon name="edit"/>"Изменить"</button></div>}}).collect_view()}
       </div></div><div class="card detail">
-      {move||{let id=selected.get();let row=list.get().into_iter().find(|c|Some(&c.id)==id.as_ref());row.map(|c|{let add=c.id.clone();let remove=c.id.clone();view!{<div class="section-heading"><div><h2>{c.config.name}</h2><p class="muted">{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</p></div><button class="danger" on:click=move|_|{if confirm("Удалить подключение и все его записи клиентов?"){let path=format!("/connections/{remove}");spawn_local(async move{match api::delete(&path).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}><Icon name="delete"/>"Удалить"</button></div><p class="muted">"Запрошенное состояние: "{if c.config.enabled{"включено"}else{"выключено"}}" · Фактический статус ядра — на главной"</p><div class="section-heading"><h2>"Клиенты"</h2>{if c.config.protocol==Protocol::DokodemoDoor{None}else{Some(view!{<button class="primary" on:click=move|_|client_editor.set(Some(ClientEdit::New(add.clone())))><Icon name="plus"/>"Создать клиента"</button>})}}</div>}})}}
+      {move||{let id=selected.get();let row=list.get().into_iter().find(|c|Some(&c.id)==id.as_ref());row.map(|c|{let supported=new_key_supported(&c);let engine=c.config.protocol;let add=c.id.clone();let remove=c.id.clone();view!{<div class="section-heading"><div><h2>{c.config.name}</h2><p class="muted">{format!("{} · {}:{}",c.config.protocol.name(),c.config.listen,c.config.port)}</p></div><button class="danger" on:click=move|_|{if confirm("Удалить подключение и все его записи клиентов?"){let path=format!("/connections/{remove}");spawn_local(async move{match api::delete(&path).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}><Icon name="delete"/>"Удалить"</button></div><p class="muted">"Запрошенное состояние: "{if c.config.enabled{"включено"}else{"выключено"}}" · Фактический статус ядра ниже"</p>{primary_protocol(engine).then(||view!{<ConnectionEngine protocol=engine/>})}<div class="section-heading"><h2>"Клиенты"</h2>{if supported{Some(view!{<button class="primary" on:click=move|_|client_editor.set(Some(ClientEdit::New(add.clone())))><Icon name="plus"/>"Создать клиента"</button>}.into_any())}else{Some(view!{<span class="muted">"Coming soon"</span>}.into_any())}}</div>}})}}
       {move||clients.get().into_iter().map(|c|{let edit=c.clone();let profile=c.clone();let export=c.clone();let proto=list.get_untracked().iter().find(|r|r.id==c.connection_id).map(|r|r.config.protocol);let parameters_only=proto==Some(Protocol::Wireguard)&&!c.config.credentials["private_key"].is_string();let export_proto=proto.filter(|p|*p!=Protocol::DokodemoDoor&&!parameters_only);let has_profile=list.get_untracked().iter().any(|r|r.id==c.connection_id&&matches!(r.config.protocol,Protocol::Sudoku|Protocol::Mtproto|Protocol::Tuic|Protocol::Amneziawg|Protocol::Hysteria2|Protocol::Wireguard));let path=format!("/connections/{}/clients/{}",c.connection_id,c.id);let search_id=c.id.clone();let revoke_path=format!("{path}/revoke");let revocable=c.config.enabled&&proto.is_some_and(|p|matches!(p,Protocol::Vless|Protocol::Vmess|Protocol::Trojan|Protocol::Shadowsocks|Protocol::Socks|Protocol::Http|Protocol::Sudoku|Protocol::Mtproto));view!{<div class="client-row" data-search-client=move||(search_client.get().as_deref()==Some(search_id.as_str())).to_string()><div><strong>{c.config.name}</strong><p class="muted">{if c.config.enabled{"Включён"}else{"Выключен"}}</p></div><button on:click=move|_|client_editor.set(Some(ClientEdit::Existing(edit.clone())))><Icon name="edit"/>"Изменить"</button>{if has_profile{Some(view!{<button on:click=move|_|profile_editor.set(Some(profile.clone()))>{if parameters_only{"Параметры"}else{"Профиль"}}</button>})}else{None}}{export_proto.map(|proto|view!{<button on:click=move|_|export_editor.set(Some((export.clone(),proto)))><Icon name="qrcode"/>"Экспорт"</button>})}{revocable.then(||view!{<button on:click=move|_|{if confirm("Отозвать ключ? Активное ядро может перезапуститься. Другие ядра не будут изменены."){let p=revoke_path.clone();spawn_local(async move{match api::post::<ClientRevocation,_>(&p,&()).await{Ok(result)=>{reload.update(|n|*n+=1);if result.restart_needed{error.set("Ключ отозван. Возобновление работы ядра не подтверждено; проверьте его состояние.".into());}else{error.set(String::new());}},Err(e)=>error.set(e)}});}}>"Отозвать"</button>})}<button class="danger" on:click=move|_|{if confirm("Удалить запись клиента?"){let p=path.clone();spawn_local(async move{match api::delete(&p).await{Ok(())=>reload.update(|n|*n+=1),Err(e)=>error.set(e)}});}}><Icon name="delete"/>"Удалить"</button></div>}}).collect_view()}
       </div></div>
       </Show>
@@ -402,6 +402,39 @@ fn AllKeys(selected:RwSignal<Option<String>>,show_all:RwSignal<bool>,clients:RwS
     </section>}
 }
 #[component]
+fn ConnectionEngine(protocol:Protocol)->impl IntoView{
+    let path=match protocol{Protocol::Vless=>"/runtime/xray",Protocol::Sudoku=>"/runtime/sudoku",_=>"/runtime/mtproto"};
+    let status=RwSignal::new(None::<RuntimeStatus>);
+    let busy=RwSignal::new(false);let error=RwSignal::new(String::new());
+    let refresh=move||{spawn_local(async move{match api::get(path).await{Ok(v)=>{let _=status.try_set(Some(v));},Err(e)=>{let _=error.try_set(e);}}});};
+    refresh();
+    view!{<div class="config-group">
+        <p role="status">{move||status.get().map(|s|format!("{} · {}",match s.phase{RuntimePhase::NotConfigured=>"Ядро не установлено",RuntimePhase::Stopped=>"Остановлено",RuntimePhase::Running=>"Запущено",RuntimePhase::Failed=>"Ошибка"},s.message.unwrap_or_default())).unwrap_or_default()}</p>
+        <div class="actions">
+            {["validate","start","stop","restart"].into_iter().map(|action|view!{<button type="button" disabled=move||busy.get() on:click=move|_|{
+                if busy.get_untracked(){return;}
+                if matches!(action,"stop"|"restart")&&!confirm("Операция затронет все подключения этого ядра. Продолжить?"){return;}
+                busy.set(true);error.set(String::new());spawn_local(async move{
+                    match api::post::<RuntimeStatus,_>(path,&action).await{Ok(v)=>{let _=status.try_set(Some(v));},Err(e)=>{let _=error.try_set(e);}}
+                    let _=busy.try_set(false);
+                });
+            }>{match action{"validate"=>"Проверить","start"=>"Запустить","stop"=>"Остановить",_=>"Перезапустить"}}</button>}).collect_view()}
+            <button type="button" on:click=move|_|refresh()>"Обновить статус"</button>
+        </div><p class="error" role="alert">{move||error.get()}</p>
+    </div>}
+}
+fn primary_protocol(p:Protocol)->bool{matches!(p,Protocol::Vless|Protocol::Mtproto|Protocol::Sudoku)}
+fn new_key_supported(c:&Connection)->bool{
+    primary_protocol(c.config.protocol)&&(c.config.protocol!=Protocol::Vless||c.config.settings["transport"]["network"]=="xhttp")
+}
+fn primary_defaults(p:&str)->(String,String,serde_json::Value){
+    match p {
+        "sudoku"=>("::".into(),"8444".into(),serde_json::json!({})),
+        "mtproto"=>("127.0.0.1".into(),"8445".into(),serde_json::json!({})),
+        _=>("127.0.0.1".into(),"8443".into(),serde_json::json!({"transport":{"network":"xhttp","path":"/","mode":"auto"},"security":{"type":"reality","target":"","server_names":[],"private_key":"","short_ids":[]}})),
+    }
+}
+#[component]
 fn ConnectionEditor(
     value: ConnectionEdit,
     editor: RwSignal<Option<ConnectionEdit>>,
@@ -415,13 +448,14 @@ fn ConnectionEditor(
                 name: String::new(),
                 protocol: Protocol::Vless,
                 listen: "127.0.0.1".parse().unwrap(),
-                port: 443,
+                port: 8443,
                 enabled: false,
-                settings: serde_json::json!({}),
+                settings: primary_defaults("vless").2,
             },
         ),
         ConnectionEdit::Existing(c) => (Some(c.id), c.config),
     };
+    let creating=id.is_none();
     let can_apply=id.is_some()&&initial.enabled&&matches!(initial.protocol,Protocol::Vless|Protocol::Vmess|Protocol::Trojan|Protocol::Shadowsocks|Protocol::Socks|Protocol::Http|Protocol::Sudoku|Protocol::Mtproto);
     let initial_protocol=initial.protocol;
     let apply=RwSignal::new(false);
@@ -435,12 +469,21 @@ fn ConnectionEditor(
     let error = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let keys=RwSignal::new(None::<SudokuKeys>);
-    view! {<div class="overlay"><form class="card modal" on:submit=move|event|{event.prevent_default();if busy.get_untracked(){return;}let draft=(||->Result<ConnectionDraft,String>{let draft=ConnectionDraft{name:name.get_untracked(),protocol:protocol.get_untracked().parse().map_err(|e:connect_hub_domain::ValidationError|e.to_string())?,listen:listen.get_untracked().parse().map_err(|_|"Некорректный IP-адрес".to_owned())?,port:port.get_untracked().parse().map_err(|_|"Некорректный порт".to_owned())?,enabled:enabled.get_untracked(),settings:serde_json::from_str(&settings.get_untracked()).map_err(|e|e.to_string())?};draft.validate().map_err(|e|e.to_string())?;Ok(draft)})();match draft{Err(e)=>error.set(e),Ok(draft)=>{let id=id.clone();let live=can_apply&&apply.get_untracked()&&draft.enabled&&draft.protocol==initial_protocol;if live&&!confirm("Применить изменения с возможным перезапуском выбранного ядра?"){return;}busy.set(true);spawn_local(async move{if live{if let Some(id)=id{match api::post::<ConnectionApplyResult,_>(&format!("/connections/{id}/apply"),&draft).await{Ok(result)=>{parent_error.set(if result.restart_needed{"Настройки сохранены, но работа ядра не подтверждена. Проверьте его состояние.".into()}else{String::new()});editor.set(None);reload.update(|n|*n+=1);},Err(e)=>error.set(e)}}busy.set(false);return;}let result:Result<Connection,String>=if let Some(id)=id{api::put(&format!("/connections/{id}"),&draft).await}else{api::post("/connections",&draft).await};match result{Ok(_)=>{editor.set(None);reload.update(|n|*n+=1);},Err(e)=>error.set(e)}busy.set(false);});}}}>
+    view! {<div class="overlay"><form class="card modal" on:submit=move|event|{event.prevent_default();if busy.get_untracked(){return;}let draft=(||->Result<ConnectionDraft,String>{let draft=ConnectionDraft{name:name.get_untracked(),protocol:protocol.get_untracked().parse().map_err(|e:connect_hub_domain::ValidationError|e.to_string())?,listen:listen.get_untracked().parse().map_err(|_|"Некорректный IP-адрес".to_owned())?,port:port.get_untracked().parse().map_err(|_|"Некорректный порт".to_owned())?,enabled:enabled.get_untracked(),settings:serde_json::from_str(&settings.get_untracked()).map_err(|e|e.to_string())?};draft.validate().map_err(|e|e.to_string())?;if creating&&(!primary_protocol(draft.protocol)||(draft.protocol==Protocol::Vless&&(draft.settings["transport"]["network"]!="xhttp"||!matches!(draft.settings["security"]["type"].as_str(),Some("tls"|"reality"))))){return Err("Coming soon — VLESS/XHTTP + TLS или REALITY, Sudoku и MTProto".into());}Ok(draft)})();match draft{Err(e)=>error.set(e),Ok(draft)=>{let id=id.clone();let live=can_apply&&apply.get_untracked()&&draft.enabled&&draft.protocol==initial_protocol;if live&&!confirm("Применить изменения с возможным перезапуском выбранного ядра?"){return;}busy.set(true);spawn_local(async move{if live{if let Some(id)=id{match api::post::<ConnectionApplyResult,_>(&format!("/connections/{id}/apply"),&draft).await{Ok(result)=>{parent_error.set(if result.restart_needed{"Настройки сохранены, но работа ядра не подтверждена. Проверьте его состояние.".into()}else{String::new()});editor.set(None);reload.update(|n|*n+=1);},Err(e)=>error.set(e)}}busy.set(false);return;}let result:Result<Connection,String>=if let Some(id)=id{api::put(&format!("/connections/{id}"),&draft).await}else{api::post("/connections",&draft).await};match result{Ok(_)=>{editor.set(None);reload.update(|n|*n+=1);},Err(e)=>error.set(e)}busy.set(false);});}}}>
       <h2>"Конфигурация подключения"</h2><label>"Название"<input required prop:value=move||name.get() on:input=move|e|name.set(event_target_value(&e))/></label>
-      <label>"Протокол"<select prop:value=move||protocol.get() on:change=move|e|protocol.set(event_target_value(&e))>{Protocol::ALL.into_iter().map(|p|view!{<option value=p.name()>{p.name()}</option>}).collect_view()}</select></label>
+      <label>"Протокол"<select prop:value=move||protocol.get() disabled=!creating on:change=move|e|{let p=event_target_value(&e);if p.parse::<Protocol>().is_ok_and(primary_protocol){let (ip,n,v)=primary_defaults(&p);protocol.set(p);listen.set(ip);port.set(n);settings.set(serde_json::to_string_pretty(&v).unwrap_or_default());}}>{Protocol::ALL.into_iter().map(|p|view!{<option value=p.name() disabled=creating&&!primary_protocol(p)>{if primary_protocol(p)||!creating{p.name().to_owned()}else{format!("{} — Coming soon",p.name())}}</option>}).collect_view()}</select></label>
       <div class="fields"><label>"Адрес"<input required prop:value=move||listen.get() on:input=move|e|listen.set(event_target_value(&e))/></label><label>"Порт"<input type="number" min="1" max="65535" required prop:value=move||port.get() on:input=move|e|port.set(event_target_value(&e))/></label></div>
       <label class="check"><input type="checkbox" prop:checked=move||enabled.get() on:change=move|e|enabled.set(event_target_checked(&e))/>"Запросить включение"</label>
-      <config_controls::ConnectionControls raw=settings protocol/>
+      <config_controls::ConnectionControls raw=settings protocol primary_only=creating/>
+      {move||if protocol.get()=="vless"&&settings.get().contains("\"reality\""){Some(view!{
+        <button type="button" disabled=move||busy.get() on:click=move|_|{
+          let Ok(mut config)=serde_json::from_str::<serde_json::Value>(&settings.get_untracked())else{return;};
+          if config["security"]["private_key"].as_str().is_some_and(|s|!s.is_empty())&&!confirm("Заменить ключ REALITY?"){return;}
+          busy.set(true);spawn_local(async move{match api::post::<serde_json::Value,_>("/runtime/xray/reality-keys",&()).await{
+            Ok(k)=>{config["security"]["private_key"]=k["private_key"].clone();config["security"]["short_ids"]=serde_json::json!([k["short_id"].clone()]);settings.set(serde_json::to_string_pretty(&config).unwrap_or_default());},
+            Err(e)=>error.set(e)}busy.set(false);});
+        }>"Создать ключ REALITY и Short ID"</button>
+      })}else{None}}
       <details class="advanced-config"><summary>"Дополнительная конфигурация (JSON)"</summary><textarea data-advanced-json="settings" rows="5" prop:value=move||settings.get() on:input=move|e|settings.set(event_target_value(&e))></textarea></details>
       {move||if protocol.get()=="amneziawg"{Some(view!{
         <p class="muted">"AmneziaWG: только изолированная сеть Linux. Генератор создаёт новый ключ сервера и параметры AWG 3.1. Установите адрес 0.0.0.0. Клиенты используют отдельные адреса из заданной подсети; внешний интернет-маршрут пока не поддерживается."</p>
@@ -485,8 +528,9 @@ fn ConnectionEditor(
         <button type="button" on:click=move|_|{if settings.get_untracked().trim()=="{}"||confirm("Заменить JSON настроек шаблоном TUIC?"){settings.set(serde_json::to_string_pretty(&serde_json::json!({"sni":"example.com","congestion_control":"bbr","alpn":["h3","spdy/3.1"],"udp_relay_mode":"native"})).unwrap_or_default());}}>"Шаблон TUIC"</button>
       })}else{None}}
       {move||if protocol.get()=="mtproto"{Some(view!{
-        <p class="muted">"MTProto (FakeTLS): локальный адрес; задайте fake_tls_domain в настройках. Один активный вход. Накопительные квоты и внешняя маршрутизация пока не поддерживаются."</p>
+        <p class="muted">"MTProto: FakeTLS либо WEB через доверенный HTTPS-прокси. Один активный вход; накопительные квоты не поддерживаются."</p>
         <button type="button" on:click=move|_|{if settings.get_untracked().trim()=="{}"||confirm("Заменить JSON настроек шаблоном MTProto?"){settings.set(serde_json::to_string_pretty(&serde_json::json!({"fake_tls_domain":"example.com"})).unwrap_or_default());}}>"Шаблон MTProto"</button>
+        <button type="button" on:click=move|_|{if settings.get_untracked().trim()=="{}"||confirm("Заменить настройки на WEB?"){settings.set(serde_json::to_string_pretty(&serde_json::json!({"web":{"host":"","public_addr":"","base_path":"telegram/web","decoy":"127.0.0.1:18081","carrier":"https"}})).unwrap_or_default());listen.set("127.0.0.1".into());port.set("18080".into());}}>"Шаблон MTProto WEB"</button>
       })}else{None}}
       {move||if protocol.get()=="sudoku"{Some(view!{
         <p class="muted">"Sudoku требует адрес :: (все интерфейсы); активация возможна только с явным разрешением оператора."</p>
@@ -543,6 +587,7 @@ fn ClientEditor(
         ),
         ClientEdit::Existing(c) => (c.connection_id, Some(c.id), c.config),
     };
+    let new_client=id.is_none();
     let key_path=format!("/connections/{connection}/sudoku-device-key");
     let master=RwSignal::new(String::new());
     let name = RwSignal::new(initial.name);
@@ -565,9 +610,18 @@ fn ClientEditor(
     let busy = RwSignal::new(false);
     let apply = RwSignal::new(false);
     let can_apply=client_protocol.is_some_and(|p|matches!(p,Protocol::Vless|Protocol::Vmess|Protocol::Trojan|Protocol::Shadowsocks|Protocol::Socks|Protocol::Http|Protocol::Sudoku|Protocol::Mtproto));
-    view! {<div class="overlay"><form class="card modal" on:submit=move|event|{event.prevent_default();if busy.get_untracked(){return;}let draft=(||->Result<ClientDraft,String>{fn number(s:String)->Result<Option<i64>,String>{if s.trim().is_empty(){Ok(None)}else{s.parse::<i64>().map(Some).map_err(|_|"Некорректное число".into())}}let draft=ClientDraft{name:name.get_untracked(),enabled:enabled.get_untracked(),quota_bytes:number(quota.get_untracked())?,expires_at:number(expires.get_untracked())?,credentials:serde_json::from_str(&credentials.get_untracked()).map_err(|e|e.to_string())?};draft.validate().map_err(|e|e.to_string())?;Ok(draft)})();match draft{Err(e)=>error.set(e),Ok(draft)=>{let path=format!("/connections/{connection}/clients");let id=id.clone();let live=can_apply&&apply.get_untracked()&&draft.enabled;if live&&!confirm("Применить ключ с возможным перезапуском выбранного ядра?"){return;}busy.set(true);spawn_local(async move{if live{match api::post::<ClientApplyResult,_>(&format!("{path}/apply"),&ClientApplyRequest{client_id:id,draft}).await{Ok(result)=>{editor.set(None);reload.update(|n|*n+=1);parent_error.set(if result.rolled_back{if result.restart_needed{"Новый ключ отключён после ошибки применения; восстановление ядра не подтверждено.".into()}else{"Новый ключ отключён после ошибки применения; прежняя конфигурация восстановлена.".into()}}else if result.restart_needed{"Ключ сохранён, но работа ядра не подтверждена. Проверьте состояние ядра.".into()}else{String::new()});},Err(e)=>error.set(e)}busy.set(false);return;}let result:Result<Client,String>=if let Some(id)=id{api::put(&format!("{path}/{id}"),&draft).await}else{api::post(&path,&draft).await};match result{Ok(_)=>{editor.set(None);reload.update(|n|*n+=1);},Err(e)=>error.set(e)}busy.set(false);});}}}>
+    view! {<div class="overlay"><form class="card modal" on:submit=move|event|{event.prevent_default();if busy.get_untracked(){return;}let draft=(||->Result<ClientDraft,String>{fn number(s:String)->Result<Option<i64>,String>{if s.trim().is_empty(){Ok(None)}else{s.parse::<i64>().map(Some).map_err(|_|"Некорректное число".into())}}let draft=ClientDraft{name:name.get_untracked(),enabled:enabled.get_untracked(),quota_bytes:number(quota.get_untracked())?,expires_at:number(expires.get_untracked())?,credentials:serde_json::from_str(&credentials.get_untracked()).map_err(|e|e.to_string())?};draft.validate().map_err(|e|e.to_string())?;Ok(draft)})();match draft{Err(e)=>error.set(e),Ok(mut draft)=>{let path=format!("/connections/{connection}/clients");let id=id.clone();let live=can_apply&&apply.get_untracked()&&draft.enabled;if live&&!confirm("Применить ключ с возможным перезапуском выбранного ядра?"){return;}busy.set(true);spawn_local(async move{if new_client&&client_protocol==Some(Protocol::Vless)&&draft.credentials["id"].as_str().is_none_or(str::is_empty){match api::post::<serde_json::Value,_>("/runtime/xray/uuid",&()).await{Ok(v)=>draft.credentials["id"]=v["id"].clone(),Err(e)=>{error.set(e);busy.set(false);return;}}}if live{match api::post::<ClientApplyResult,_>(&format!("{path}/apply"),&ClientApplyRequest{client_id:id,draft}).await{Ok(result)=>{editor.set(None);reload.update(|n|*n+=1);parent_error.set(if result.rolled_back{if result.restart_needed{"Новый ключ отключён после ошибки применения; восстановление ядра не подтверждено.".into()}else{"Новый ключ отключён после ошибки применения; прежняя конфигурация восстановлена.".into()}}else if result.restart_needed{"Ключ сохранён, но работа ядра не подтверждена. Проверьте состояние ядра.".into()}else{String::new()});},Err(e)=>error.set(e)}busy.set(false);return;}let result:Result<Client,String>=if let Some(id)=id{api::put(&format!("{path}/{id}"),&draft).await}else{api::post(&path,&draft).await};match result{Ok(_)=>{editor.set(None);reload.update(|n|*n+=1);},Err(e)=>error.set(e)}busy.set(false);});}}}>
       <h2>"Конфигурация клиента"</h2><label>"Название"<input required prop:value=move||name.get() on:input=move|e|name.set(event_target_value(&e))/></label><label class="check"><input type="checkbox" prop:checked=move||enabled.get() on:change=move|e|enabled.set(event_target_checked(&e))/>"Включён"</label>
       <label>"Лимит, байт (необязательно)"<input type="number" min="0" prop:value=move||quota.get() on:input=move|e|quota.set(event_target_value(&e))/></label><label>"Истечение, Unix-время (необязательно)"<input type="number" min="0" prop:value=move||expires.get() on:input=move|e|expires.set(event_target_value(&e))/></label>
+      {if client_protocol==Some(Protocol::Vless){Some(view!{
+        <button type="button" disabled=move||busy.get() on:click=move|_|{
+            let Ok(mut config)=serde_json::from_str::<serde_json::Value>(&credentials.get_untracked())else{return;};
+            if config["id"].as_str().is_some_and(|s|!s.is_empty())&&!confirm("Заменить UUID клиента?"){return;}
+            busy.set(true);spawn_local(async move{match api::post::<serde_json::Value,_>("/runtime/xray/uuid",&()).await{
+                Ok(v)=>{config["id"]=v["id"].clone();credentials.set(serde_json::to_string_pretty(&config).unwrap_or_default());},Err(e)=>error.set(e)
+            }busy.set(false);});
+        }>"Создать UUID VLESS"</button>
+      })}else{None}}
       {if is_sudoku{Some(view!{
         <label>"Приватный мастер-ключ для создания нового устройства"<input type="password" autocomplete="off" prop:value=move||master.get() on:input=move|e|master.set(event_target_value(&e))/></label>
         <button type="button" disabled=move||busy.get()||master.get().is_empty() on:click=move|_|{
@@ -1030,7 +1084,7 @@ fn qr_image_url(svg:&str)->String{
 #[component]
 fn ExportEditor(client:Client,proto:Protocol,editor:RwSignal<Option<(Client,Protocol)>>)->impl IntoView{
     let is_xray=matches!(proto,Protocol::Vless|Protocol::Vmess|Protocol::Trojan|Protocol::Shadowsocks|Protocol::Socks|Protocol::Http);
-    let links=matches!(proto,Protocol::Mtproto|Protocol::Sudoku|Protocol::Tuic|Protocol::Hysteria2);
+    let links=matches!(proto,Protocol::Vless|Protocol::Mtproto|Protocol::Sudoku|Protocol::Tuic|Protocol::Hysteria2);
     let qr=links||matches!(proto,Protocol::Wireguard|Protocol::Amneziawg);
     let needs_port=is_xray||matches!(proto,Protocol::Sudoku|Protocol::Tuic|Protocol::Hysteria2);
     let host=RwSignal::new(String::new());

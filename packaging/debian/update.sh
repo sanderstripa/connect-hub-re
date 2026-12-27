@@ -194,7 +194,7 @@ if ((primary_xray)); then primary_units+=(xray); fi
 if ((primary_sudoku)); then primary_units+=(sudoku); fi
 if ((primary_mtproto)); then primary_units+=(mtproto); fi
 if ((!advanced_platform)); then
-    [[ $origin == "http://127.0.0.1:$port" && -z $panel_dropins &&
+    [[ -z $panel_dropins &&
         $private_mode$hy2$tuic$worker_mode$tuic_worker$vless$trojan$vmess$urls$grpc == 0000000000 &&
         $engine == "$primary_xray" ]] ||
         die "only standard isolated candidate upgrades are supported on this platform"
@@ -519,10 +519,11 @@ if [[ $origin == "http://127.0.0.1:$port" ]]; then
         [[ -z $panel_dropins ]] || die "нестандартная настройка локальной службы"
     fi
 elif [[ $origin =~ ^https://([a-z0-9.-]+):([1-9][0-9]{3,4})$ ]]; then
-    ((hy2 == 0 && tuic == 0)) || die "совместное обновление локальных управляемых ядер и HTTPS пока не поддерживается"
-    ((${#primary_units[@]} == 0)) || die "dedicated primary HTTPS upgrade is not supported"
-    https=1
     host=${BASH_REMATCH[1]} public_port=${BASH_REMATCH[2]}
+    ((hy2 == 0 && tuic == 0)) || die "совместное обновление локальных управляемых ядер и HTTPS пока не поддерживается"
+    ((primary_xray == 0 || (vless == 0 && trojan == 0 && vmess == 0))) || die "dedicated Xray conflicts with published legacy edge"
+    primary_idle || die "stop all dedicated primary cores before HTTPS update"
+    https=1
     [[ ${#host} -le 253 && $host =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] &&
         ((public_port >= 1024 && public_port <= 65535 && public_port != port)) ||
         die "некорректный управляемый адрес HTTPS"
@@ -547,7 +548,7 @@ elif [[ $origin =~ ^https://([a-z0-9.-]+):([1-9][0-9]{3,4})$ ]]; then
         # renderer needs the trusted flag only when ACME is off.
         trusted=$((1-acme))
     else
-        [[ $engine$vless$trojan$vmess$worker_mode == 00000 && -z $panel_dropins && $acme == 0 ]] ||
+        [[ $engine == "$primary_xray" && $vless$trojan$vmess$worker_mode == 0000 && -z $panel_dropins && $acme == 0 ]] ||
             die "нестандартная конфигурация сетевых компонентов"
     fi
     # Upgrades preserve the exact installed frontend. Recognize only the
