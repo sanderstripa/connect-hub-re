@@ -10,7 +10,7 @@ const SOCKET:&str="/var/lib/connect-hub-re/core-update.sock";
 pub(crate) const BINARY:&str="/usr/lib/connect-hub-re/xray";
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(tag="action",rename_all="snake_case",deny_unknown_fields)]
-pub(crate) enum Request { Status, Validate { candidate:PathBuf }, Restart }
+pub(crate) enum Request { Status {}, Validate { candidate:PathBuf }, Restart {} }
 type Reply=Result<RuntimeStatus,String>;
 fn directory()->Result<crate::local_worker::Account,String>{
     let panel=account("connect-hub-re")?;
@@ -79,9 +79,9 @@ pub(crate) async fn call(request:Request)->Result<RuntimeStatus,String>{
 pub enum ControlAction { Status, Validate, Restart }
 pub async fn control(action:ControlAction,candidate_path:Option<PathBuf>)->anyhow::Result<()>{
     let request=match (action,candidate_path){
-        (ControlAction::Status,None)=>Request::Status,
+        (ControlAction::Status,None)=>Request::Status {},
         (ControlAction::Validate,Some(candidate))=>Request::Validate{candidate},
-        (ControlAction::Restart,None)=>Request::Restart,
+        (ControlAction::Restart,None)=>Request::Restart {},
         _=>anyhow::bail!("invalid Xray control arguments"),
     };
     let status=call(request).await.map_err(anyhow::Error::msg)?;

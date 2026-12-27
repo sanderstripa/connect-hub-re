@@ -1687,12 +1687,12 @@ pub async fn start_published_update(state:&Arc<AppState>)->anyhow::Result<()>{
             let _lease=state.configuration.write().await;
             let mut engine=state.runtime.xray.lock().await;
             use crate::published_update::Request::*;
-            let restart=matches!(request,Restart);
+            let restart=matches!(request,Restart {});
             let result=match request{
-                Status=>Ok(engine.status()),
+                Status {}=>Ok(engine.status()),
                 Validate{candidate}=>if !crate::primary_worker::maintenance(){Err("core maintenance is not locked".into())}
                     else{engine.validate_core_update(&state.db,candidate).await},
-                Restart=>if !crate::primary_worker::maintenance(){Err("core maintenance is not locked".into())}
+                Restart {}=>if !crate::primary_worker::maintenance(){Err("core maintenance is not locked".into())}
                     else{engine.action(&state.db,RuntimeAction::Restart).await},
             };
             let watch=restart.then(||engine.expiry_watch()).flatten();
