@@ -128,7 +128,7 @@ enum Reply {
 
 fn allowed(kind: Kind, rows: &Rows) -> bool {
     !rows.is_empty()
-        && rows.len() <= if kind == Kind::Xray { 128 } else { 1 }
+        && rows.len() <= crate::listener_state::MAX_LISTENERS
         && rows.iter().all(|(r, c)| {
             r.config.enabled
                 && kind.owns(r.config.protocol)
@@ -559,11 +559,7 @@ impl Supervisor {
         }
         if pruned {
             if retained.is_empty() {
-                if self.journal.save(None).is_err() {
-                    self.journal_failed = true;
-                    return;
-                }
-                self.intent = None;
+                if self.durable_stop().await.is_err() { return; }
                 self.recovery_requires_confirmation = true;
                 self.event(4, "No automatic recovery: all previously active timed credentials are expired or time is unverified");
                 return;
@@ -601,7 +597,7 @@ impl Supervisor {
         self.intent = Some(intent.clone());
         self.next_retry = Instant::now() + Duration::from_secs(10 * u64::from(intent.attempts));
         let records: Vec<_> = intent.rows.iter().map(|(record,_)| record.clone()).collect();
-        if crate::ports::check_activation(&records, None).is_err() {
+        if crate::ports::check_activation(&records, (observed.active_connections>0).then(euid)).is_err() {
             self.event(4, "Dedicated engine recovery blocked by observed port conflict");
             return;
         }
@@ -668,7 +664,7 @@ impl Supervisor {
                 }
                 self.engine.action(&rows,policy.as_ref(),RuntimeAction::Validate).await?;
                 let records:Vec<_>=rows.iter().map(|(record,_)|record.clone()).collect();
-                let replacing_uid=(self.engine.status().phase==RuntimePhase::Running).then(euid);
+                let replacing_uid=(self.engine.status().active_connections>0).then(euid);
                 crate::ports::check_activation(&records,replacing_uid)?;
                 Ok(Reply::Status(self.status()))
             }
@@ -713,8 +709,7 @@ impl Supervisor {
                     .action(&rows, policy.as_ref(), RuntimeAction::Validate)
                     .await?;
                 let records: Vec<_> = rows.iter().map(|(record,_)| record.clone()).collect();
-                let replacing_uid = (matches!(action, RuntimeAction::Restart) &&
-                    self.engine.status().phase == RuntimePhase::Running).then(euid);
+                let replacing_uid = (self.engine.status().active_connections>0).then(euid);
                 crate::ports::check_activation(&records, replacing_uid)?;
                 let desired_fingerprint = fingerprint(self.kind, &rows, policy.as_ref(), self.publication.as_ref())?;
                 let previous = self.intent.clone().filter(|old| {

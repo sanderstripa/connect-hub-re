@@ -286,11 +286,12 @@ async fn real_xhttp_and_websocket_traffic() {
 #[ignore = "requires a verified external Xray core and OpenSSL"]
 async fn real_tls_and_reality_traffic_with_local_certificate() {
     for transport in std::iter::once(json!({"network":"raw"})).chain(["auto","packet-up","stream-up","stream-one"].into_iter().map(|mode|json!({"network":"xhttp","path":"/secure","mode":mode}))) {
-        secure_transport(transport).await;
+        secure_transport(transport,"h2").await;
     }
-    secure_transport(json!({"network":"xhttp","path":"/secure","mode":"packet-up","extra":{"xPaddingBytes":"100-1000","xmux":{"maxConnections":3}}})).await;
+    secure_transport(json!({"network":"xhttp","path":"/secure","mode":"packet-up","extra":{"xPaddingBytes":"100-1000","xmux":{"maxConnections":3}}}),"h2").await;
+    secure_transport(json!({"network":"xhttp","path":"/secure","mode":"stream-one"}),"h3").await;
 }
-async fn secure_transport(transport:Value) {
+async fn secure_transport(transport:Value,alpn:&str) {
     let binary=binary();
     let dir=tempfile::tempdir().unwrap();
     let key=dir.path().join("key.pem");
@@ -305,7 +306,7 @@ async fn secure_transport(transport:Value) {
     let private=std::fs::read_to_string(&key).unwrap();
     let id=json!({"id":"93640058-3f65-43d9-820f-668c361d3055"});
     let port=free_port();
-    let (mut record,account)=records_with(port,Protocol::Vless,id.clone(),json!({"transport":transport.clone(),"security":{"type":"tls","certificate":cert.lines().collect::<Vec<_>>(),"key":private.lines().collect::<Vec<_>>(),"alpn":["h2"]}}));
+    let (mut record,account)=records_with(port,Protocol::Vless,id.clone(),json!({"transport":transport.clone(),"security":{"type":"tls","certificate":cert.lines().collect::<Vec<_>>(),"key":private.lines().collect::<Vec<_>>(),"alpn":[alpn]}}));
     if transport["network"]=="xhttp"{record.config.listen="0.0.0.0".parse().unwrap();record.config.settings["public_listener"]=json!(true);}
     let mut tls=xray::render_local(&[(record.clone(),vec![account.clone()])],0).unwrap();
     let (echo,task)=target().await;
@@ -323,6 +324,7 @@ async fn secure_transport(transport:Value) {
     task.await.unwrap();
     client.stop().await.unwrap();
     process.stop().await.unwrap();
+    if alpn=="h3"{return;}
     // Fixed synthetic X25519 bytes, not a production private key. The fallback
     // target stays on the loopback, and no external network request is made.
     let target_port=free_port();

@@ -107,7 +107,7 @@ fn XrayControls(raw:RwSignal<String>,method:bool,#[prop(default=false)]primary_o
                 };update(raw,"/security",Some(security));
             }><option value="none" disabled=primary_only>"Нет"</option><option value="tls">"TLS"</option><option value="reality">"REALITY"</option></select></label>
             {move||match security.get().as_str(){
-                "tls"=>view!{<List raw path="/security/certificate" label="Сертификат (PEM)" lines=true/><List raw path="/security/key" label="Закрытый ключ (PEM)" lines=true/><List raw path="/security/alpn" label="ALPN"/>}.into_any(),
+                "tls"=>view!{<List raw path="/security/certificate" label="Сертификат (PEM)" lines=true/><List raw path="/security/key" label="Закрытый ключ (PEM)" lines=true/><List raw path="/security/alpn" label="ALPN (h3 = XHTTP / UDP, отдельно)"/>}.into_any(),
                 "reality"=>view!{<Text raw path="/security/target" label="Target"/><List raw path="/security/server_names" label="SNI / Server names"/><Text raw path="/security/private_key" label="Закрытый ключ" secret=true/><List raw path="/security/short_ids" label="Short ID"/><Number raw path="/security/max_time_diff" label="Макс. разница времени" default="0"/>}.into_any(),
                 _=>view!{}.into_any(),
             }}

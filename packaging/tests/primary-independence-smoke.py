@@ -233,10 +233,25 @@ os.execv(real,[real,*args])
     assert_running("sudoku","mtproto")
     for kind in kinds: assert runtime(kind,"stop")["phase"]=="stopped"
     # Retain exact checkpoint location across explicit managed restarts.
-    assert (Path("/var/lib")/f"{name}-sudoku"/"server.config.json").is_file()
+    assert (Path("/var/lib")/f"{name}-sudoku"/f'listener-{records["sudoku"][0]["id"]}'/"server.config.json").is_file()
     for kind in ("sudoku","mtproto"):
         assert runtime(kind,"start")["phase"]=="running"
         assert runtime(kind,"stop")["phase"]=="stopped"
+    # A second listener uses its own native configuration and quota directory.
+    other_sudoku=request("/api/v1/runtime/sudoku/keys",{})
+    other_mtproto=request("/api/v1/runtime/mtproto/secret",{})
+    additional={}
+    for kind,port,listen,opts,credentials in (
+        ("sudoku",24454,"::",{"master_public_key":other_sudoku["master_public_key"],"httpmask":{"mode":"off"}},{"key":other_sudoku["client_private_key"]}),
+        ("mtproto",24455,"127.0.0.1",{"fake_tls_domain":"example.test"},{"secret":other_mtproto["secret"]}),
+    ):
+        r=request("/api/v1/connections",{"name":kind+" second","protocol":kind,"listen":listen,"port":port,"enabled":True,"settings":opts})
+        c=request(f'/api/v1/connections/{r["id"]}/clients',{"name":"second","enabled":True,"credentials":credentials,"quota_bytes":1_000_000_000})
+        assert runtime(kind,"start")["active_connections"]==2
+        assert (Path("/var/lib")/f"{name}-{kind}"/f'listener-{r["id"]}').is_dir()
+        assert runtime(kind,"stop")["phase"]=="stopped"
+        additional[kind]=(r,c)
+    # Keep both Sudoku listeners active during expiry recovery below.
     # A timed Sudoku key is removed by a supervised process deadline,
     # including existing traffic, without an operator-requested restart.
     sudoku_record=records["sudoku"][0]
@@ -245,9 +260,9 @@ os.execv(real,[real,*args])
     expiry=int(time.time())+15
     timed=request(f'/api/v1/connections/{sudoku_record["id"]}/clients',
         {"name":"expiry fixture","enabled":True,"expires_at":expiry,"credentials":{"key":timed_key}})
-    assert runtime("sudoku","start")["phase"]=="running"
+    assert runtime("sudoku","start")["active_connections"]==2
     assert any(row["name"]==timed["id"] for row in request("/api/v1/runtime/sudoku/users")["users"])
-    wait_for(lambda:runtime("sudoku")["phase"]=="running" and
+    wait_for(lambda:runtime("sudoku")["phase"]=="running" and runtime("sudoku")["active_connections"]==2 and
         all(row["name"]!=timed["id"] for row in request("/api/v1/runtime/sudoku/users")["users"]),
         "Sudoku deadline removes only the expired device",timeout=35)
     assert any(row["name"]==records["sudoku"][1]["id"] for row in request("/api/v1/runtime/sudoku/users")["users"])

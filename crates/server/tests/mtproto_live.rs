@@ -376,22 +376,34 @@ async fn real_web_listener_decoy_and_link(){
     let (upstream,upstream_task)=socks_fixture().await;
     let r:Connection=post(&app,"/api/v1/connections",&cookie,json!({"name":"Telegram WEB","protocol":"mtproto","listen":"127.0.0.1","port":port,"enabled":true,"settings":{"socks5_upstream":upstream,"web":{"host":"proxy.example.test","public_addr":"203.0.113.10:443","base_path":"telegram/web","decoy":addr,"carrier":"https"}}})).await;
     let c:Client=post(&app,&format!("/api/v1/connections/{}/clients",r.id),&cookie,json!({"name":"web","enabled":true,"credentials":{"secret":"0123456789abcdef0123456789abcdef"}})).await;
+    let mut fake_port=free_port();while fake_port==port{fake_port=free_port();}
+    let fake:Connection=post(&app,"/api/v1/connections",&cookie,json!({"name":"Telegram FakeTLS","protocol":"mtproto","listen":"127.0.0.1","port":fake_port,"enabled":true,"settings":{"socks5_upstream":upstream,"fake_tls_domain":"example.test"}})).await;
+    let fake_client:Client=post(&app,&format!("/api/v1/connections/{}/clients",fake.id),&cookie,json!({"name":"FakeTLS client","enabled":true,"credentials":{"secret":"abcdef0123456789abcdef0123456789"}})).await;
+    let fake_secret=hex::decode("abcdef0123456789abcdef0123456789").unwrap();
     let p:MtprotoProfile=post(&app,&format!("/api/v1/connections/{}/clients/{}/mtproto-profile",r.id,c.id),&cookie,json!({"server_host":"proxy.example.test"})).await;
     assert!(p.link.starts_with("tg://webproxy?server=proxy.example.test%2Ftelegram%2Fweb&secret="));
     let status:RuntimeStatus=post(&app,"/api/v1/runtime/mtproto",&cookie,json!("start")).await;
-    assert_eq!(status.phase,RuntimePhase::Running);
+    assert_eq!((status.phase,status.active_connections),(RuntimePhase::Running,2));
+    assert!(relay(fake_port,&fake_secret).await,"independent FakeTLS listener failed");
+    assert!(!authenticate(fake_port,&hex::decode("0123456789abcdef0123456789abcdef").unwrap()).await,"WEB key was accepted on another listener");
     let mut s=TcpStream::connect(("127.0.0.1",port)).await.unwrap();
     s.write_all(b"GET /telegram/web/ HTTP/1.1\r\nHost: proxy.example.test\r\nX-Forwarded-For: 198.51.100.12\r\nConnection: close\r\n\r\n").await.unwrap();
     let mut response=Vec::new();
     timeout(Duration::from_secs(8),s.read_to_end(&mut response)).await.unwrap().unwrap();
     assert!(String::from_utf8_lossy(&response).contains("WEB-DECO"));
     web_relay(port,&hex::decode("0123456789abcdef0123456789abcdef").unwrap(),"https").await;
-    let _:RuntimeStatus=post(&app,"/api/v1/runtime/mtproto",&cookie,json!("stop")).await;
+    let stats:Vec<MtprotoUserStats>=parse(call(&app,"GET","/api/v1/runtime/mtproto/users",Some(&cookie),None,None).await).await;
+    assert_eq!(stats.len(),2);
+    assert!(stats.iter().any(|u|u.client_id==c.id)&&stats.iter().any(|u|u.client_id==fake_client.id));
+    let stopped:RuntimeStatus=post(&app,"/api/v1/runtime/mtproto",&cookie,json!("stop")).await;
+    assert_eq!(stopped.active_connections,0);
+    assert!(TcpStream::connect(("127.0.0.1",fake_port)).await.is_err());
     for carrier in ["https-lanes","websocket","websocket-lanes"]{
         let mut draft=r.config.clone();draft.settings["web"]["carrier"]=json!(carrier);
         let _:Connection=parse(call(&app,"PUT",&format!("/api/v1/connections/{}",r.id),Some(&cookie),Some(ORIGIN),Some(serde_json::to_value(draft).unwrap())).await).await;
         let status:RuntimeStatus=post(&app,"/api/v1/runtime/mtproto",&cookie,json!("start")).await;
-        assert_eq!(status.phase,RuntimePhase::Running);
+        assert_eq!((status.phase,status.active_connections),(RuntimePhase::Running,2));
+        assert!(relay(fake_port,&fake_secret).await);
         web_relay(port,&hex::decode("0123456789abcdef0123456789abcdef").unwrap(),carrier).await;
         let _:RuntimeStatus=post(&app,"/api/v1/runtime/mtproto",&cookie,json!("stop")).await;
     }

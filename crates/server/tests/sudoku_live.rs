@@ -231,3 +231,50 @@ async fn real_sudoku_keys_profiles_whitelist_stats_and_process_lifecycle(){
         echo.abort();udp_task.abort();rules.abort();
     }).await.unwrap()
 }
+
+#[tokio::test]
+#[ignore="requires verified Sudoku core in isolated network namespace"]
+async fn simultaneous_sudoku_listeners_keep_keys_and_statistics_separate(){
+    let binary=PathBuf::from(std::env::var_os("CONNECT_HUB_SUDOKU_TEST_BINARY").unwrap());
+    let directory=tempfile::tempdir().unwrap();
+    let db=data::open(&directory.path().join("db.sqlite")).await.unwrap();
+    auth::create_admin(&db,"admin",PASSWORD.into()).await.unwrap();
+    let app=http::router(http::AppState::with_engines(db,ORIGIN.into(),None,Some(binary.clone()),true).await.unwrap(),None);
+    let cookie=login(&app).await;
+    let (rule_addr,rules)=fixture_rules().await;
+    let (target,echo)=echo().await;
+    let first=free_port();let mut second=free_port();while first==second{second=free_port();}
+    let mut clients=Vec::new();
+    for (n,port) in [first,second].into_iter().enumerate(){
+        let keys:SudokuKeys=parse(write(&app,"/api/v1/runtime/sudoku/keys",&cookie,json!(null)).await,StatusCode::OK).await;
+        let record:Connection=parse(write(&app,"/api/v1/connections",&cookie,json!({"name":format!("listener-{n}"),"protocol":"sudoku","listen":"::","port":port,"enabled":true,"settings":{"master_public_key":keys.master_public_key,"httpmask":{"mode":"off"}}})).await,StatusCode::CREATED).await;
+        let path=format!("/api/v1/connections/{}/clients",record.id);
+        let client:Client=parse(write(&app,&path,&cookie,json!({"name":format!("client-{n}"),"enabled":true,"credentials":{"key":keys.client_private_key}})).await,StatusCode::CREATED).await;
+        clients.push((record,client));
+    }
+    let runtime="/api/v1/runtime/sudoku";
+    let started:RuntimeStatus=parse(write(&app,runtime,&cookie,json!("start")).await,StatusCode::OK).await;
+    assert_eq!((started.phase,started.active_connections),(RuntimePhase::Running,2));
+    let mut configs=Vec::new();
+    for (n,(record,client)) in clients.iter().enumerate(){
+        let port=free_port();
+        let profile:SudokuProfile=parse(write(&app,&format!("/api/v1/connections/{}/clients/{}/sudoku-profile",record.id,client.id),&cookie,json!({"server_address":format!("127.0.0.1:{}",record.config.port),"local_port":port})).await,StatusCode::OK).await;
+        let mut config=profile.config;
+        config["rule_urls"]=json!([format!("!http://{rule_addr}/fixture.list")]);
+        let mut core=run_client(&binary,&config,&directory,&format!("multi-{n}.json")).await;
+        timeout(Duration::from_secs(15),relay(port,target)).await.unwrap().unwrap();
+        core.kill().await.unwrap();
+        configs.push(config);
+    }
+    let stats:SudokuStats=parse(call(&app,"GET","/api/v1/runtime/sudoku/users",Some(&cookie),None,None).await,StatusCode::OK).await;
+    assert_eq!(stats.count,2);
+    assert!(clients.iter().all(|(_,c)|stats.users.iter().any(|u|u.name==c.id)));
+    let port=free_port();configs[0]["local_port"]=json!(port);configs[0]["server_address"]=json!(format!("127.0.0.1:{second}"));
+    let mut wrong=run_client(&binary,&configs[0],&directory,"wrong-listener.json").await;
+    assert!(!matches!(timeout(Duration::from_secs(5),relay(port,target)).await,Ok(Ok(()))));
+    wrong.kill().await.unwrap();
+    let stopped:RuntimeStatus=parse(write(&app,runtime,&cookie,json!("stop")).await,StatusCode::OK).await;
+    assert_eq!((stopped.phase,stopped.active_connections),(RuntimePhase::Stopped,0));
+    for port in [first,second]{assert!(TcpStream::connect(("127.0.0.1",port)).await.is_err());}
+    rules.abort();echo.abort();
+}

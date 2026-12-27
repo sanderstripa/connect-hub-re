@@ -48,7 +48,7 @@ pub enum EngineError {
     Rejected,
     #[error("engine process exited during startup")]
     Startup,
-    #[error("engine did not establish all expected owned TCP listeners")]
+    #[error("engine did not establish all expected owned TCP/UDP listeners")]
     ListenerReadiness,
     #[error("the client expiry deadline is out of range")]
     Deadline,
@@ -728,11 +728,16 @@ mod tests {
         let (_, cutoff) = direct_xhttp_plan(&rows, 20).unwrap();
         assert_eq!(cutoff, Some(25));
         let mut advanced=r.clone();
-        advanced.config.settings["transport"]["extra"]=json!({"xPaddingBytes":"100-1000","xmux":{"maxConnections":3},"serverMaxHeaderBytes":32768});
+        advanced.config.settings["transport"]["extra"]=json!({"xPaddingBytes":"100-1000","xmux":{"maxConnections":3},"serverMaxHeaderBytes":32768,"h2Params":{"MaxConcurrentStreams":128}});
         let profile=client_profile(&advanced,&users,&users[0],"example.com",1080,None,20).unwrap();
         let extra=&profile["outbounds"][0]["streamSettings"]["xhttpSettings"]["extra"];
         assert_eq!(extra["xPaddingBytes"],"100-1000");
         assert!(extra.get("serverMaxHeaderBytes").is_none());
+        assert!(extra.get("h2Params").is_none());
+        assert_eq!(direct_xhttp_plan(&[(advanced.clone(),users.clone())],20).unwrap().0["inbounds"][0]["streamSettings"]["xhttpSettings"]["extra"]["h2Params"]["MaxConcurrentStreams"],128);
+        advanced.config.settings["transport"]["extra"]["h2Params"]["PermitProhibitedCipherSuites"]=json!(true);
+        assert!(xhttp_share(&advanced,&users,&users[0],"example.com",None,20).is_err());
+        advanced.config.settings["transport"]["extra"]["h2Params"].as_object_mut().unwrap().remove("PermitProhibitedCipherSuites");
         assert!(xhttp_share(&advanced,&users,&users[0],"example.com",None,20).unwrap().contains("&extra="));
         advanced.config.settings["transport"]["extra"]["downloadSettings"]=json!({"security":"none"});
         assert!(xhttp_share(&advanced,&users,&users[0],"example.com",None,20).is_err());

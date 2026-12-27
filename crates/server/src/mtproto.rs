@@ -299,7 +299,7 @@ impl Running {
 }
 pub struct MtprotoRuntime {
     binary:Option<PathBuf>,
-    active:Option<Running>,
+    active:Vec<Running>,
     quota_state:Option<PathBuf>,
     status:RuntimeStatus,
     #[cfg(target_os="linux")]
@@ -308,7 +308,7 @@ pub struct MtprotoRuntime {
 impl MtprotoRuntime {
     pub fn new(binary:Option<PathBuf>)->Self{
         let phase=if binary.is_some(){RuntimePhase::Stopped}else{RuntimePhase::NotConfigured};
-        Self{binary,active:None,quota_state:None,#[cfg(target_os="linux")] worker:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
+        Self{binary,active:Vec::new(),quota_state:None,#[cfg(target_os="linux")] worker:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
     }
     #[cfg(target_os="linux")]
     pub(crate) fn with_quota_state(mut self,path:PathBuf)->Self {self.quota_state=Some(path);self}
@@ -316,15 +316,19 @@ impl MtprotoRuntime {
         self.status=RuntimeStatus{phase,active_connections:0,started_at:None,message};
     }
     pub fn status(&mut self)->RuntimeStatus{
-        if self.active.as_mut().is_some_and(|a|a.child.try_wait().map_or(true,|v|v.is_some())){
-            self.active=None;self.clear(RuntimePhase::Failed,Some("Telemt process exited".into()));
+        let before=self.active.len();
+        self.active.retain_mut(|a|a.child.try_wait().is_ok_and(|v|v.is_none()));
+        if self.active.len()!=before{
+            self.status.phase=RuntimePhase::Failed;
+            self.status.active_connections=self.active.len();
+            self.status.message=Some("One or more Telemt listeners exited".into());
         }
         self.status.clone()
     }
     pub fn running(&mut self)->bool{self.status().phase==RuntimePhase::Running}
     #[cfg(target_os="linux")]
     pub(crate) async fn attach_worker(&mut self)->Result<()> {
-        if self.active.is_some(){return Err("cannot attach worker while running".into());}
+        if !self.active.is_empty(){return Err("cannot attach worker while running".into());}
         self.worker=Some(crate::primary_worker::WorkerClient::connect(crate::primary_worker::Kind::Mtproto, self.binary.as_deref().ok_or("worker executable not configured")?, None, false).await?);
         Ok(())
     }
@@ -350,8 +354,13 @@ impl MtprotoRuntime {
         #[cfg(target_os="linux")]
         if let Some(worker)=&self.worker{return worker.mtproto_stats().await;}
         self.status();
-        let a=self.active.as_ref().ok_or("MTProto is not running")?;
-        parse_stats(api(a.port,&a.token,"/v1/users").await?)
+        if self.active.is_empty(){return Err("MTProto is not running".into());}
+        let mut tasks=tokio::task::JoinSet::new();
+        for a in &self.active{let port=a.port;let token=a.token.clone();tasks.spawn(async move{parse_stats(api(port,&token,"/v1/users").await?)});}
+        let mut stats=Vec::new();
+        while let Some(result)=tasks.join_next().await{stats.extend(result.map_err(|_|"MTProto stats task failed")??);}
+        stats.sort_by(|a,b|a.client_id.cmp(&b.client_id));
+        Ok(stats)
     }
     pub async fn action(&mut self,db:&Store,action:RuntimeAction)->Result<RuntimeStatus>{
         #[cfg(target_os="linux")]
@@ -359,33 +368,51 @@ impl MtprotoRuntime {
         let rows=if matches!(action,RuntimeAction::Stop){vec![]}else{crate::data::runtime_snapshot(db).await.map_err(|_|"could not read MTProto configuration")?};
         self.action_with_rows(&rows,action).await
     }
+    async fn stop_all(&mut self)->Result<()>{
+        let mut tasks=tokio::task::JoinSet::new();
+        for mut active in std::mem::take(&mut self.active){tasks.spawn(async move{active.stop().await});}
+        let mut failed=false;
+        while let Some(result)=tasks.join_next().await{failed|=!matches!(result,Ok(Ok(())));}
+        if failed{self.clear(RuntimePhase::Failed,Some("MTProto graceful shutdown failed".into()));return Err("MTProto quota checkpoint not confirmed".into());}
+        self.clear(RuntimePhase::Stopped,None);Ok(())
+    }
     pub(crate) async fn action_with_rows(&mut self,rows:&[(Connection,Vec<Client>)],action:RuntimeAction)->Result<RuntimeStatus>{
         self.status();
         let bin=self.binary.clone().ok_or("Telemt executable not configured")?;
-        if matches!(action,RuntimeAction::Stop){
-            if let Some(a)=self.active.as_mut(){a.stop().await?;}
-            self.active=None;self.clear(RuntimePhase::Stopped,None);return Ok(self.status());
-        }
+        if matches!(action,RuntimeAction::Stop){self.stop_all().await?;return Ok(self.status());}
         let bin=binary(&bin)?;
         if matches!(action,RuntimeAction::Start)&&self.running(){return Err("MTProto already running".into());}
-        let mut selected=rows.iter().filter(|(c,_)|c.config.enabled&&c.config.protocol==Protocol::Mtproto);
-        let (record,clients)=selected.next().ok_or("no enabled MTProto connection")?;
-        if selected.next().is_some(){return Err("this milestone supports one enabled MTProto connection".into());}
-        if rows.iter().any(|(c,_)|c.id!=record.id&&c.config.enabled&&c.config.port==record.config.port){return Err("MTProto port conflicts with another enabled connection".into());}
-        // Validation here checks the Rust adapter and executable path only.
-        // Telemt has no standalone dry-run config command in this integration.
-        let candidate_port=if record.config.port==1{2}else{1};
-        render_with_state(record,clients,crate::now(),candidate_port,"validation-only",self.quota_state.as_deref())?;
+        let selected:Vec<_>=rows.iter().filter(|(c,_)|c.config.enabled&&c.config.protocol==Protocol::Mtproto).collect();
+        if selected.is_empty()||selected.len()>crate::listener_state::MAX_LISTENERS{return Err("invalid number of MTProto listeners".into());}
+        let mut ids=HashSet::new();
+        let mut candidates=Vec::new();
+        for (record,clients) in selected{
+            if !ids.insert(&record.id)||rows.iter().any(|(c,_)|c.id!=record.id&&c.config.enabled&&c.config.port==record.config.port){return Err("MTProto port or identity conflicts with another enabled connection".into());}
+            let quota=self.quota_state.as_ref().map(|p|{
+                let root=p.parent().ok_or("invalid MTProto state root")?;
+                Ok::<_,String>(crate::listener_state::connection_directory(root,&record.id,!matches!(action,RuntimeAction::Validate))?.join("quota-state.json"))
+            }).transpose()?;
+            let candidate_port=if record.config.port==1{2}else{1};
+            render_with_state(record,clients,crate::now(),candidate_port,"validation-only",quota.as_deref())?;
+            candidates.push((record.clone(),clients.clone(),quota));
+        }
         if matches!(action,RuntimeAction::Validate){
             let mut observed=self.status();observed.message=Some("Rust settings validated; Telemt acceptance requires actual startup".into());return Ok(observed);
         }
-        if let Some(a)=self.active.as_mut(){a.stop().await?;}
-        self.active=None;self.clear(RuntimePhase::Stopped,None);
-        match Running::start(&bin,record,clients,self.quota_state.as_deref()).await{
-            Ok(a)=>{self.active=Some(a);self.status=RuntimeStatus{phase:RuntimePhase::Running,active_connections:1,started_at:Some(crate::now()),message:Some("Local listener and controller verified; Telegram reachability not verified".into())};Ok(self.status())}
-            Err(e)=>{self.clear(RuntimePhase::Failed,Some(e.clone()));Err(e)}
+        self.stop_all().await?;
+        let mut tasks=tokio::task::JoinSet::new();
+        for (record,clients,quota) in candidates{let bin=bin.clone();tasks.spawn(async move{Running::start(&bin,&record,&clients,quota.as_deref()).await});}
+        let mut error=None;
+        while let Some(result)=tasks.join_next().await{
+            match result{Ok(Ok(a))=>self.active.push(a),Ok(Err(e))=>{error.get_or_insert(e);},Err(_)=>{error.get_or_insert("MTProto startup task failed".into());}}
         }
+        if let Some(error)=error{
+            let _=self.stop_all().await;self.clear(RuntimePhase::Failed,Some(error.clone()));return Err(error);
+        }
+        self.status=RuntimeStatus{phase:RuntimePhase::Running,active_connections:self.active.len(),started_at:Some(crate::now()),message:Some("Local listeners and controllers verified; Telegram reachability not verified".into())};
+        Ok(self.status())
     }
+
 }
 
 #[cfg(test)]

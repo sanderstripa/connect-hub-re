@@ -408,7 +408,7 @@ async fn graceful_stop(child:&mut Child)->Result<()>{
 pub struct SudokuRuntime{
     bin:Option<PathBuf>,
     allow_wildcard:bool,
-    active:Option<Running>,
+    active:Vec<Running>,
     state_dir:Option<PathBuf>,
     clock:ExpiryClock,
     status:RuntimeStatus,
@@ -418,7 +418,7 @@ pub struct SudokuRuntime{
 impl SudokuRuntime{
     pub fn new(bin:Option<PathBuf>,allow_wildcard:bool)->Self{
         let phase=if bin.is_some(){RuntimePhase::Stopped}else{RuntimePhase::NotConfigured};
-        Self{bin,allow_wildcard,active:None,state_dir:None,clock:ExpiryClock::new(),#[cfg(target_os="linux")] worker:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
+        Self{bin,allow_wildcard,active:Vec::new(),state_dir:None,clock:ExpiryClock::new(),#[cfg(target_os="linux")] worker:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
     }
     #[cfg(target_os="linux")]
     pub(crate) fn with_state_dir(mut self,path:PathBuf)->Self{self.state_dir=Some(path);self}
@@ -427,14 +427,17 @@ impl SudokuRuntime{
     }
     pub fn binary(&self)->Result<PathBuf>{self.bin.clone().ok_or("Sudoku executable is not configured".into())}
     pub fn status(&mut self)->RuntimeStatus{
-        if let Some(reason)=self.active.as_ref().and_then(Running::observed_end){
-            let ended=self.active.take();
-            if reason==End::Expired{
-                if let Some(cutoff)=ended.as_ref().and_then(|a|a.cutoff){self.clock.record_cutoff(cutoff);}
-                self.clear(RuntimePhase::Stopped,Some("engine stopped at client expiry".into()));
-            }else{
-                self.clear(RuntimePhase::Failed,Some("Sudoku process exited or shutdown failed".into()));
-            }
+        let mut cutoff=None;let mut failed=false;let mut expired=false;
+        self.active.retain(|a|match a.observed_end(){
+            None=>true,
+            Some(End::Expired)=>{expired=true;cutoff=cutoff.max(a.cutoff);false},
+            Some(_)=>{failed=true;false},
+        });
+        if let Some(t)=cutoff{self.clock.record_cutoff(t);}
+        if expired||failed{
+            self.status.active_connections=self.active.len();
+            self.status.phase=if failed{RuntimePhase::Failed}else{RuntimePhase::Stopped};
+            self.status.message=Some(if expired{"engine stopped at client expiry"}else{"Sudoku process exited or shutdown failed"}.into());
         }
         self.status.clone()
     }
@@ -442,7 +445,7 @@ impl SudokuRuntime{
     pub fn running(&mut self)->bool{self.status().phase==RuntimePhase::Running}
     #[cfg(target_os="linux")]
     pub(crate) async fn attach_worker(&mut self)->Result<()> {
-        if self.active.is_some(){return Err("cannot attach worker while running".into());}
+        if !self.active.is_empty(){return Err("cannot attach worker while running".into());}
         self.worker=Some(crate::primary_worker::WorkerClient::connect(crate::primary_worker::Kind::Sudoku, self.bin.as_deref().ok_or("worker executable not configured")?, None, self.allow_wildcard).await?);
         Ok(())
     }
@@ -468,9 +471,19 @@ impl SudokuRuntime{
         #[cfg(target_os="linux")]
         if let Some(worker)=&self.worker{return worker.sudoku_stats().await;}
         self.status();
-        let active=self.active.as_ref().ok_or("Sudoku is not running")?;
-        let value=controller_json(active.controller_port,&active.token,"/users").await?;
-        serde_json::from_value(value).map_err(|_|"invalid Sudoku user statistics".into())
+        if self.active.is_empty(){return Err("Sudoku is not running".into());}
+        let mut tasks=tokio::task::JoinSet::new();
+        for active in &self.active{let port=active.controller_port;let token=active.token.clone();tasks.spawn(async move{
+            let value=controller_json(port,&token,"/users").await?;
+            serde_json::from_value::<SudokuStats>(value).map_err(|_|"invalid Sudoku user statistics".to_owned())
+        });}
+        let mut total=SudokuStats{count:0,active:0,up:0,down:0,users:Vec::new()};
+        while let Some(result)=tasks.join_next().await{
+            let row=result.map_err(|_|"Sudoku stats task failed")??;
+            total.count=total.count.saturating_add(row.count);total.active=total.active.saturating_add(row.active);
+            total.up=total.up.saturating_add(row.up);total.down=total.down.saturating_add(row.down);total.users.extend(row.users);
+        }
+        total.users.sort_by(|a,b|a.name.cmp(&b.name));Ok(total)
     }
     pub async fn action(&mut self,db:&Store,action:RuntimeAction)->Result<RuntimeStatus>{
         #[cfg(target_os="linux")]
@@ -478,37 +491,59 @@ impl SudokuRuntime{
         let rows=if matches!(action,RuntimeAction::Stop){vec![]}else{crate::data::runtime_snapshot(db).await.map_err(|_|"could not read Sudoku configuration")?};
         self.action_with_rows(&rows,action).await
     }
+    async fn stop_all(&mut self)->Result<()>{
+        let mut tasks=tokio::task::JoinSet::new();
+        for mut active in std::mem::take(&mut self.active){tasks.spawn(async move{active.stop().await});}
+        let mut failed=false;
+        while let Some(result)=tasks.join_next().await{failed|=!matches!(result,Ok(Ok(())));}
+        if failed{self.clear(RuntimePhase::Failed,Some("Sudoku graceful shutdown failed".into()));return Err("Sudoku quota checkpoint not confirmed".into());}
+        self.clear(RuntimePhase::Stopped,None);Ok(())
+    }
     pub(crate) async fn action_with_rows(&mut self,rows:&[(Connection,Vec<Client>)],action:RuntimeAction)->Result<RuntimeStatus>{
         self.status();
         if matches!(action,RuntimeAction::Stop){
-            if self.bin.is_none()&&self.active.is_none(){return Err("Sudoku executable not configured".into());}
-            if let Some(active)=self.active.as_mut(){active.stop().await?;}
-            self.active=None;self.clear(RuntimePhase::Stopped,None);return Ok(self.status());
+            if self.bin.is_none()&&self.active.is_empty(){return Err("Sudoku executable not configured".into());}
+            self.stop_all().await?;return Ok(self.status());
         }
         let bin=self.binary()?;
         if matches!(action,RuntimeAction::Start)&&self.running(){return Err("Sudoku is already running".into());}
-        let mut selected=rows.iter().filter(|(c,_)|c.config.enabled&&c.config.protocol==Protocol::Sudoku);
-        let (record,clients)=selected.next().ok_or("no enabled Sudoku connection")?;
-        if selected.next().is_some(){return Err("this milestone supports one enabled Sudoku connection at a time".into());}
-        if rows.iter().any(|(c,_)|c.config.enabled&&c.id!=record.id&&c.config.port==record.config.port){
-            return Err("Sudoku wildcard port conflicts with another enabled connection".into());
-        }
+        let selected:Vec<_>=rows.iter().filter(|(c,_)|c.config.enabled&&c.config.protocol==Protocol::Sudoku).collect();
+        if selected.is_empty()||selected.len()>crate::listener_state::MAX_LISTENERS{return Err("invalid number of Sudoku listeners".into());}
         let now=self.expiry_now();
-        let config=render_server_with_state(record,clients,now,self.state_dir.is_some())?;
-        let cutoff=clients.iter().filter(|c|c.config.enabled).filter_map(|c|c.config.expires_at).filter(|t|*t>now).min();
-        verify(&bin,&config).await?;
+        let mut ids=HashSet::new();
+        let mut candidates=Vec::new();
+        for (record,clients) in selected{
+            if !ids.insert(&record.id)||rows.iter().any(|(c,_)|c.config.enabled&&c.id!=record.id&&c.config.port==record.config.port){
+                return Err("Sudoku wildcard port or identity conflicts with another enabled connection".into());
+            }
+            let state=self.state_dir.as_ref().map(|root|crate::listener_state::connection_directory(root,&record.id,!matches!(action,RuntimeAction::Validate))).transpose()?;
+            let config=render_server_with_state(record,clients,now,state.is_some())?;
+            let cutoff=clients.iter().filter(|c|c.config.enabled).filter_map(|c|c.config.expires_at).filter(|t|*t>now).min();
+            candidates.push((config,state,cutoff));
+        }
+        let mut checks=tokio::task::JoinSet::new();
+        for (config,_,_) in &candidates{let bin=bin.clone();let config=config.clone();checks.spawn(async move{verify(&bin,&config).await});}
+        while let Some(result)=checks.join_next().await{result.map_err(|_|"Sudoku config validation task failed")??;}
         if matches!(action,RuntimeAction::Validate){
-            let mut observed=self.status();observed.message=Some("Sudoku accepted the candidate configuration".into());return Ok(observed);
+            let mut observed=self.status();observed.message=Some("Sudoku accepted the candidate configurations".into());return Ok(observed);
         }
         if !self.allow_wildcard{return Err("Sudoku wildcard activation requires the explicit operator flag; use an isolated network".into());}
-        if let Some(active)=self.active.as_mut(){active.stop().await?;}
-        self.active=None;self.clear(RuntimePhase::Stopped,None);
-        let deadline=cutoff.map(|t|Deadline::new(t,self.clock.sample())).transpose().map_err(|e|e.to_string())?;
-        match Running::start(&bin,config,self.state_dir.as_deref(),cutoff,deadline).await{
-            Ok(active)=>{self.active=Some(active);self.status=RuntimeStatus{phase:RuntimePhase::Running,active_connections:1,started_at:Some(crate::now()),message:None};Ok(self.status())}
-            Err(error)=>{self.clear(RuntimePhase::Failed,Some(error.clone()));Err(error)}
+        self.stop_all().await?;
+        let mut tasks=tokio::task::JoinSet::new();
+        for (config,state,cutoff) in candidates{
+            let deadline=cutoff.map(|t|Deadline::new(t,self.clock.sample())).transpose().map_err(|e|e.to_string())?;
+            let bin=bin.clone();tasks.spawn(async move{Running::start(&bin,config,state.as_deref(),cutoff,deadline).await});
         }
+        let mut error=None;
+        while let Some(result)=tasks.join_next().await{
+            match result{Ok(Ok(a))=>self.active.push(a),Ok(Err(e))=>{error.get_or_insert(e);},Err(_)=>{error.get_or_insert("Sudoku startup task failed".into());}}
+        }
+        if let Some(error)=error{
+            let _=self.stop_all().await;self.clear(RuntimePhase::Failed,Some(error.clone()));return Err(error);
+        }
+        self.status=RuntimeStatus{phase:RuntimePhase::Running,active_connections:self.active.len(),started_at:Some(crate::now()),message:None};Ok(self.status())
     }
+
 }
 
 #[cfg(test)]

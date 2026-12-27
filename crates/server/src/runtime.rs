@@ -143,7 +143,11 @@ impl SupervisedEngine {
             .iter().map(|inbound| {
                 let ip=inbound["listen"].as_str().and_then(|s|s.parse().ok()).ok_or(EngineError::ListenerReadiness)?;
                 let port=inbound["port"].as_u64().and_then(|p|u16::try_from(p).ok()).filter(|p|*p>0).ok_or(EngineError::ListenerReadiness)?;
-                Ok::<_,EngineError>(std::net::SocketAddr::new(ip,port))
+                let stream=&inbound["streamSettings"];
+                let transport=if stream["network"]=="xhttp"&&stream["security"]=="tls"&&stream["tlsSettings"]["alpn"]==serde_json::json!(["h3"]){
+                    connect_hub_domain::PortTransport::Udp
+                }else{connect_hub_domain::PortTransport::Tcp};
+                Ok::<_,EngineError>((transport,std::net::SocketAddr::new(ip,port)))
             }).collect::<Result<Vec<_>,_>>()?;
         let mut child = RunningEngine::launch(binary, config, || {
             deadline.as_ref().is_none_or(|cutoff| !cutoff.elapsed())
@@ -198,7 +202,7 @@ impl SupervisedEngine {
                     return Err(if reason==End::Expired {EngineError::CutoffReached} else {EngineError::Startup});
                 }
                 let sockets=expected.clone();
-                let ready=tokio::task::spawn_blocking(move||crate::ports::child_tcp_ready(pid,&sockets)).await.unwrap_or(false);
+                let ready=tokio::task::spawn_blocking(move||crate::ports::child_socket_ready(pid,&sockets)).await.unwrap_or(false);
                 if ready { break; }
                 if tokio::time::Instant::now()>=until {
                     let reason=result.stop().await;

@@ -90,6 +90,10 @@ fn claims(records: &[Connection]) -> Vec<ConfiguredPort> {
             Protocol::Wireguard | Protocol::Amneziawg | Protocol::Hysteria2 | Protocol::Tuic => {
                 (&[Udp], true)
             }
+            Protocol::Vless | Protocol::Vmess | Protocol::Trojan
+                if row.config.settings["transport"]["network"]=="xhttp"
+                    && row.config.settings["security"]["type"]=="tls"
+                    && row.config.settings["security"]["alpn"]==serde_json::json!(["h3"]) => (&[Udp], true),
             Protocol::DokodemoDoor => match row.config.settings["network"].as_str() {
                 Some("tcp") => (&[Tcp], true),
                 Some("udp") => (&[Udp], true),
@@ -272,10 +276,10 @@ pub(crate) fn worker_observation(owner: PortOwnerHint, uid: u32) -> connect_hub_
     }
 }
 
-/// Verify exact TCP listeners using socket inode membership in the launched
-/// child, not merely a connect probe which could reach another process.
+/// Verify exact TCP listeners and unconnected UDP sockets by inode membership
+/// in the launched child, not merely a probe which could reach another process.
 #[cfg(target_os = "linux")]
-pub(crate) fn child_tcp_ready(pid: u32, expected: &[std::net::SocketAddr]) -> bool {
+pub(crate) fn child_socket_ready(pid: u32, expected: &[(PortTransport,std::net::SocketAddr)]) -> bool {
     use std::{collections::BTreeSet, io::Read};
     if pid == 0 || expected.is_empty() || expected.len() > 128 {
         return false;
@@ -291,7 +295,7 @@ pub(crate) fn child_tcp_ready(pid: u32, expected: &[std::net::SocketAddr]) -> bo
         }
     }
     let mut listening=BTreeSet::new();
-    for (name,v6) in [("tcp",false),("tcp6",true)] {
+    for (name,v6,transport,state) in [("tcp",false,PortTransport::Tcp,"0A"),("tcp6",true,PortTransport::Tcp,"0A"),("udp",false,PortTransport::Udp,"07"),("udp6",true,PortTransport::Udp,"07")] {
         let path=format!("/proc/{pid}/net/{name}");
         let Ok(file)=std::fs::File::open(path) else { continue; };
         let mut table=String::new();
@@ -299,13 +303,13 @@ pub(crate) fn child_tcp_ready(pid: u32, expected: &[std::net::SocketAddr]) -> bo
         if file.take(MAX+1).read_to_string(&mut table).is_err() || table.len() as u64>MAX { continue; }
         for line in table.lines().skip(1) {
             let fields:Vec<_>=line.split_whitespace().take(10).collect();
-            if fields.len()!=10 || fields[3]!="0A" || !fields[9].parse::<u64>().is_ok_and(|inode|owned.contains(&inode)) { continue; }
+            if fields.len()!=10 || fields[3]!=state || !fields[9].parse::<u64>().is_ok_and(|inode|owned.contains(&inode)) { continue; }
             let Some((ip,port))=fields[1].split_once(':') else { continue; };
             let (Some(ip),Ok(port))=(address(ip,v6),u16::from_str_radix(port,16)) else { continue; };
-            listening.insert((normalized(ip),port));
+            listening.insert((transport,normalized(ip),port));
         }
     }
-    expected.iter().all(|socket| listening.contains(&(normalized(socket.ip()),socket.port())))
+    expected.iter().all(|(transport,socket)| listening.contains(&(*transport,normalized(socket.ip()),socket.port())))
 }
 
 /// Reject a positively observed conflicting bind within the controller's own
@@ -443,9 +447,12 @@ mod tests {
     fn exact_socket_inode_readiness_distinguishes_owner() {
         let tcp=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address=tcp.local_addr().unwrap();
-        assert!(child_tcp_ready(std::process::id(), &[address]));
+        let udp=std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let sockets=[(PortTransport::Tcp,address),(PortTransport::Udp,udp.local_addr().unwrap())];
+        assert!(child_socket_ready(std::process::id(), &sockets));
+        assert!(!child_socket_ready(std::process::id(), &[(PortTransport::Udp,address)]));
         let mut child=std::process::Command::new("sleep").arg("3").spawn().unwrap();
-        assert!(!child_tcp_ready(child.id(), &[address]));
+        assert!(!child_socket_ready(child.id(), &sockets));
         child.kill().unwrap();
         child.wait().unwrap();
     }
