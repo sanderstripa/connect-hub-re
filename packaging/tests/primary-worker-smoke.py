@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -157,7 +158,8 @@ try:
         assert timed_id in {row["client_id"] for row in request(path+"/users")}, "timed user lost during same-boot worker restart"
     # Crash only the supervising worker; systemd owns its cgroup.
     previous=pid(worker)
-    systemctl("kill","--kill-whom=main","--signal=KILL",worker)
+    assert previous > 1
+    os.kill(previous, signal.SIGKILL)
     wait_for(lambda: pid(worker)!=previous and pid(worker)>0 and request(path)["phase"]=="running","bounded crash recovery")
     if timed_id is not None:
         assert timed_id in {row["client_id"] for row in request(path+"/users")}, "timed user lost during crash recovery"

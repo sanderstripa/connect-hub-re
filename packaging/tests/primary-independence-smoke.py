@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -138,7 +139,8 @@ os.execv(real,[real,*args])
         assert any(row["port"]==definitions[kind][2] for row in sockets), kind
     before={kind:pid(kind) for kind in kinds}
     # Crash only one supervisor. The other process groups must stay running.
-    ctl("kill","--kill-whom=main","--signal=KILL",f"{name}-sudoku")
+    assert before["sudoku"] > 1
+    os.kill(before["sudoku"], signal.SIGKILL)
     assert_running("xray","mtproto")
     wait_for(lambda:pid("sudoku")>0 and pid("sudoku")!=before["sudoku"] and runtime("sudoku")["phase"]=="running","Sudoku crash recovery")
     assert pid("xray")==before["xray"] and pid("mtproto")==before["mtproto"]

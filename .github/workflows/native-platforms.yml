@@ -11,6 +11,8 @@ on:
       - 'packaging/windows/**'
       - '.github/workflows/windows-installer.yml'
       - 'packaging/tests/native-platform-smoke.sh'
+      - 'packaging/tests/primary-independence-smoke.py'
+      - 'packaging/tests/primary-worker-smoke.py'
       - 'packaging/tests/database-smoke.sh'
       - '.github/workflows/native-platforms.yml'
   workflow_dispatch:
