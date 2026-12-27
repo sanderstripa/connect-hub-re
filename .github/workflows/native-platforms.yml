@@ -212,7 +212,7 @@ jobs:
           box=re-package-vless-host
           triple_block=re-package-triple-block
           control_node=re-package-control-node
-          trap 'docker exec "$box" journalctl -u connect-hub-re -u connect-hub-re-hy2.service -u connect-hub-re-tuic.service --no-pager || true; docker rm -f "$box" "$triple_block" "$control_node" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
+          trap 'docker exec "$control_node" journalctl -u connect-hub-re-heartbeat.service --no-pager || true; docker exec "$box" journalctl -u connect-hub-re -u connect-hub-re-hy2.service -u connect-hub-re-tuic.service --no-pager || true; docker rm -f "$box" "$triple_block" "$control_node" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
           docker build -t re-native-publication-test - <<'DOCKER'
           FROM debian:13-slim
           RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd-sysv libgcc-s1 passwd curl util-linux ca-certificates iproute2 python3 openssl caddy && rm -rf /var/lib/apt/lists/*
@@ -287,12 +287,16 @@ jobs:
           done
           docker exec "$control_node" bash -euc '
             dpkg -i /package/connect-hub-re_amd64.deb
-            install -d -m 0700 /etc/connect-hub-re
+            systemd-sysusers /usr/lib/sysusers.d/connect-hub-re-heartbeat.conf
+            install -d -m 0750 -o root -g connect-hub-re-heartbeat /etc/connect-hub-re-heartbeat
             install -m 0644 /fixture/ca.crt /usr/local/share/ca-certificates/re-node-fixture.crt
             update-ca-certificates
-            python3 -c "import json,pathlib,os; g=json.load(open(\"/fixture/node-pair.json\")); os.umask(0o077); p=pathlib.Path(\"/etc/connect-hub-re\"); (p/\"node-heartbeat.conf\").write_text(\"NODE_HEARTBEAT_ENDPOINT=\"+g[\"endpoint\"]+chr(10)); (p/\"node-heartbeat.token\").write_text(g[\"token\"]+chr(10))"
+            python3 -c "import json,pathlib,os; g=json.load(open(\"/fixture/node-pair.json\")); os.umask(0o077); p=pathlib.Path(\"/etc/connect-hub-re-heartbeat\"); (p/\"endpoint.conf\").write_text(\"NODE_HEARTBEAT_ENDPOINT=\"+g[\"endpoint\"]+chr(10)); (p/\"token\").write_text(g[\"token\"]+chr(10))"
+            chown root:connect-hub-re-heartbeat /etc/connect-hub-re-heartbeat/token
+            chmod 0640 /etc/connect-hub-re-heartbeat/token
             systemctl enable --now connect-hub-re-heartbeat.service || { systemctl status connect-hub-re-heartbeat.service --no-pager; journalctl -u connect-hub-re-heartbeat.service --no-pager; exit 1; }
-            systemctl is-active --quiet connect-hub-re-heartbeat.service
+            sleep 2
+            systemctl is-active --quiet connect-hub-re-heartbeat.service || { systemctl status connect-hub-re-heartbeat.service --no-pager; journalctl -u connect-hub-re-heartbeat.service --no-pager; exit 1; }
           '
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /var/tmp/node-test.py service-wait
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /var/tmp/node-test.py verify

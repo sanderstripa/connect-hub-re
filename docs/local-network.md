@@ -85,16 +85,18 @@ shows all nodes' last observed health in a single authenticated read and support
 name/address filtering.
 
 For continuous reporting on an installed Linux node, the local administrator
-creates root-owned mode-0600 files:
+provisions the isolated account with
+`sudo systemd-sysusers /usr/lib/sysusers.d/connect-hub-re-heartbeat.conf` and creates
+`/etc/connect-hub-re-heartbeat` (root:connect-hub-re-heartbeat, mode 0750):
 
-* `/etc/connect-hub-re/node-heartbeat.conf`: one line
+* `/etc/connect-hub-re-heartbeat/endpoint.conf` (root:root, 0600): one line
   `NODE_HEARTBEAT_ENDPOINT=https://COORDINATOR/api/v1/network/nodes/NODE_ID/heartbeat`.
-* `/etc/connect-hub-re/node-heartbeat.token`: the issued secret only, followed
+* `/etc/connect-hub-re-heartbeat/token` (root:connect-hub-re-heartbeat, 0640): the issued secret only, followed
   by a newline. Enter the secret in a private editor; do not put it in argv.
 
 Run `sudo systemctl enable --now connect-hub-re-heartbeat.service`.
 The dedicated unprivileged service has no panel database access and reads the
-token through the service manager’s private credential directory. It is not enabled by installation. After rotation,
+token from its own restricted credential directory. It is not enabled by installation. After rotation,
 update the private files and restart the service explicitly. Disable the service
 with `sudo systemctl disable --now connect-hub-re-heartbeat.service`.
 On key expiry, issue a fresh pairing and replace the saved credential.

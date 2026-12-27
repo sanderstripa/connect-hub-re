@@ -2,16 +2,17 @@
 Description=Connect Hub RE node health reporting
 Wants=network-online.target
 After=network-online.target
-ConditionPathExists=/etc/connect-hub-re/node-heartbeat.conf
-ConditionPathExists=/etc/connect-hub-re/node-heartbeat.token
+ConditionPathExists=/etc/connect-hub-re-heartbeat/endpoint.conf
+ConditionPathExists=/etc/connect-hub-re-heartbeat/token
 
 [Service]
 Type=exec
-DynamicUser=yes
-EnvironmentFile=/etc/connect-hub-re/node-heartbeat.conf
-LoadCredential=heartbeat.token:/etc/connect-hub-re/node-heartbeat.token
-ExecStart=/usr/lib/connect-hub-re/connect-hub node-heartbeat --endpoint ${NODE_HEARTBEAT_ENDPOINT} --token-file %d/heartbeat.token --repeat
+User=connect-hub-re-heartbeat
+Group=connect-hub-re-heartbeat
+EnvironmentFile=/etc/connect-hub-re-heartbeat/endpoint.conf
+ExecStart=/usr/lib/connect-hub-re/connect-hub node-heartbeat --endpoint ${NODE_HEARTBEAT_ENDPOINT} --token-file /etc/connect-hub-re-heartbeat/token --repeat
 StandardOutput=null
+StandardError=journal
 Restart=no
 NoNewPrivileges=yes
 PrivateTmp=yes
