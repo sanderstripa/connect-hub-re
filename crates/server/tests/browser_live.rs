@@ -244,11 +244,11 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.click("xpath", "//button[normalize-space(.)='Настройки']").await;
         browser.element("xpath", "//h1[normalize-space(.)='Настройки']").await;
         let cards=browser.request("POST","/elements",Some(json!({"using":"css selector","value":"[data-settings-card]"}))).await.unwrap();
-        assert_eq!(cards.as_array().unwrap().len(),12);
+        assert_eq!(cards.as_array().unwrap().len(),13);
         let visible=browser.request("POST","/execute/sync",Some(json!({"script":"return [...document.querySelectorAll('[data-settings-card]')].every(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=window.innerHeight&&r.left>=0&&r.right<=window.innerWidth});","args":[]}))).await.unwrap();
         assert_eq!(visible,true);
         browser.screenshot("settings-desktop-dark.png").await;
-        // All 12 categories remain navigable; search maps actual settings to their section.
+        // All 13 categories remain navigable; search maps actual settings to their section.
         browser.type_text("input[name=settings-search]","пароль").await;
         browser.element("css selector","[data-settings-card=account]").await;
         let mut matched=0;
@@ -277,8 +277,13 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("xpath","//h2[normalize-space(.)='Изолированные сетевые адаптеры']").await;
         browser.click("css selector","[data-settings-nav=about]").await;
         browser.element("xpath","//a[normalize-space(.)='Репозиторий GitHub']").await;
-        browser.click("css selector","[data-settings-nav=maintenance]").await;
+        browser.click("css selector","[data-settings-nav=data]").await;
+        browser.element("css selector","[data-storage-status=true]").await;
         browser.element("css selector","[data-backups-state=unavailable]").await;
+        browser.click("css selector","[data-settings-nav=maintenance]").await;
+        browser.element("css selector","[data-open-updates=true]").await;
+        browser.click("css selector","[data-open-updates=true]").await;
+        browser.element("css selector","[data-update-check=true]").await;
         browser.click("xpath","//button[normalize-space(.)='Обзор']").await;
         browser.click("xpath","//button[normalize-space(.)='Обновления']").await;
         browser.element("xpath","//h1[normalize-space(.)='Обновления']").await;
@@ -321,6 +326,29 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("css selector", "main.app.dark").await;
         browser.click("css selector","[data-palette-choice=concept-3]").await;
         browser.element("css selector","main.app.dark[data-palette=concept-3]").await;
+        // Independent, persisted list and tile modes plus bilingual settings.
+        browser.click("css selector","[data-layout-choice=list]").await;
+        browser.click("xpath","//button[contains(.,'Все настройки')]").await;
+        browser.element("css selector",".settings-grid.settings-list[data-settings-layout=list]").await;
+        browser.request("POST","/refresh",Some(json!({}))).await.unwrap();
+        browser.element("css selector",".settings-grid.settings-list[data-settings-layout=list]").await;
+        browser.click("css selector","[data-settings-card=appearance]").await;
+        browser.element("css selector","[data-layout-choice=list][aria-pressed=true]").await;
+        browser.click("css selector","[data-layout-choice=tiles]").await;
+        browser.click("css selector","[data-settings-nav=panel]").await;
+        browser.click("css selector","[data-language-choice=en]").await;
+        browser.element("css selector","html[lang=en]").await;
+        browser.element("xpath","//h2[normalize-space(.)='Current panel configuration']").await;
+        browser.element("css selector","[data-language-choice=en][aria-pressed=true]").await;
+        browser.click("xpath","//button[contains(.,'All settings')]").await;
+        browser.type_text("input[name=settings-search]","database").await;
+        browser.click("css selector","[data-settings-card=data]").await;
+        browser.element("xpath","//h2[normalize-space(.)='Data storage']").await;
+        browser.element("css selector","[data-storage-status=true]").await;
+        browser.click("css selector","[data-settings-nav=panel]").await;
+        browser.click("css selector","[data-language-choice=ru]").await;
+        browser.element("css selector","html[lang=ru]").await;
+        browser.element("xpath","//h2[normalize-space(.)='Текущая конфигурация панели']").await;
         // Mobile layout: same cards and internal navigation, no horizontal overflow.
         browser.request("POST","/window/rect",Some(json!({"width":390,"height":844}))).await.unwrap();
         browser.click("xpath","//button[contains(.,'Все настройки')]").await;
@@ -332,7 +360,7 @@ async fn login_create_connection_and_client_logout_in_real_browser() {
         browser.element("css selector","[data-settings-nav=panel][aria-current=page]").await;
         browser.element("css selector","[data-panel-settings=true]").await;
         browser.request("POST","/window/rect",Some(json!({"width":1280,"height":900}))).await.unwrap();
-        println!("Browser settings: 12 compact cards, search, single navigation and all sections, persistent palette/light/dark and mobile layout verified");
+        println!("Browser settings: 13 compact cards, search, single navigation and all sections, persistent palette/light/dark, list/tiles, Russian/English and mobile layout verified");
         browser.click("xpath", "//button[normalize-space(.)='Обзор']").await;
         browser.element("css selector","[data-widget=cpu]").await;
         let icons=browser.request("POST","/execute/sync",Some(json!({"script":"return [...document.querySelectorAll('.hub-header svg[data-original-icon]')].map(e=>e.getAttribute('data-original-icon'));","args":[]}))).await.unwrap();

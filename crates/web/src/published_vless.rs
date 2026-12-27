@@ -160,14 +160,14 @@ pub(crate) fn PublishedWebsocket() -> impl IntoView {
                     <Show when=move || entry(protocol).is_some() fallback=move || view! {
                         <button type="button" disabled=move || busy.get() || running()
                             aria-label=format!("Создать {} и первого клиента", protocol.label())
-                            on:click=move |_| generate(protocol,false)>"Создать подключение и клиента"</button>
+                            on:click=move |_| generate(protocol,false)>{crate::locale::tr("Создать подключение и клиента","Create connection and client")}</button>
                         <Show when=move || matches!(protocol,Protocol::Vless) && grpc_available()>
                             <button type="button" disabled=move || busy.get() || running()
-                                on:click=move |_| generate(protocol,true)>"Создать VLESS gRPC и клиента"</button>
+                                on:click=move |_| generate(protocol,true)>{crate::locale::tr("Создать VLESS gRPC и клиента","Create VLESS gRPC and client")}</button>
                         </Show>
                     }>
                         <button type="button" disabled=move || busy.get() || !running()
-                            on:click=move |_| reveal(protocol)>"Показать ссылку клиента"</button>
+                            on:click=move |_| reveal(protocol)>{crate::locale::tr("Показать ссылку клиента","Show client link")}</button>
                     </Show>
                 </div>
             </Show>
@@ -177,8 +177,8 @@ pub(crate) fn PublishedWebsocket() -> impl IntoView {
     view! {
         <Show when=move || available(Protocol::Vless) || available(Protocol::Trojan) || available(Protocol::Vmess)>
             <section class="card status" aria-labelledby="publication-heading">
-                <h2 id="publication-heading">"Подключения через HTTPS"</h2>
-                <p class="muted">"Создай подключение и ключ клиента для доверенного HTTPS-адреса панели."</p>
+                <h2 id="publication-heading">{crate::locale::tr("Подключения через HTTPS","HTTPS connections")}</h2>
+                <p class="muted">{crate::locale::tr("Создай подключение и ключ клиента для доверенного HTTPS-адреса панели.","Create a connection and client key for the panel's trusted HTTPS address.")}</p>
                 <p class="error" role="alert">{move || error.get()}</p>
                 {protocol_row(Protocol::Vless)}
                 {protocol_row(Protocol::Trojan)}
@@ -186,16 +186,16 @@ pub(crate) fn PublishedWebsocket() -> impl IntoView {
                 <Show when=move || entry(Protocol::Vless).is_some() || entry(Protocol::Trojan).is_some() || entry(Protocol::Vmess).is_some()>
                     <div class="actions">
                         <button type="button" class="primary" disabled=move || busy.get() || running()
-                            on:click=move |_| change(RuntimeAction::Start)>"Запустить подключения"</button>
+                            on:click=move |_| change(RuntimeAction::Start)>{crate::locale::tr("Запустить подключения","Start connections")}</button>
                         <button type="button" disabled=move || busy.get() || !running()
-                            on:click=move |_| change(RuntimeAction::Stop)>"Остановить подключения"</button>
+                            on:click=move |_| change(RuntimeAction::Stop)>{crate::locale::tr("Остановить подключения","Stop connections")}</button>
                     </div>
                 </Show>
                 {move || link.get().map(|(protocol, value)| view! {
                     <label>{format!("Приватная ссылка клиента · {}", protocol.label())}
                         <textarea readonly rows=3 prop:value=value/>
                     </label>
-                    <p class="muted">"Ссылка содержит ключ. Импортируй её в клиент и не публикуй."</p>
+                    <p class="muted">{crate::locale::tr("Ссылка содержит ключ. Импортируй её в клиент и не публикуй.","The link contains a credential. Import it into the client and do not publish it.")}</p>
                 })}
             </section>
         </Show>

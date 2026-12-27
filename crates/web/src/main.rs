@@ -3,6 +3,7 @@ mod icons;
 use icons::Icon;
 mod config_controls;
 mod settings;
+mod locale;
 mod palette;
 mod network;
 mod network_policy;
@@ -37,6 +38,7 @@ fn confirm(message: &str) -> bool {
 }
 #[component]
 fn App() -> impl IntoView {
+    if let Some(root)=leptos::leptos_dom::helpers::document().document_element(){let _=root.set_attribute("lang",locale::Language::load().id());}
     let session = RwSignal::new(None::<Identity>);
     let pending = RwSignal::new(true);
     let rotation_notice = RwSignal::new(false);
@@ -55,7 +57,7 @@ fn App() -> impl IntoView {
     });
     view! {
         <main class="app" class:dark=move||theme.get().is_dark() data-palette=move||palette.get().id() style=move||palette.get().style(theme.get().is_dark())>
-            {move||if pending.get(){view!{<div class="center"><p>"Подключение…"</p></div>}.into_any()}
+            {move||if pending.get(){view!{<div class="center"><p>{locale::tr("Подключение…","Connecting…")}</p></div>}.into_any()}
             else if let Some(identity)=session.get(){view!{<Panel identity session theme palette rotation_notice/>}.into_any()}
             else {view!{<Login session rotation_notice/>}.into_any()}}
         </main>
@@ -75,12 +77,12 @@ fn Login(session: RwSignal<Option<Identity>>, rotation_notice: RwSignal<bool>) -
         let request=serde_json::json!({"username":username.get_untracked(),"password":password.get_untracked(),"code":code.get_untracked()});password.set(String::new());code.set(String::new());
         spawn_local(async move{match api::post("/auth/login",&request).await {Ok(user)=>{rotation_notice.set(false);if let Some(window)=web_sys::window(){let _=window.location().set_hash("#/");}session.set(Some(user));},Err(e)=>{error.set(e);mfa_visible.set(true)}}busy.set(false);});
     }><div class="login-brand"><span class="wordmark">"Connect.Hub"</span><i aria-hidden="true"></i></div>
-        <Show when=move||rotation_notice.get()><p role="status">"Пароль изменён. Войдите с новым паролем."</p></Show>
-        <label>"Имя пользователя"<span class="login-field"><Icon name="user"/><input autocomplete="username" placeholder="Логин" required prop:value=move||username.get() on:input=move|e|username.set(event_target_value(&e))/></span></label>
-        <label>"Пароль"<span class="login-field"><Icon name="lock"/><input type=move||if password_visible.get(){"text"}else{"password"} placeholder="Пароль" autocomplete="current-password" required prop:value=move||password.get() on:input=move|e|password.set(event_target_value(&e))/><button class="password-toggle" type="button" aria-label=move||if password_visible.get(){"Скрыть пароль"}else{"Показать пароль"} on:click=move|_|password_visible.update(|v|*v=!*v)>{move||if password_visible.get(){view!{<Icon name="eye"/>}.into_any()}else{view!{<Icon name="eye-invisible"/>}.into_any()}}</button></span></label>
-        <button type="button" class="link" on:click=move|_|mfa_visible.update(|v|*v=!*v)>"Двухфакторная авторизация"</button>
+        <Show when=move||rotation_notice.get()><p role="status">{locale::tr("Пароль изменён. Войдите с новым паролем.","Password changed. Sign in with your new password.")}</p></Show>
+        <label>{locale::tr("Имя пользователя","Username")}<span class="login-field"><Icon name="user"/><input autocomplete="username" placeholder=locale::tr("Логин","Username") required prop:value=move||username.get() on:input=move|e|username.set(event_target_value(&e))/></span></label>
+        <label>{locale::tr("Пароль","Password")}<span class="login-field"><Icon name="lock"/><input type=move||if password_visible.get(){"text"}else{"password"} placeholder=locale::tr("Пароль","Password") autocomplete="current-password" required prop:value=move||password.get() on:input=move|e|password.set(event_target_value(&e))/><button class="password-toggle" type="button" aria-label=move||if password_visible.get(){locale::tr("Скрыть пароль","Hide password")}else{locale::tr("Показать пароль","Show password")} on:click=move|_|password_visible.update(|v|*v=!*v)>{move||if password_visible.get(){view!{<Icon name="eye"/>}.into_any()}else{view!{<Icon name="eye-invisible"/>}.into_any()}}</button></span></label>
+        <button type="button" class="link" on:click=move|_|mfa_visible.update(|v|*v=!*v)>{locale::tr("Двухфакторная авторизация","Two-factor authentication")}</button>
         <Show when=move||mfa_visible.get()>
-            <label>"Код TOTP или резервный код"<input autocomplete="one-time-code" prop:value=move||code.get() on:input=move|e|code.set(event_target_value(&e))/></label>
+            <label>{locale::tr("Код TOTP или резервный код","TOTP or recovery code")}<input autocomplete="one-time-code" prop:value=move||code.get() on:input=move|e|code.set(event_target_value(&e))/></label>
             <button type="button" disabled=move||busy.get() on:click=move|_|{
                 if busy.get_untracked(){return} let u=username.get_untracked();let p=password.get_untracked();
                 if u.is_empty()||p.is_empty(){error.set("Введите логин и пароль.".into());return}
@@ -146,25 +148,25 @@ fn Panel(
     view! {<div class="shell">
         <header class="hub-header">
             <button type="button" class="hub-brand" on:click=move|_|navigate("dashboard")>"Connect.Hub"</button>
-            <nav class="hub-tabs" aria-label="Основная навигация">
-                <button type="button" class:active=move||page.get()=="dashboard" aria-current=move||if page.get()=="dashboard"{"page"}else{"false"} on:click=move|_|navigate("dashboard")><Icon name="dashboard"/> "Обзор"</button>
-                <button type="button" class:active=move||matches!(page.get(),"connections"|"keys") aria-current=move||if matches!(page.get(),"connections"|"keys"){"page"}else{"false"} on:click=move|_|navigate("connections")><Icon name="link"/> "Подключения"</button>
+            <nav class="hub-tabs" aria-label=locale::tr("Основная навигация","Main navigation")>
+                <button type="button" class:active=move||page.get()=="dashboard" aria-current=move||if page.get()=="dashboard"{"page"}else{"false"} on:click=move|_|navigate("dashboard")><Icon name="dashboard"/> {locale::tr("Обзор","Overview")}</button>
+                <button type="button" class:active=move||matches!(page.get(),"connections"|"keys") aria-current=move||if matches!(page.get(),"connections"|"keys"){"page"}else{"false"} on:click=move|_|navigate("connections")><Icon name="link"/> {locale::tr("Подключения","Connections")}</button>
             </nav>
             <div class="hub-utilities">
-                <button type="button" title="Поиск" aria-label="Поиск" on:click=move|_|search.update(|v|*v=!*v)><Icon name="search"/></button>
-                <button type="button" title="Настройки" class:active=move||page.get()=="settings" on:click=move|_|{settings_section.set(None);navigate("settings")}><Icon name="setting"/><span class="sr-only">"Настройки"</span></button>
-                <button type="button" title="Переключить тему" aria-label="Переключить тему" on:click=move|_|{let next=if theme.get_untracked().is_dark(){Theme::Light}else{Theme::Dark};theme.set(next);next.store();}>
+                <button type="button" data-panel-search="true" title=locale::tr("Поиск","Search") aria-label=locale::tr("Поиск","Search") on:click=move|_|search.update(|v|*v=!*v)><Icon name="search"/></button>
+                <button type="button" title=locale::tr("Настройки","Settings") class:active=move||page.get()=="settings" on:click=move|_|{settings_section.set(None);navigate("settings")}><Icon name="setting"/><span class="sr-only">{locale::tr("Настройки","Settings")}</span></button>
+                <button type="button" title=locale::tr("Переключить тему","Toggle theme") aria-label=locale::tr("Переключить тему","Toggle theme") on:click=move|_|{let next=if theme.get_untracked().is_dark(){Theme::Light}else{Theme::Dark};theme.set(next);next.store();}>
                     {move||if theme.get().is_dark(){view!{<Icon name="sun"/>}.into_any()}else{view!{<Icon name="moon"/>}.into_any()}}
                 </button>
                 <a class="hub-github" href="https://github.com/sanderstripa/connect-hub-re" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub"><Icon name="github"/></a>
-                <button type="button" title="Выйти" on:click=move|_|spawn_local(async move{match api::logout().await{Ok(())=>{if let Some(window)=web_sys::window(){let _=window.location().set_hash("");}session.set(None)},Err(e)=>error.set(e)}})><Icon name="logout"/><span class="sr-only">"Выйти"</span></button>
+                <button type="button" title=locale::tr("Выйти","Sign out") on:click=move|_|spawn_local(async move{match api::logout().await{Ok(())=>{if let Some(window)=web_sys::window(){let _=window.location().set_hash("");}session.set(None)},Err(e)=>error.set(e)}})><Icon name="logout"/><span class="sr-only">{locale::tr("Выйти","Sign out")}</span></button>
             </div>
         </header>
         <section class="workspace">
         <p class="error" role="alert">{move||error.get()}</p>
         {move||match page.get(){
             "updates"=>view!{<updates::UpdateCenter/>}.into_any(),
-            "settings"=>view!{<Settings username=username.get_value() theme palette section=settings_section session rotation_notice/>}.into_any(),
+            "settings"=>view!{<Settings username=username.get_value() theme palette section=settings_section session rotation_notice open_updates=Callback::new(move|_|navigate("updates"))/>}.into_any(),
             "connections"=>view!{<Connections initial_all_keys=false search_target/>}.into_any(),
             "keys"=>view!{<Connections initial_all_keys=true search_target/>}.into_any(),
             _=>view!{<Overview page settings_section overview_command/>}.into_any(),
@@ -216,23 +218,23 @@ fn EngineControl(name: &'static str, endpoint: &'static str, sudoku:bool) -> imp
     };
     let configured=move||status.get().is_some_and(|s|s.phase!=RuntimePhase::NotConfigured);
     let running=move||status.get().is_some_and(|s|s.phase==RuntimePhase::Running);
-    view!{<div class="card status"><div class="section-heading"><h2>{name}</h2><button disabled=move||busy.get() on:click=move|_|refresh()><Icon name="reload"/>"Обновить статус"</button></div>
+    view!{<div class="card status"><div class="section-heading"><h2>{name}</h2><button disabled=move||busy.get() on:click=move|_|refresh()><Icon name="reload"/>{crate::locale::tr("Обновить статус","Refresh status")}</button></div>
         <strong>{move||match status.get().map(|s|s.phase){
-            Some(RuntimePhase::NotConfigured)=>"Исполняемый файл не задан",
-            Some(RuntimePhase::Stopped)=>"Остановлен",
-            Some(RuntimePhase::Running)=>"Процесс запущен",
-            Some(RuntimePhase::Failed)=>"Ошибка процесса",
-            None=>"Статус неизвестен",
+            Some(RuntimePhase::NotConfigured)=>{crate::locale::tr("Исполняемый файл не задан","Executable not configured")},
+            Some(RuntimePhase::Stopped)=>{crate::locale::tr("Остановлен","Stopped")},
+            Some(RuntimePhase::Running)=>{crate::locale::tr("Процесс запущен","Process running")},
+            Some(RuntimePhase::Failed)=>{crate::locale::tr("Ошибка процесса","Process error")},
+            None=>{crate::locale::tr("Статус неизвестен","Status unknown")},
         }}</strong>
         <p class="muted">{move||status.get().map(|s|format!("Подключений в активной конфигурации: {}",s.active_connections)).unwrap_or_default()}</p>
-        <p class="muted">{if sudoku{"Sudoku слушает все интерфейсы. Запуск разрешён только при явном разрешении оператора. Перед изменением записей остановите ядра."}else{"Локальный режим. Перед изменением подключений или клиентов остановите ядра. Запущенный процесс не гарантирует доступность каждого протокола."}}</p>
+        <p class="muted">{if sudoku{crate::locale::tr("Sudoku слушает все интерфейсы. Запуск разрешён только при явном разрешении оператора. Перед изменением записей остановите ядра.","Sudoku listens on all interfaces. Startup requires explicit operator authorization. Stop the cores before editing records.")}else{crate::locale::tr("Локальный режим. Перед изменением подключений или клиентов остановите ядра. Запущенный процесс не гарантирует доступность каждого протокола.","Local mode. Stop the cores before changing connections or clients. A running process does not guarantee protocol connectivity.")}}</p>
         <p role="status">{move||status.get().and_then(|s|s.message).unwrap_or_default()}</p>
         <p class="error" role="alert">{move||error.get()}</p>
         <div class="actions">
-            <button disabled=move||busy.get()||!configured() on:click=move|_|action(RuntimeAction::Validate)>"Проверить конфигурацию"</button>
-            <button class="primary" disabled=move||busy.get()||!configured()||running() on:click=move|_|{if !sudoku||confirm("Sudoku откроет порт на всех интерфейсах. Запустить в изолированной среде?"){action(RuntimeAction::Start);}}><Icon name="play-circle"/>"Запустить"</button>
-            <button disabled=move||busy.get()||!running() on:click=move|_|{if confirm("Остановить ядро? Все активные подключения будут разорваны."){action(RuntimeAction::Stop);}}><Icon name="poweroff"/>"Остановить"</button>
-            <button disabled=move||busy.get()||!running() on:click=move|_|{if confirm("Перезапустить ядро? Активные подключения будут разорваны."){action(RuntimeAction::Restart);}}><Icon name="reload"/>"Перезапустить"</button>
+            <button disabled=move||busy.get()||!configured() on:click=move|_|action(RuntimeAction::Validate)>{crate::locale::tr("Проверить конфигурацию","Validate configuration")}</button>
+            <button class="primary" disabled=move||busy.get()||!configured()||running() on:click=move|_|{if !sudoku||confirm(crate::locale::tr("Sudoku откроет порт на всех интерфейсах. Запустить в изолированной среде?","Sudoku will open a port on all interfaces. Start in an isolated environment?")){action(RuntimeAction::Start);}}><Icon name="play-circle"/>{crate::locale::tr("Запустить","Start")}</button>
+            <button disabled=move||busy.get()||!running() on:click=move|_|{if confirm(crate::locale::tr("Остановить ядро? Все активные подключения будут разорваны.","Stop the core? All active connections will disconnect.")){action(RuntimeAction::Stop);}}><Icon name="poweroff"/>{crate::locale::tr("Остановить","Stop")}</button>
+            <button disabled=move||busy.get()||!running() on:click=move|_|{if confirm(crate::locale::tr("Перезапустить ядро? Активные подключения будут разорваны.","Restart the core? Active connections will disconnect.")){action(RuntimeAction::Restart);}}><Icon name="reload"/>{crate::locale::tr("Перезапустить","Restart")}</button>
         </div>
         {move||if sudoku&&running(){Some(view!{<SudokuTraffic/>})}else{None}}
         {move||if endpoint=="/runtime/mtproto"&&running(){Some(view!{<MtprotoTraffic/>})}else{None}}

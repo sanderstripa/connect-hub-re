@@ -77,17 +77,17 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
     view! {
         <section class="card status" aria-labelledby="published-export-heading">
             <div class="section-heading">
-                <h2 id="published-export-heading">"Экспорт клиентов HTTPS"</h2>
-                <button type="button" disabled=move || busy.get() on:click=move |_| refresh()>"Обновить список"</button>
+                <h2 id="published-export-heading">{crate::locale::tr("Экспорт клиентов HTTPS","HTTPS client export")}</h2>
+                <button type="button" disabled=move || busy.get() on:click=move |_| refresh()>{crate::locale::tr("Обновить список","Refresh list")}</button>
             </div>
-            <p class="muted">"Выберите до 16 клиентов, ссылки формируются в порядке выбора. Это приватный экспорт, не постоянный URL подписки."</p>
+            <p class="muted">{crate::locale::tr("Выберите до 16 клиентов, ссылки формируются в порядке выбора. Это приватный экспорт, не постоянный URL подписки.","Select up to 16 clients. Links follow selection order. This is a private export, not a permanent subscription URL.")}</p>
             <p class="error" role="alert">{move || error.get()}</p>
             {move || state.get().map(|data| {
                 if !data.available {
-                    return view!{<p class="muted" data-published-export-unavailable="true">"Публикация через доверенный HTTPS не настроена."</p>}.into_any();
+                    return view!{<p class="muted" data-published-export-unavailable="true">{crate::locale::tr("Публикация через доверенный HTTPS не настроена.","Trusted HTTPS publication is not configured.")}</p>}.into_any();
                 }
                 if data.clients.is_empty() {
-                    return view!{<p class="muted">"Нет подходящих действующих клиентов."</p>}.into_any();
+                    return view!{<p class="muted">{crate::locale::tr("Нет подходящих действующих клиентов.","No eligible active clients.")}</p>}.into_any();
                 }
                 view!{
                     <div class="component-block">
@@ -115,36 +115,36 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                         }).collect_view()}
                     </div>
                     <p class="muted">{move || format!("Выбрано: {} из 16", selection.get().len())}</p>
-                    <label>"Формат"
+                    <label>{crate::locale::tr("Формат","Format")}
                         <select disabled=move || busy.get() prop:value=move || match format.get(){ Format::Links => "links", Format::Base64 => "base64", Format::Qr => "qr"}
                             on:change=move |e| {
                                 format.set(match event_target_value(&e).as_str(){ "base64"=>Format::Base64, "qr" if selection.get_untracked().len()==1=>Format::Qr, _=>Format::Links});
                                 output.set(None);
                             }>
-                            <option value="links">"Ссылки"</option>
+                            <option value="links">{crate::locale::tr("Ссылки","Links")}</option>
                             <option value="base64">"Base64"</option>
-                            <option value="qr" disabled=move || selection.get().len()!=1>"QR-код одного клиента"</option>
+                            <option value="qr" disabled=move || selection.get().len()!=1>{crate::locale::tr("QR-код одного клиента","Single client QR code")}</option>
                         </select>
                     </label>
                     <div class="actions">
-                        <button class="primary" type="button" disabled=move || busy.get() || selection.get().is_empty() on:click=generate>"Экспортировать выбранных"</button>
+                        <button class="primary" type="button" disabled=move || busy.get() || selection.get().is_empty() on:click=generate>{crate::locale::tr("Экспортировать выбранных","Export selected")}</button>
                     </div>
-                    <label>"Название для сохранения"
+                    <label>{crate::locale::tr("Название для сохранения","Name for saving")}
                         <input type="text" maxlength="80" prop:value=move || name.get() disabled=move || busy.get()
                             on:input=move |e| name.set(event_target_value(&e))/>
                     </label>
                     <div class="actions">
                         <button type="button" disabled=move || busy.get() || !groups_loaded.get() || name.get().trim().is_empty() || selection.get().is_empty()
-                            on:click=save>"Сохранить подборку"</button>
+                            on:click=save>{crate::locale::tr("Сохранить подборку","Save selection")}</button>
                     </div>
                 }.into_any()
             })}
-            <h3>"Сохранённые подборки"</h3>
-            <p class="muted">"Подборка хранит только выбранные записи. Удаление подборки не удаляет клиентов. Доступ по токену выдаётся отдельно для интеграций с заголовком Authorization; новый токен заменяет прежний."</p>
+            <h3>{crate::locale::tr("Сохранённые подборки","Saved selections")}</h3>
+            <p class="muted">{crate::locale::tr("Подборка хранит только выбранные записи. Удаление подборки не удаляет клиентов. Доступ по токену выдаётся отдельно для интеграций с заголовком Authorization; новый токен заменяет прежний.","A selection stores only selected records. Deleting it does not delete clients. Token access is issued separately for integrations using the Authorization header; a new token replaces the previous one.")}</p>
             {move || if !groups_loaded.get() {
-                view!{<p class="muted">{move || if busy.get() { "Загрузка подборок…" } else { "Список подборок не загружен." }}</p>}.into_any()
+                view!{<p class="muted">{move || if busy.get() {crate::locale::tr("Загрузка подборок…","Loading selections…") } else {crate::locale::tr("Список подборок не загружен.","Selections not loaded.") }}</p>}.into_any()
             } else if groups.get().is_empty() {
-                view!{<p class="muted" data-saved-subscriptions-empty="true">"Нет сохранённых подборок."</p>}.into_any()
+                view!{<p class="muted" data-saved-subscriptions-empty="true">{crate::locale::tr("Нет сохранённых подборок.","No saved selections.")}</p>}.into_any()
             } else {
                 view!{<div class="component-block">
                     {groups.get().into_iter().map(|group| {
@@ -175,14 +175,14 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                             <div class="component-version" data-saved-subscription=group.id>
                                 <strong>{group.name}</strong><span>{format!("Клиентов: {count}")}</span>
                                 {move || access_status.get().filter(|(id,_)| id==&status_id).map(|(_,value)| {
-                                    if !value.available { "HTTPS-публикация недоступна" }
-                                    else if value.expires_at.is_some() && value.url_import_available { "Доступ по токену и ссылке активен" }
-                                    else if value.expires_at.is_some() { "Доступ по токену активен" }
-                                    else if value.url_import_available { "Нет активной ссылки или токена" }
-                                    else { "Нет активного токена" }
+                                    if !value.available {crate::locale::tr("HTTPS-публикация недоступна","HTTPS publication unavailable") }
+                                    else if value.expires_at.is_some() && value.url_import_available {crate::locale::tr("Доступ по токену и ссылке активен","Token and link access active") }
+                                    else if value.expires_at.is_some() {crate::locale::tr("Доступ по токену активен","Token access active") }
+                                    else if value.url_import_available {crate::locale::tr("Нет активной ссылки или токена","No active link or token") }
+                                    else {crate::locale::tr("Нет активного токена","No active token") }
                                 })}
                                 <div class="actions">
-                                    <button type="button" disabled=move || busy.get() || (format.get() == Format::Qr && count != 1) on:click=generate_saved>"Экспортировать"</button>
+                                    <button type="button" disabled=move || busy.get() || (format.get() == Format::Qr && count != 1) on:click=generate_saved>{crate::locale::tr("Экспортировать","Export")}</button>
                                     <button type="button" disabled=move || busy.get() on:click=move |_| {
                                         if busy.get_untracked(){return;}
                                         let id=check_id.clone();
@@ -198,7 +198,7 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                                             }
                                             let _=busy.try_set(false);
                                         });
-                                    }>"Проверить доступ"</button>
+                                    }>{crate::locale::tr("Проверить доступ","Check access")}</button>
                                     <button type="button" disabled=move || busy.get() || !state.get().is_some_and(|x| x.available) on:click=move |_| {
                                         if busy.get_untracked(){return;}
                                         let id=issue_id.clone();
@@ -220,7 +220,7 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                                             }
                                             let _=busy.try_set(false);
                                         });
-                                    }>"Выдать новый токен на 24 часа"</button>
+                                    }>{crate::locale::tr("Выдать новый токен на 24 часа","Issue new 24-hour token")}</button>
                                     <button type="button" disabled=move || busy.get() on:click=move |_| {
                                         if busy.get_untracked(){return;}
                                         let id=revoke_id.clone();
@@ -237,7 +237,7 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                                             }
                                             let _=busy.try_set(false);
                                         });
-                                    }>"Отозвать токен"</button>
+                                    }>{crate::locale::tr("Отозвать токен","Revoke token")}</button>
                                     <button type="button" disabled=move || busy.get() on:click=move |_| {
                                         if busy.get_untracked() { return; }
                                         let id = delete_id.clone();
@@ -254,7 +254,7 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                                             }
                                             let _ = busy.try_set(false);
                                         });
-                                    }>"Удалить подборку"</button>
+                                    }>{crate::locale::tr("Удалить подборку","Delete selection")}</button>
                                 </div>
                             </div>
                         }
@@ -263,23 +263,23 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
             }}
             {move || grant.get().map(|value| view!{
                 <div class="export-output">
-                    <p class="muted">"Токен показывается один раз. Он действует 24 часа и позволяет получить только выбранную подборку."</p>
+                    <p class="muted">{crate::locale::tr("Токен показывается один раз. Он действует 24 часа и позволяет получить только выбранную подборку.","The token is shown once. It is valid for 24 hours and grants access only to the selected group.")}</p>
                     {value.import_url.map(|url| view!{
-                        <p class="muted">"Ссылка является ключом доступа. Передавайте её только получателю; приложение может сохранить её в истории или журнале."</p>
-                        <label>"Ссылка для импорта по HTTPS"<input readonly prop:value=url/></label>
+                        <p class="muted">{crate::locale::tr("Ссылка является ключом доступа. Передавайте её только получателю; приложение может сохранить её в истории или журнале.","The link is an access credential. Share only with the recipient; apps may save it in history or logs.")}</p>
+                        <label>{crate::locale::tr("Ссылка для импорта по HTTPS","HTTPS import link")}<input readonly prop:value=url/></label>
                     })}
-                    <label>"Адрес API (HTTPS)"<input readonly prop:value=value.endpoint/></label>
-                    <label>"Заголовок Authorization"<textarea readonly rows="2" prop:value=format!("Bearer {}",value.token)/></label>
-                    <button type="button" on:click=move |_| grant.set(None)>"Скрыть токен"</button>
+                    <label>{crate::locale::tr("Адрес API (HTTPS)","API address (HTTPS)")}<input readonly prop:value=value.endpoint/></label>
+                    <label>{crate::locale::tr("Заголовок Authorization","Authorization header")}<textarea readonly rows="2" prop:value=format!("Bearer {}",value.token)/></label>
+                    <button type="button" on:click=move |_| grant.set(None)>{crate::locale::tr("Скрыть токен","Hide token")}</button>
                 </div>
             })}
             {move || output.get().map(|value| view!{
                 <div class="export-output">
-                    <p class="muted">"Данные содержат ключи доступа. Передавайте их только владельцам выбранных устройств."</p>
+                    <p class="muted">{crate::locale::tr("Данные содержат ключи доступа. Передавайте их только владельцам выбранных устройств.","Data contains access credentials. Share only with the owners of the selected devices.")}</p>
                     {if value.format == Format::Qr {
                         view!{<img class="export-qr" alt="QR-код выбранного клиента HTTPS" src=qr_image_url(&value.data)/>}.into_any()
                     } else {
-                        view!{<label>"Данные"<textarea readonly rows="6" prop:value=value.data/></label>}.into_any()
+                        view!{<label>{crate::locale::tr("Данные","Data")}<textarea readonly rows="6" prop:value=value.data/></label>}.into_any()
                     }}
                 </div>
             })}

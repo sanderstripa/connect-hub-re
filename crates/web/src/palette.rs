@@ -93,8 +93,8 @@ pub(crate) fn PaletteChoices(palette:RwSignal<Palette>)->impl IntoView{
     let failed=RwSignal::new(false);
     view!{
         <section class="card status" aria-labelledby="color-theme-heading">
-            <h2 id="color-theme-heading">"Цветовая тема"</h2>
-            <p class="muted">"Цвет сохраняется в этом браузере и применяется во всех разделах."</p>
+            <h2 id="color-theme-heading">{crate::locale::tr("Цветовая тема","Color theme")}</h2>
+            <p class="muted">{crate::locale::tr("Цвет сохраняется в этом браузере и применяется во всех разделах.","The color is saved in this browser and applied to every section.")}</p>
             <div class="palette-grid" role="group" aria-labelledby="color-theme-heading">
                 {PALETTES.into_iter().enumerate().map(|(index,(id,name,sub,color))|view!{
                     <button type="button" class="palette-choice" data-palette-choice=id
@@ -106,7 +106,7 @@ pub(crate) fn PaletteChoices(palette:RwSignal<Palette>)->impl IntoView{
                     </button>
                 }).collect_view()}
             </div>
-            <p class="error" role="status">{move||if failed.get(){"Тема применена, но браузер не сохранил выбор."}else{""}}</p>
+            <p class="error" role="status">{move||if failed.get(){crate::locale::tr("Тема применена, но браузер не сохранил выбор.","The preference was applied but could not be saved.")}else{""}}</p>
         </section>
     }
 }

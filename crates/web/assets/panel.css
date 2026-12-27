@@ -266,3 +266,6 @@ select,select.ov-range{appearance:none;background-image:url("data:image/svg+xml,
 
 .update-row summary::after{content:"";width:12px;height:12px;background:url("data:image/svg+xml,%3Csvg%20viewBox%3D%2264%2064%20896%20896%22%20focusable%3D%22false%22%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20fill%3D%22%239ca1aa%22%3E%3Cpath%20d%3D%22M765.7%20486.8L314.9%20134.7A7.97%207.97%200%2000302%20141v77.3c0%204.9%202.3%209.6%206.1%2012.6l360%20281.1-360%20281.1c-3.9%203-6.1%207.7-6.1%2012.6V883c0%206.7%207.7%2010.4%2012.9%206.3l450.8-352.1a31.96%2031.96%200%20000-50.4z%22%20%2F%3E%3C%2Fsvg%3E") center/contain no-repeat}
 .update-state{display:flex;align-items:center;justify-content:flex-end;gap:6px}.update-state .ov-icon,.update-job .ov-icon{width:14px;height:14px;margin-inline-end:3px}.update-overview button .ov-icon,.ov-actions button .ov-icon,.ov-system-strip button .ov-icon{width:14px;height:14px;margin-inline-end:4px}
+
+/* Explicit list selection, shared settings routes and controls. */
+.settings-grid.settings-list{grid-template-columns:1fr;max-width:760px;margin:0 auto}.settings-list .settings-tile{min-height:60px}.settings-list .settings-tile-icon{background:transparent}.appearance-option .settings-icon{margin:0 auto}
