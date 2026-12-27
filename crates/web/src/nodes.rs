@@ -156,7 +156,7 @@ pub(crate) fn Nodes() -> impl IntoView {
                 let total=nodes.len();
                 let term=search.get().trim().to_lowercase();
                 let filtered=nodes.into_iter().filter(|n|term.is_empty()||n.node.name.to_lowercase().contains(&term)||display_endpoint(&n.node).to_lowercase().contains(&term)).collect::<Vec<_>>();
-                view! {<p data-node-summary=true>{format!("{}: {online} / {total}",tr("В сети","Online"))}</p>
+                view! {<p data-node-summary="true">{format!("{}: {online} / {total}",tr("В сети","Online"))}</p>
                 {filtered.is_empty().then(||view!{<p>{tr("Ничего не найдено","No matches")}</p>})}
                 <ul>{filtered.into_iter().map(|entry| {
                     let node=entry.node;let observed=entry.health;
