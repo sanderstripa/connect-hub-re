@@ -237,6 +237,21 @@ os.execv(real,[real,*args])
     for kind in ("sudoku","mtproto"):
         assert runtime(kind,"start")["phase"]=="running"
         assert runtime(kind,"stop")["phase"]=="stopped"
+    # A timed Sudoku key is removed by a supervised process deadline,
+    # including existing traffic, without an operator-requested restart.
+    sudoku_record=records["sudoku"][0]
+    timed_key=request(f'/api/v1/connections/{sudoku_record["id"]}/sudoku-device-key',
+        {"master_private_key":sudoku["master_private_key"]})["client_private_key"]
+    expiry=int(time.time())+15
+    timed=request(f'/api/v1/connections/{sudoku_record["id"]}/clients',
+        {"name":"expiry fixture","enabled":True,"expires_at":expiry,"credentials":{"key":timed_key}})
+    assert runtime("sudoku","start")["phase"]=="running"
+    assert any(row["name"]==timed["id"] for row in request("/api/v1/runtime/sudoku/users")["users"])
+    wait_for(lambda:runtime("sudoku")["phase"]=="running" and
+        all(row["name"]!=timed["id"] for row in request("/api/v1/runtime/sudoku/users")["users"]),
+        "Sudoku deadline removes only the expired device",timeout=35)
+    assert any(row["name"]==records["sudoku"][1]["id"] for row in request("/api/v1/runtime/sudoku/users")["users"])
+    assert runtime("sudoku","stop")["phase"]=="stopped"
     print("Three actual cores: simultaneous XHTTP/Sudoku/MTProto listeners, independent failure recovery, scoped edits and explicit stop verified.")
 except Exception:
     run("journalctl", "--no-pager", "-n", "200", *(item for account in accounts for item in ("-u",account)))

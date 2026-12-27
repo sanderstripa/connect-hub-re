@@ -77,7 +77,23 @@ fn XrayControls(raw:RwSignal<String>,method:bool,#[prop(default=false)]primary_o
             {move||match transport.get().as_str(){
                 "websocket"|"httpupgrade"=>view!{<Text raw path="/transport/path" label="Путь"/><Text raw path="/transport/host" label="Host"/>}.into_any(),
                 "grpc"=>view!{<Text raw path="/transport/service_name" label="Service name"/><Toggle raw path="/transport/multi_mode" label="Multi mode" default=false/>}.into_any(),
-                "xhttp"=>view!{<Text raw path="/transport/path" label="Путь"/><Text raw path="/transport/host" label="Host"/><Choice raw path="/transport/mode" label="Режим" default="auto" options=&["auto","packet-up","stream-up","stream-one"]/>}.into_any(),
+                "xhttp"=>view!{
+                    <Text raw path="/transport/path" label="Путь"/><Text raw path="/transport/host" label="Host"/><Choice raw path="/transport/mode" label="Режим" default="auto" options=&["auto","packet-up","stream-up","stream-one"]/>
+                    <details class="advanced-config"><summary>{crate::locale::tr("Расширенные параметры XHTTP","Advanced XHTTP parameters")}</summary>
+                    <Text raw path="/transport/extra/xPaddingBytes" label="xPaddingBytes (bytes / range)"/>
+                    <Toggle raw path="/transport/extra/xPaddingObfsMode" label="xPaddingObfsMode" default=false/>
+                    <Choice raw path="/transport/extra/xPaddingPlacement" label="xPaddingPlacement" default="queryInHeader" options=&["queryInHeader","cookie","header","query"]/>
+                    <Choice raw path="/transport/extra/xPaddingMethod" label="xPaddingMethod" default="repeat-x" options=&["repeat-x","tokenish"]/>
+                    <Text raw path="/transport/extra/scMaxEachPostBytes" label="scMaxEachPostBytes"/>
+                    <Text raw path="/transport/extra/scMinPostsIntervalMs" label="scMinPostsIntervalMs"/>
+                    <Number raw path="/transport/extra/scMaxBufferedPosts" label="scMaxBufferedPosts"/>
+                    <Text raw path="/transport/extra/scStreamUpServerSecs" label="scStreamUpServerSecs"/>
+                    <Text raw path="/transport/extra/xmux/maxConnections" label="XMUX maxConnections"/>
+                    <Text raw path="/transport/extra/xmux/maxConcurrency" label="XMUX maxConcurrency"/>
+                    <Text raw path="/transport/extra/xmux/hMaxRequestTimes" label="XMUX hMaxRequestTimes"/>
+                    <Text raw path="/transport/extra/xmux/hMaxReusableSecs" label="XMUX hMaxReusableSecs"/>
+                    </details>
+                }.into_any(),
                 _=>view!{}.into_any(),
             }}
         </div>

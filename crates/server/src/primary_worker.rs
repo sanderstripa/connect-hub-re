@@ -496,8 +496,12 @@ impl Supervisor {
         // A published Xray generation explicitly records its monotonic expiry
         // cutoff even if a wall-clock jump has since reverted.
         if observed.message.as_deref() == Some("engine stopped at client expiry") {
-            if let (Engine::Xray(runtime), Some(now)) = (&mut self.engine, trusted_now) {
-                trusted_now = Some(now.max(runtime.publication_now()));
+            if let Some(now)=trusted_now {
+                trusted_now=Some(match &mut self.engine {
+                    Engine::Xray(runtime)=>now.max(runtime.publication_now()),
+                    Engine::Sudoku(runtime)=>now.max(runtime.expiry_now()),
+                    _=>now,
+                });
             }
         }
         let retained = recovery_rows(&intent.rows, trusted_now);

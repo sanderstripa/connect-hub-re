@@ -294,6 +294,11 @@ pub fn client_profile(record:&Connection,clients:&[Client],client:&Client,server
     let mut outbound=json!({"protocol":record.config.protocol.name(),"settings":outbound_settings});
     if matches!(record.config.protocol,Protocol::Vless|Protocol::Vmess|Protocol::Trojan){
         let mut stream=options.render_stream().ok_or_else(||bad())?;
+        if let Some(extra)=stream["xhttpSettings"]["extra"].as_object(){
+            let client_extra=transport::xhttp_client_extra(extra);
+            let settings=stream["xhttpSettings"].as_object_mut().ok_or_else(||bad())?;
+            if client_extra.is_empty(){settings.remove("extra");}else{settings.insert("extra".into(),Value::Object(client_extra));}
+        }
         match options.security{
             Security::None=>{if tls_server_name.is_some(){return Err(bad());}}
             Security::Tls{certificate,alpn,..}=>{
@@ -358,6 +363,7 @@ pub fn xhttp_share(record:&Connection,clients:&[Client],client:&Client,host:&str
         uri.push_str(&format!("&sni={}",enc(r["serverName"].as_str().ok_or_else(fail)?)));
         if let Some(a)=r["alpn"].as_array(){uri.push_str(&format!("&alpn={}",enc(&a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","))));}
     }
+    if let Some(extra)=t.get("extra"){uri.push_str(&format!("&extra={}",enc(&extra.to_string())));}
     uri.push('#');uri.push_str(&enc(&client.config.name));
     Ok(uri)
 }
@@ -705,6 +711,15 @@ mod tests {
         assert!(direct_xhttp_scope(&rows));
         let (_, cutoff) = direct_xhttp_plan(&rows, 20).unwrap();
         assert_eq!(cutoff, Some(25));
+        let mut advanced=r.clone();
+        advanced.config.settings["transport"]["extra"]=json!({"xPaddingBytes":"100-1000","xmux":{"maxConnections":3},"serverMaxHeaderBytes":32768});
+        let profile=client_profile(&advanced,&users,&users[0],"example.com",1080,None,20).unwrap();
+        let extra=&profile["outbounds"][0]["streamSettings"]["xhttpSettings"]["extra"];
+        assert_eq!(extra["xPaddingBytes"],"100-1000");
+        assert!(extra.get("serverMaxHeaderBytes").is_none());
+        assert!(xhttp_share(&advanced,&users,&users[0],"example.com",None,20).unwrap().contains("&extra="));
+        advanced.config.settings["transport"]["extra"]["downloadSettings"]=json!({"security":"none"});
+        assert!(xhttp_share(&advanced,&users,&users[0],"example.com",None,20).is_err());
         assert!(xhttp_share(&r, &users, &users[0], "example.com", None, 20).is_ok());
         let (after, cutoff) = direct_xhttp_plan(&rows, 25).unwrap();
         assert_eq!(cutoff, Some(35));

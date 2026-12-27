@@ -32,12 +32,12 @@ fn wall_deadline(unix: i64) -> Result<SystemTime, EngineError> {
 
 // Retain trusted elapsed time and observed cutoff within this panel process.
 // A backwards clock step cannot revive a key that has already expired here.
-struct ExpiryClock {
+pub(crate) struct ExpiryClock {
     wall: SystemTime,
     at: Instant,
 }
 impl ExpiryClock {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             wall: SystemTime::now(),
             at: Instant::now(),
@@ -54,23 +54,23 @@ impl ExpiryClock {
         self.wall
     }
 
-    fn sample(&mut self) -> SystemTime {
+    pub(crate) fn sample(&mut self) -> SystemTime {
         self.observe(SystemTime::now(), Instant::now())
     }
 
-    fn record_cutoff(&mut self, unix_cutoff: i64) {
+    pub(crate) fn record_cutoff(&mut self, unix_cutoff: i64) {
         if let Ok(wall) = wall_deadline(unix_cutoff) {
             self.observe(wall, Instant::now());
         }
     }
 }
 
-struct Deadline {
+pub(crate) struct Deadline {
     wall: SystemTime,
     monotonic: Instant,
 }
 impl Deadline {
-    fn new(unix: i64, effective_now: SystemTime) -> Result<Self, EngineError> {
+    pub(crate) fn new(unix: i64, effective_now: SystemTime) -> Result<Self, EngineError> {
         let wall = wall_deadline(unix)?;
         let delay = wall
             .duration_since(effective_now.max(SystemTime::now()))
@@ -82,10 +82,18 @@ impl Deadline {
             .ok_or(EngineError::Deadline)?;
         Ok(Self { wall, monotonic })
     }
-    fn elapsed(&self) -> bool {
+    pub(crate) fn elapsed(&self) -> bool {
         SystemTime::now() >= self.wall || Instant::now() >= self.monotonic
     }
-    async fn wait(&self) {
+    pub(crate) async fn wait_before(&self, margin: Duration) {
+        while !self.elapsed()
+            && self.monotonic.saturating_duration_since(Instant::now()) > margin
+            && self.wall.duration_since(SystemTime::now()).unwrap_or_default() > margin {
+            sleep_until(self.monotonic.checked_sub(margin).unwrap_or(self.monotonic)
+                .min(Instant::now()+Duration::from_millis(100))).await;
+        }
+    }
+    pub(crate) async fn wait(&self) {
         while !self.elapsed() {
             // The monotonic deadline cannot be moved later by a wall clock rollback;
             // poll the wall clock too so a forward adjustment can revoke early.

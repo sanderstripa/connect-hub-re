@@ -17,7 +17,7 @@ pub(super) enum Transport {
     Raw,
     Websocket { path: String, #[serde(default)] host: String },
     Grpc { service_name: String, #[serde(default)] multi_mode: bool },
-    Xhttp { path: String, #[serde(default)] host: String, #[serde(default)] mode: XhttpMode },
+    Xhttp { path: String, #[serde(default)] host: String, #[serde(default)] mode: XhttpMode, #[serde(default)] extra: serde_json::Map<String,Value> },
     Httpupgrade { path: String, #[serde(default)] host: String },
 }
 #[derive(Debug, Default, Deserialize)]
@@ -43,6 +43,53 @@ fn text(s: &str, max: usize) -> bool {
 }
 fn path(s: &str) -> bool { text(s, 2048) && s.starts_with('/') }
 fn host(s: &str) -> bool { s.is_empty() || (text(s, 253) && !s.chars().any(char::is_whitespace)) }
+fn range(value:&Value,min:u64,max:u64)->bool{
+    if let Some(n)=value.as_u64(){return (min..=max).contains(&n);}
+    value.as_str().and_then(|v|{
+        if let Some((a,b))=v.split_once('-'){Some((a.parse::<u64>().ok()?,b.parse::<u64>().ok()?))}
+        else{let n=v.parse::<u64>().ok()?;Some((n,n))}
+    }).is_some_and(|(a,b)|a>=min&&a<=b&&b<=max)
+}
+fn token(value:&Value)->bool{
+    value.as_str().is_some_and(|v|!v.is_empty()&&v.len()<=128&&v.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'|b'.')))
+}
+fn xhttp_extra(extra:&serde_json::Map<String,Value>,mode:&XhttpMode)->bool{
+    extra.iter().all(|(key,value)|match key.as_str(){
+        "xPaddingBytes"=>range(value,1,65536),
+        "scMaxEachPostBytes"=>range(value,1,16_777_216),
+        "scMinPostsIntervalMs"=>range(value,0,60_000),
+        "scStreamUpServerSecs"=>range(value,1,86_400),
+        "scMaxBufferedPosts"=>value.as_u64().is_some_and(|n|n<=1024),
+        "serverMaxHeaderBytes"=>value.as_u64().is_some_and(|n|n<=1_048_576),
+        "sessionIDLength"=>range(value,1,128),
+        "uplinkChunkSize"=>range(value,1,65536),
+        "xPaddingObfsMode"|"noGRPCHeader"|"noSSEHeader"=>value.is_boolean(),
+        "xPaddingKey"|"xPaddingHeader"|"sessionIDKey"|"seqKey"|"uplinkDataKey"=>token(value),
+        "sessionIDTable"=>value.as_str().is_some_and(|v|!v.is_empty()&&v.len()<=128&&v.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'))),
+        "xPaddingPlacement"=>matches!(value.as_str(),Some("cookie"|"header"|"query"|"queryInHeader")),
+        "xPaddingMethod"=>matches!(value.as_str(),Some("repeat-x"|"tokenish")),
+        "sessionIDPlacement"|"seqPlacement"=>matches!(value.as_str(),Some("path"|"cookie"|"header"|"query")),
+        "uplinkDataPlacement"=>matches!(value.as_str(),Some("auto"|"body"))||matches!(mode,XhttpMode::PacketUp)&&matches!(value.as_str(),Some("cookie"|"header")),
+        "uplinkHTTPMethod"=>matches!(value.as_str(),Some("POST"|"PUT"|"PATCH"))||matches!(mode,XhttpMode::PacketUp)&&value.as_str()==Some("GET"),
+        "headers"=>value.as_object().is_some_and(|headers|headers.len()<=32&&headers.iter().all(|(k,v)|
+            !matches!(k.to_ascii_lowercase().as_str(),"host"|"content-length"|"transfer-encoding"|"connection"|"upgrade"|"proxy-authorization")
+            &&token(&json!(k))&&v.as_str().is_some_and(|s|s.len()<=4096&&!s.chars().any(char::is_control)))),
+        "xmux"=>value.as_object().is_some_and(|m|!(m.contains_key("maxConcurrency")&&m.contains_key("maxConnections"))&&m.iter().all(|(k,v)|
+            match k.as_str(){
+                "maxConcurrency"|"maxConnections"=>range(v,0,1024),
+                "cMaxReuseTimes"|"hMaxRequestTimes"=>range(v,0,1_000_000),
+                "hMaxReusableSecs"=>range(v,0,86_400),
+                "hKeepAlivePeriod"=>v.as_i64().is_some_and(|n|(-1..=86400).contains(&n)),
+                _=>false,
+            })),
+        // Nested StreamConfig and arbitrary H2 JSON are deliberately not
+        // accepted: neither may bypass the configured TLS/REALITY boundary.
+        _=>false,
+    })
+}
+pub(super) fn xhttp_client_extra(extra:&serde_json::Map<String,Value>)->serde_json::Map<String,Value>{
+    extra.iter().filter(|(k,_)|!matches!(k.as_str(),"noSSEHeader"|"scMaxBufferedPosts"|"scStreamUpServerSecs"|"serverMaxHeaderBytes")).map(|(k,v)|(k.clone(),v.clone())).collect()
+}
 impl Settings {
     pub fn secure_xhttp(&self) -> bool {
         matches!(self.transport, Transport::Xhttp{..}) && matches!(self.security, Security::Tls{..}|Security::Reality{..}) && self.method.is_none()
@@ -55,14 +102,15 @@ impl Settings {
                 json!({"network":"ws","wsSettings":{"path":p,"host":h}}),
             Transport::Grpc {service_name,multi_mode} if text(service_name, 256) =>
                 json!({"network":"grpc","grpcSettings":{"serviceName":service_name,"multiMode":multi_mode}}),
-            Transport::Xhttp {path:p,host:h,mode} if path(p) && host(h) =>
+            Transport::Xhttp {path:p,host:h,mode,extra} if path(p) && host(h) && xhttp_extra(extra,mode) =>
                 json!({"network":"xhttp","xhttpSettings":{"path":p,"host":h,"mode":match mode {
                     XhttpMode::Auto=>"auto",XhttpMode::PacketUp=>"packet-up",XhttpMode::StreamUp=>"stream-up",XhttpMode::StreamOne=>"stream-one"
-                }}}),
+                },"extra":extra}}),
             Transport::Httpupgrade {path:p,host:h} if path(p) && host(h) =>
                 json!({"network":"httpupgrade","httpupgradeSettings":{"path":p,"host":h}}),
             _=>return None,
         };
+        if stream["xhttpSettings"]["extra"].as_object().is_some_and(|m|m.is_empty()){stream["xhttpSettings"].as_object_mut()?.remove("extra");}
         match &self.security {
             Security::None => stream["security"]=json!("none"),
             Security::Tls {certificate,key,alpn} => {

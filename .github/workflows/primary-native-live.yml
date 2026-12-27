@@ -36,6 +36,25 @@ jobs:
           toolchain: 1.100.1
       - name: Pin and verify official native core archives
         run: bash packaging/tests/fetch-primary-test-cores.sh "${{ matrix.architecture }}" "$PWD/verified-cores"
+      - name: Verify the current upstream Xray compatibility candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          case "${{ matrix.architecture }}" in
+            amd64) asset=Xray-linux-64.zip;;
+            arm64) asset=Xray-linux-arm64-v8a.zip;;
+            *) exit 1;;
+          esac
+          tag=v26.12.22
+          release=$(gh api "repos/XTLS/Xray-core/releases/tags/$tag")
+          jq -e --arg tag "$tag" '.tag_name==$tag and .draft==false and .prerelease==false' <<<"$release"
+          digest=$(jq -er --arg asset "$asset" '.assets[]|select(.name==$asset)|.digest|select(test("^sha256:[0-9a-f]{64}$"))' <<<"$release")
+          mkdir -p "$PWD/current-xray"
+          curl --fail --location --silent --show-error "https://github.com/XTLS/Xray-core/releases/download/$tag/$asset" -o "$RUNNER_TEMP/current-xray.zip"
+          printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/current-xray.zip" | sha256sum --strict -c -
+          unzip -q "$RUNNER_TEMP/current-xray.zip" xray geoip.dat geosite.dat -d "$PWD/current-xray"
+          chmod 755 "$PWD/current-xray/xray"
       - name: Build exact-source native client-protocol test harnesses
         run: |
           set -Eeuo pipefail
@@ -67,6 +86,8 @@ jobs:
               -e CONNECT_HUB_SUDOKU_TEST_BINARY=/cores/sudoku \
               -e CONNECT_HUB_TELEMT_TEST_BINARY=/cores/telemt \
               "$image" sh -ec 'for test in xray_live sudoku_live mtproto_live; do /tests/"$test" --ignored --test-threads=1; done'
+            docker run --rm --network none --user 65534:65534 -e HOME=/tmp -v "$PWD/current-xray:/current:ro" -v "$PWD/native-tests:/tests:ro" \
+              -e CONNECT_HUB_XRAY_TEST_BINARY=/current/xray "$image" /tests/xray_live --ignored --test-threads=1
             # The separately privileged disposable guest tests the real
             # systemd units, not an inert executable or a mocked supervisor.
             docker run -d --name "$box" --privileged --cgroupns=private --network none --tmpfs /run --tmpfs /run/lock \

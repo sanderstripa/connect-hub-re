@@ -288,6 +288,7 @@ async fn real_tls_and_reality_traffic_with_local_certificate() {
     for transport in std::iter::once(json!({"network":"raw"})).chain(["auto","packet-up","stream-up","stream-one"].into_iter().map(|mode|json!({"network":"xhttp","path":"/secure","mode":mode}))) {
         secure_transport(transport).await;
     }
+    secure_transport(json!({"network":"xhttp","path":"/secure","mode":"packet-up","extra":{"xPaddingBytes":"100-1000","xmux":{"maxConnections":3}}})).await;
 }
 async fn secure_transport(transport:Value) {
     let binary=binary();

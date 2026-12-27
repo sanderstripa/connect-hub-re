@@ -7,10 +7,10 @@ use rand_core::{OsRng, RngCore};
 use serde::Deserialize;
 use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
-use crate::data::Store;
-use std::{collections::HashSet,io::Write,net::{IpAddr,SocketAddr},path::{Path,PathBuf},process::Stdio,time::Duration};
+use crate::{data::Store,runtime::{Deadline,ExpiryClock}};
+use std::{collections::HashSet,io::Write,net::{IpAddr,SocketAddr},path::{Path,PathBuf},process::Stdio,time::{Duration,UNIX_EPOCH}};
 use tempfile::TempDir;
-use tokio::{io::{AsyncReadExt,AsyncWriteExt},net::{TcpListener,TcpStream},process::{Child,Command},time::{sleep,timeout}};
+use tokio::{io::{AsyncReadExt,AsyncWriteExt},net::{TcpListener,TcpStream},process::{Child,Command},sync::{oneshot,watch},task::JoinHandle,time::{sleep,timeout}};
 
 type Result<T> = std::result::Result<T,String>;
 mod keys;
@@ -130,7 +130,7 @@ fn render_server_with_state(record:&Connection,clients:&[Client],now:i64,persist
     let mut seen=HashSet::new();
     for client in clients.iter().filter(|c|c.config.enabled&&c.config.expires_at.is_none_or(|t|t>now)){
         if client.connection_id!=record.id{return Err("client belongs to another connection".into());}
-        if client.config.expires_at.is_some(){return Err("future expiry is not implemented for Sudoku".into());}
+        if client.config.expires_at.is_some()&&!persistent{return Err("Sudoku expiry requires dedicated supervision".into());}
         let quota=monthly_quota(client.config.quota_bytes)?;
         if quota.is_some()&&!persistent{return Err("Sudoku monthly quota requires dedicated persistent state".into());}
         let c=Credential::parse(client)?;
@@ -163,7 +163,6 @@ pub fn render_client(record:&Connection,client:&Client,request:&SudokuProfileReq
     if c.key.len()==16{return Err("a device hash cannot be exported as a private client key".into());}
     keys::validate_device(&c.key,&opts.master_public_key)?;
     monthly_quota(client.config.quota_bytes)?;
-    if client.config.expires_at.is_some(){return Err("future expiry is not implemented for Sudoku".into());}
     let mut config=opts.base();
     config["mode"]=json!("client");config["name"]=json!(record.config.name);
     config["local_port"]=json!(request.local_port);
@@ -280,14 +279,18 @@ fn decode_chunks(mut bytes:&[u8])->Result<Vec<u8>>{
         result.extend_from_slice(&bytes[..n]);bytes=&bytes[n+2..];
     }
 }
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum End {Exited,Stopped,Expired,StopFailed}
 struct Running{
-    child:Child,
-    _dir:TempDir,
+    stop:Option<oneshot::Sender<()>>,
+    end:watch::Receiver<Option<End>>,
+    task:JoinHandle<End>,
+    cutoff:Option<i64>,
     controller_port:u16,
     token:String,
 }
 impl Running{
-    async fn start(bin:&Path,mut config:Value,state_dir:Option<&Path>)->Result<Self>{
+    async fn start(bin:&Path,mut config:Value,state_dir:Option<&Path>,cutoff:Option<i64>,deadline:Option<Deadline>)->Result<Self>{
         let bin=binary(bin)?;
         let listener=TcpListener::bind("127.0.0.1:0").await.map_err(|_|"could not reserve controller port")?;
         let port=listener.local_addr().map_err(|_|"could not read controller port")?.port();
@@ -312,47 +315,102 @@ impl Running{
             file.persist(&path).map_err(|_|"could not replace Sudoku config")?;
             path
         }else{candidate};
+        if deadline.as_ref().is_some_and(Deadline::elapsed){return Err("Sudoku client expiry reached before startup".into());}
         drop(listener);
         let mut cmd=command(&bin);
         cmd.arg("-c").arg(path).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child=cmd.spawn().map_err(|_|"could not launch Sudoku")?;
         if let Some(output)=child.stdout.take(){tokio::spawn(crate::security::drain_core_diagnostics(crate::security::CoreLog::Sudoku,output));}
         if let Some(output)=child.stderr.take(){tokio::spawn(crate::security::drain_core_diagnostics(crate::security::CoreLog::Sudoku,output));}
-        let mut running=Self{child,_dir:dir,controller_port:port,token};
+        let (stop,mut stop_requested)=oneshot::channel();
+        let (report,end)=watch::channel(None);
+        let task=tokio::spawn(async move{
+            let _dir=dir;
+            let expires=async {
+                match deadline.as_ref(){Some(limit)=>limit.wait().await,None=>std::future::pending::<()>().await}
+            };
+            let expiry_grace=async {
+                match deadline.as_ref(){Some(limit)=>limit.wait_before(Duration::from_secs(1)).await,None=>std::future::pending::<()>().await}
+            };
+            tokio::pin!(expires);
+            let reason=tokio::select!{
+                biased;
+                _=expiry_grace=>End::Expired,
+                _=&mut stop_requested=>End::Stopped,
+                _=child.wait()=>End::Exited,
+            };
+            let reason=match reason {
+                End::Expired=>{
+                    // Request the upstream checkpoint just before expiry.
+                    // Enforce the hard deadline independently if it stalls.
+                    tokio::select!{
+                        biased;
+                        _=&mut expires=>if child.kill().await.is_ok(){End::Expired}else{End::StopFailed},
+                        _=graceful_stop(&mut child)=>End::Expired,
+                    }
+                },
+                End::Stopped=>{
+                    // During a normal shutdown, never wait beyond a key's
+                    // independently supervised deadline, even if a core stalls.
+                    tokio::select!{
+                        biased;
+                        _=&mut expires=>if child.kill().await.is_ok(){End::Expired}else{End::StopFailed},
+                        result=graceful_stop(&mut child)=>if result.is_ok(){End::Stopped}else{End::StopFailed},
+                    }
+                }
+                other=>other
+            };
+            drop(child);
+            report.send_replace(Some(reason));
+            reason
+        });
+        let mut running=Self{stop:Some(stop),end,task,cutoff,controller_port:port,token};
         for _ in 0..30{
-            if running.child.try_wait().map_err(|_|"could not observe Sudoku process")?.is_some(){return Err("Sudoku exited during startup".into());}
+            if running.observed_end().is_some(){return Err("Sudoku exited during startup".into());}
             if controller_json(port,&running.token,"/version").await.is_ok() &&
                 TcpStream::connect(("127.0.0.1",data_port)).await.is_ok(){return Ok(running);}
             sleep(Duration::from_millis(100)).await;
         }
+        let _=running.stop().await;
         Err("Sudoku startup did not pass readiness checks".into())
     }
+    fn observed_end(&self)->Option<End>{
+        (*self.end.borrow()).or_else(||self.task.is_finished().then_some(End::StopFailed))
+    }
     async fn stop(&mut self)->Result<()>{
-        if self.child.try_wait().map_err(|_|"could not observe Sudoku process")?.is_none(){
+        if let Some(stop)=self.stop.take(){let _=stop.send(());}
+        match (&mut self.task).await{
+            Ok(End::Stopped|End::Expired|End::Exited)=>Ok(()),
+            _=>Err("Sudoku graceful shutdown or quota checkpoint not confirmed".into())
+        }
+    }
+}
+async fn graceful_stop(child:&mut Child)->Result<()>{
+        if child.try_wait().map_err(|_|"could not observe Sudoku process")?.is_none(){
             #[cfg(target_os="linux")]
             {
                 use rustix::process::{Pid,Signal,kill_process};
-                let pid=self.child.id().and_then(|p|i32::try_from(p).ok()).and_then(Pid::from_raw).ok_or("Sudoku PID unavailable")?;
+                let pid=child.id().and_then(|p|i32::try_from(p).ok()).and_then(Pid::from_raw).ok_or("Sudoku PID unavailable")?;
                 if kill_process(pid,Signal::TERM).is_ok() {
-                    if let Ok(Ok(status))=timeout(Duration::from_secs(10),self.child.wait()).await {
+                    if let Ok(Ok(status))=timeout(Duration::from_secs(10),child.wait()).await {
                         if status.success(){return Ok(());}
                         return Err("Sudoku stopped without confirming graceful checkpoint".into());
                     }
                 }
-                self.child.kill().await.map_err(|_|"could not stop Sudoku")?;
+                child.kill().await.map_err(|_|"could not stop Sudoku")?;
                 return Err("Sudoku required forced stop; quota checkpoint not confirmed".into());
             }
             #[cfg(not(target_os="linux"))]
-            self.child.kill().await.map_err(|_|"could not stop Sudoku")?;
+            child.kill().await.map_err(|_|"could not stop Sudoku")?;
         }
         Ok(())
-    }
 }
 pub struct SudokuRuntime{
     bin:Option<PathBuf>,
     allow_wildcard:bool,
     active:Option<Running>,
     state_dir:Option<PathBuf>,
+    clock:ExpiryClock,
     status:RuntimeStatus,
     #[cfg(target_os="linux")]
     worker:Option<crate::primary_worker::WorkerClient>,
@@ -360,7 +418,7 @@ pub struct SudokuRuntime{
 impl SudokuRuntime{
     pub fn new(bin:Option<PathBuf>,allow_wildcard:bool)->Self{
         let phase=if bin.is_some(){RuntimePhase::Stopped}else{RuntimePhase::NotConfigured};
-        Self{bin,allow_wildcard,active:None,state_dir:None,#[cfg(target_os="linux")] worker:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
+        Self{bin,allow_wildcard,active:None,state_dir:None,clock:ExpiryClock::new(),#[cfg(target_os="linux")] worker:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
     }
     #[cfg(target_os="linux")]
     pub(crate) fn with_state_dir(mut self,path:PathBuf)->Self{self.state_dir=Some(path);self}
@@ -369,13 +427,18 @@ impl SudokuRuntime{
     }
     pub fn binary(&self)->Result<PathBuf>{self.bin.clone().ok_or("Sudoku executable is not configured".into())}
     pub fn status(&mut self)->RuntimeStatus{
-        if let Some(active)=self.active.as_mut(){
-            if active.child.try_wait().map_or(true,|v|v.is_some()){
-                self.active=None;self.clear(RuntimePhase::Failed,Some("Sudoku process exited".into()));
+        if let Some(reason)=self.active.as_ref().and_then(Running::observed_end){
+            let ended=self.active.take();
+            if reason==End::Expired{
+                if let Some(cutoff)=ended.as_ref().and_then(|a|a.cutoff){self.clock.record_cutoff(cutoff);}
+                self.clear(RuntimePhase::Stopped,Some("engine stopped at client expiry".into()));
+            }else{
+                self.clear(RuntimePhase::Failed,Some("Sudoku process exited or shutdown failed".into()));
             }
         }
         self.status.clone()
     }
+    pub(crate) fn expiry_now(&mut self)->i64 {self.clock.sample().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs().min(i64::MAX as u64) as i64}
     pub fn running(&mut self)->bool{self.status().phase==RuntimePhase::Running}
     #[cfg(target_os="linux")]
     pub(crate) async fn attach_worker(&mut self)->Result<()> {
@@ -430,7 +493,9 @@ impl SudokuRuntime{
         if rows.iter().any(|(c,_)|c.config.enabled&&c.id!=record.id&&c.config.port==record.config.port){
             return Err("Sudoku wildcard port conflicts with another enabled connection".into());
         }
-        let config=render_server_with_state(record,clients,crate::now(),self.state_dir.is_some())?;
+        let now=self.expiry_now();
+        let config=render_server_with_state(record,clients,now,self.state_dir.is_some())?;
+        let cutoff=clients.iter().filter(|c|c.config.enabled).filter_map(|c|c.config.expires_at).filter(|t|*t>now).min();
         verify(&bin,&config).await?;
         if matches!(action,RuntimeAction::Validate){
             let mut observed=self.status();observed.message=Some("Sudoku accepted the candidate configuration".into());return Ok(observed);
@@ -438,7 +503,8 @@ impl SudokuRuntime{
         if !self.allow_wildcard{return Err("Sudoku wildcard activation requires the explicit operator flag; use an isolated network".into());}
         if let Some(active)=self.active.as_mut(){active.stop().await?;}
         self.active=None;self.clear(RuntimePhase::Stopped,None);
-        match Running::start(&bin,config,self.state_dir.as_deref()).await{
+        let deadline=cutoff.map(|t|Deadline::new(t,self.clock.sample())).transpose().map_err(|e|e.to_string())?;
+        match Running::start(&bin,config,self.state_dir.as_deref(),cutoff,deadline).await{
             Ok(active)=>{self.active=Some(active);self.status=RuntimeStatus{phase:RuntimePhase::Running,active_connections:1,started_at:Some(crate::now()),message:None};Ok(self.status())}
             Err(error)=>{self.clear(RuntimePhase::Failed,Some(error.clone()));Err(error)}
         }
@@ -478,7 +544,7 @@ mod tests{
         assert!(render_server(&c,&[k.clone()],0).is_err());
         assert_eq!(render_server_with_state(&c,&[k.clone()],0,true).unwrap()["users"][0]["data"],2);
         k.config.quota_bytes=None;
-        k.config.expires_at=Some(100);assert!(render_server(&c,&[k.clone()],0).is_err());k.config.expires_at=None;
+        k.config.expires_at=Some(100);assert!(render_server(&c,&[k.clone()],0).is_err());assert!(render_server_with_state(&c,&[k.clone()],0,true).is_ok());assert!(render_server_with_state(&c,&[k.clone()],100,true).is_err());k.config.expires_at=None;
         c.config.settings["unrecognized"]=json!(true);assert!(render_server(&c,&[k],0).is_err());
     }
     #[test]
