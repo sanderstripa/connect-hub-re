@@ -10,11 +10,18 @@ use tokio::{
 };
 
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    // Keep listener ports distinct from Linux's ephemeral client range and
+    // from earlier fixtures (including sockets still in TIME_WAIT).
+    // Probe the wildcard address because XHTTP public fixtures bind it.
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(20000);
+    loop {
+        let port = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert!(port < 30000, "fixture listener port range exhausted");
+        if std::net::TcpListener::bind(("0.0.0.0", port)).is_ok() {
+            return port;
+        }
+    }
 }
 fn configuration(port: u16, protocol: Protocol, credentials: Value) -> Value {
     configuration_with(port, protocol, credentials, json!({}))
