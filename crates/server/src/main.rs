@@ -130,8 +130,11 @@ enum Command {
         #[arg(long)]
         endpoint: String,
         /// Read the pairing token from standard input, not arguments.
-        #[arg(long, required=true)]
+        #[arg(long, required_unless_present="token_file", conflicts_with="token_file")]
         token_stdin: bool,
+        /// Read the token from a locally provisioned systemd credential file.
+        #[arg(long)]
+        token_file: Option<PathBuf>,
         /// Send every 30 seconds, retry temporary failures, stop on rejection.
         #[arg(long)]
         repeat: bool,
@@ -340,10 +343,14 @@ async fn main() -> anyhow::Result<()> {
         Command::ServeTuicWorker => connect_hub_server::tuic::worker::serve().await.map_err(anyhow::Error::msg)?,
         #[cfg(target_os = "linux")]
         Command::ServeHy2Worker => connect_hub_server::hy2::worker::serve().await.map_err(anyhow::Error::msg)?,
-        Command::NodeHeartbeat { endpoint, token_stdin:_, repeat } => {
+        Command::NodeHeartbeat { endpoint, token_stdin:_, token_file, repeat } => {
             use std::io::{BufRead, Read};
             let mut secret=zeroize::Zeroizing::new(String::new());
-            std::io::BufReader::new(std::io::stdin().take(66)).read_line(&mut secret)?;
+            if let Some(path)=token_file {
+                std::io::BufReader::new(std::fs::File::open(path)?.take(66)).read_line(&mut secret)?;
+            } else {
+                std::io::BufReader::new(std::io::stdin().take(66)).read_line(&mut secret)?;
+            }
             anyhow::ensure!(secret.ends_with('\n'),"pairing token must end with newline");
             secret.pop();
             loop {

@@ -291,7 +291,7 @@ jobs:
             install -m 0644 /fixture/ca.crt /usr/local/share/ca-certificates/re-node-fixture.crt
             update-ca-certificates
             python3 -c "import json,pathlib,os; g=json.load(open(\"/fixture/node-pair.json\")); os.umask(0o077); p=pathlib.Path(\"/etc/connect-hub-re\"); (p/\"node-heartbeat.conf\").write_text(\"NODE_HEARTBEAT_ENDPOINT=\"+g[\"endpoint\"]+chr(10)); (p/\"node-heartbeat.token\").write_text(g[\"token\"]+chr(10))"
-            systemctl enable --now connect-hub-re-heartbeat.service
+            systemctl enable --now connect-hub-re-heartbeat.service || { systemctl status connect-hub-re-heartbeat.service --no-pager; journalctl -u connect-hub-re-heartbeat.service --no-pager; exit 1; }
             systemctl is-active --quiet connect-hub-re-heartbeat.service
           '
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /var/tmp/node-test.py service-wait

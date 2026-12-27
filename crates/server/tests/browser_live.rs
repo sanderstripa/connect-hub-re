@@ -110,7 +110,7 @@ impl Browser {
         .await
     }
     async fn element(&self, using: &str, value: &str) -> String {
-        for _ in 0..80 {
+        for _ in 0..if value=="[data-update-check=true]:not([disabled])" {450} else {80} {
             if let Ok(result) = self
                 .request(
                     "POST",

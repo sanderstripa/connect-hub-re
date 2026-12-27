@@ -94,7 +94,7 @@ creates root-owned mode-0600 files:
 
 Run `sudo systemctl enable --now connect-hub-re-heartbeat.service`.
 The dedicated unprivileged service has no panel database access and reads the
-token through standard input. It is not enabled by installation. After rotation,
+token through the service manager’s private credential directory. It is not enabled by installation. After rotation,
 update the private files and restart the service explicitly. Disable the service
 with `sudo systemctl disable --now connect-hub-re-heartbeat.service`.
 On key expiry, issue a fresh pairing and replace the saved credential.
