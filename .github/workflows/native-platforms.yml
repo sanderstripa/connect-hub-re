@@ -215,7 +215,7 @@ jobs:
           trap 'docker exec "$box" journalctl -u connect-hub-re -u connect-hub-re-hy2.service -u connect-hub-re-tuic.service --no-pager || true; docker rm -f "$box" "$triple_block" "$control_node" || true; docker network rm "$net" || true; rm -rf "$fixture"' EXIT
           docker build -t re-native-publication-test - <<'DOCKER'
           FROM debian:13-slim
-          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd-sysv libgcc-s1 passwd curl util-linux ca-certificates iproute2 python3 openssl && rm -rf /var/lib/apt/lists/*
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd-sysv libgcc-s1 passwd curl util-linux ca-certificates iproute2 python3 openssl caddy && rm -rf /var/lib/apt/lists/*
           DOCKER
           cat >"$fixture/failing.c" <<'C'
           #include <stdio.h>

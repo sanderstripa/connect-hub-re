@@ -626,8 +626,7 @@ if publication:
         assert binary.read_bytes()==candidate
         apply(Path("/fixture/failing-xray").read_bytes(),False)
         assert binary.read_bytes()==candidate
-        apply(initial,True)
-        assert binary.read_bytes()==initial
+        # Keep the new binary installed for the independent traffic acceptance.
         print("Published core update: active generation recovered, rollback verified, identical profiles, GeoData and HTTPS/panel PIDs")
     if not bootstrap:
         choices = json.load(opener.open(origin + "/api/v1/subscriptions/published/clients", timeout=5))
