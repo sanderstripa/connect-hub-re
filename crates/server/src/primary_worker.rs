@@ -488,6 +488,15 @@ impl Supervisor {
                 }
             }
         }
+        if observed.phase==RuntimePhase::Running {
+            if let Engine::Xray(runtime)=&mut self.engine {
+                match runtime.quota_tick(&intent.rows,&intent.policy.clone().unwrap_or_default()).await {
+                    Ok(false)=>{},
+                    Ok(true)=>{let _=self.durable_stop().await;self.recovery_requires_confirmation=true;self.event(6,"All eligible Xray quotas exhausted");return;},
+                    Err(_)=>{let _=self.durable_stop().await;self.recovery_requires_confirmation=true;self.event(4,"Xray quota enforcement failed; stopped rather than allowing unmetered traffic");return;},
+                }
+            }
+        }
         let current = ClockAnchor::sample();
         let mut trusted_now = intent
             .clock
@@ -827,7 +836,7 @@ pub async fn serve(
         ).with_state_dir(Path::new(kind.state_dir()).to_path_buf())),
         Kind::Mtproto => Engine::Mtproto(crate::mtproto::MtprotoRuntime::new(Some(binary.clone())).with_quota_state(Path::new(kind.state_dir()).join("quota-state.json"))),
         Kind::Xray => {
-            let mut r = crate::runtime::Runtime::new(Some(binary.clone()));
+            let mut r = crate::runtime::Runtime::new(Some(binary.clone())).with_quota_state(Path::new(kind.state_dir()).join("quota-state.json"))?;
             if let Some(p) = &publication {
                 r.enable_publication(&p.origin, p.trojan, p.vmess, p.grpc)
                     .map_err(|_| "invalid worker Xray publication")?;
@@ -942,7 +951,7 @@ pub async fn validate_update(kind:Kind,candidate:PathBuf,allow_sudoku_wildcard:b
     let mut engine=match kind{
         Kind::Sudoku=>Engine::Sudoku(crate::sudoku::SudokuRuntime::new(Some(candidate),allow_sudoku_wildcard).with_state_dir(Path::new(kind.state_dir()).to_path_buf())),
         Kind::Mtproto=>Engine::Mtproto(crate::mtproto::MtprotoRuntime::new(Some(candidate)).with_quota_state(Path::new(kind.state_dir()).join("quota-state.json"))),
-        Kind::Xray=>{let mut runtime=crate::runtime::Runtime::new(Some(candidate));if let Some(p)=publication{runtime.enable_publication(&p.origin,p.trojan,p.vmess,p.grpc).map_err(|_|"invalid publication")?;}Engine::Xray(runtime)}
+        Kind::Xray=>{let mut runtime=crate::runtime::Runtime::new(Some(candidate)).with_quota_state(Path::new(kind.state_dir()).join("quota-state.json"))?;if let Some(p)=publication{runtime.enable_publication(&p.origin,p.trojan,p.vmess,p.grpc).map_err(|_|"invalid publication")?;}Engine::Xray(runtime)}
     };
     engine.action(&intent.rows,intent.policy.as_ref(),RuntimeAction::Validate).await?;
     Ok(())

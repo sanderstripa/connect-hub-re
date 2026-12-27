@@ -18,6 +18,7 @@ use tokio::{
 use uuid::Uuid;
 mod transport;
 pub(crate) mod statistics;
+pub(crate) mod quota;
 pub mod publication;
 use transport::{Settings, Security, Transport};
 
@@ -104,6 +105,16 @@ pub(crate) fn direct_xhttp_scope(records: &[(Connection, Vec<Client>)]) -> bool 
         }
     }
     found
+}
+
+/// Configuration preview only: the worker applies the real persisted quota
+/// state before activation. Never use this helper to launch an engine.
+pub(crate) fn quota_preview(rows:&mut [(Connection,Vec<Client>)]){
+    for (record,clients) in rows{
+        if record.config.protocol==Protocol::Vless&&serde_json::from_value::<Settings>(record.config.settings.clone()).is_ok_and(|s|s.secure_xhttp()){
+            for c in clients{if c.config.quota_bytes.is_some_and(|n|n>0){c.config.quota_bytes=None;}}
+        }
+    }
 }
 
 pub(crate) fn direct_xhttp_plan(records: &[(Connection, Vec<Client>)], now: i64)
@@ -268,7 +279,12 @@ pub fn client_profile(record:&Connection,clients:&[Client],client:&Client,server
     }
     if !client.config.enabled||client.config.expires_at.is_some_and(|t|t<=now)||client.connection_id!=record.id||!clients.iter().any(|c|c==client){return Err(credential_error());}
     let options:Settings=serde_json::from_value(record.config.settings.clone()).map_err(|_|bad())?;
-    render_local_with_expiry(&[(record.clone(),clients.to_vec())],now,record.config.protocol==Protocol::Vless&&options.secure_xhttp())?;
+    let governed=record.config.protocol==Protocol::Vless&&options.secure_xhttp();
+    let mut profile_clients=clients.to_vec();
+    // Profile validation is not activation: only the dedicated quota-aware
+    // runtime may remove positive caps before constructing the engine config.
+    if governed {for c in &mut profile_clients{if c.config.quota_bytes.is_some_and(|n|n>0){c.config.quota_bytes=None;}}}
+    render_local_with_expiry(&[(record.clone(),profile_clients)],now,governed)?;
     if matches!(&options.security,Security::None)&&!ip.is_some_and(|p|p.is_loopback()){return Err(bad());}
     let mut outbound_settings=json!({"address":server_host,"port":record.config.port});
     match record.config.protocol{

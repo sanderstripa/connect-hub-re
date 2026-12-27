@@ -818,3 +818,56 @@ async fn real_approved_peer_route_uses_native_mtls_tunnel_without_direct_fallbac
         eprintln!("Verified actual named peer route through authenticated SOCKS over native mutual TLS; no fallback when peer fails");
     }).await.unwrap()
 }
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore="requires trusted Xray, OpenSSL and an isolated network"]
+async fn real_sampled_xhttp_quota_survives_restart(){
+    use connect_hub_domain::{RuntimeAction,RuntimePhase};
+    use connect_hub_server::{data,runtime::Runtime};
+    use std::os::unix::fs::PermissionsExt;
+    timeout(Duration::from_secs(60),async{
+        let bin=binary();let dir=tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(),std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (first,first_task)=target().await;let (second,second_task)=target().await;
+        let forbidden=TcpListener::bind("127.0.0.1:0").await.unwrap();let forbidden_addr=forbidden.local_addr().unwrap();
+        // Test-only executable shim permits exactly the disposable echo sockets.
+        // The real core owns the listener, encryption, counters and connections.
+        let wrapper=dir.path().join("fixture-xray");
+        let ports=[first.port(),second.port(),forbidden_addr.port()];
+        let code=format!("#!/usr/bin/python3\nimport json,os,sys\na=sys.argv[1:]\nif 'run' in a and '-config' in a:\n p=a[a.index('-config')+1]\n with open(p) as f: c=json.load(f)\n if any(i.get('protocol')=='vless' for i in c.get('inbounds',[])):\n  c['outbounds'][0]['settings']={{'finalRules':[{{'action':'allow','network':'tcp','ip':['127.0.0.1/32'],'port':v}} for v in {:?}]}}\n  with open(p,'w') as f: json.dump(c,f)\nos.execv({},[{},*a])\n",ports,serde_json::to_string(&bin).unwrap(),serde_json::to_string(&bin).unwrap());
+        std::fs::write(&wrapper,code).unwrap();std::fs::set_permissions(&wrapper,std::fs::Permissions::from_mode(0o700)).unwrap();
+        let key=dir.path().join("key.pem");let cert=dir.path().join("cert.pem");
+        assert!(tokio::process::Command::new("openssl").args(["req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost"]).arg("-keyout").arg(&key).arg("-out").arg(&cert).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().await.unwrap().success());
+        let cert=std::fs::read_to_string(cert).unwrap();let key=std::fs::read_to_string(key).unwrap();
+        let (r,c)=records_with(free_port(),Protocol::Vless,json!({"id":"93640058-3f65-43d9-820f-668c361d3055"}),json!({"transport":{"network":"xhttp","path":"/quota","mode":"packet-up"},"security":{"type":"tls","certificate":cert.lines().collect::<Vec<_>>(),"key":key.lines().collect::<Vec<_>>(),"alpn":["h2"]}}));
+        let db=data::open(&dir.path().join("db.sqlite")).await.unwrap();let r=data::create_connection(&db,r.config).await.unwrap();
+        let mut limited=c.config.clone();limited.quota_bytes=Some(16);let limited=data::create_client(&db,&r.id,limited).await.unwrap();
+        let mut other=c.config;other.credentials=json!({"id":"6df9f303-899e-4e59-9ec8-0e93946eaa19"});let other=data::create_client(&db,&r.id,other).await.unwrap();
+        let rows=vec![(r.clone(),vec![limited.clone(),other.clone()])];let cap_path=dir.path().join("quota.json");
+        let mut runtime=Runtime::new(Some(wrapper.clone())).with_quota_state(cap_path.clone()).unwrap();
+        assert_eq!(runtime.action(&db,RuntimeAction::Start).await.unwrap().phase,RuntimePhase::Running);
+        let p=free_port();let profile=xray::client_profile(&r,&rows[0].1,&limited,"127.0.0.1",p,Some("localhost"),0).unwrap();let mut client=start_fixture(&bin,&profile).await;
+        relay(p,first,false).await;first_task.await.unwrap();client.stop().await.unwrap();
+        runtime.quota_tick(&rows,&Default::default()).await.unwrap();
+        let state:Value=serde_json::from_slice(&std::fs::read(&cap_path).unwrap()).unwrap();let counters=&state["clients"][&limited.id]["total"];
+        assert!(counters.as_array().unwrap().iter().map(|n|n.as_u64().unwrap()).sum::<u64>()>=16);
+        // Verify the live supervisor removed the exhausted key before any
+        // operator stop, not merely when the panel is restarted.
+        let mut denied=start_fixture(&bin,&profile).await;let mut s=connect(p).await;
+        s.write_all(&[5,1,0]).await.unwrap();let mut reply=[0;2];s.read_exact(&mut reply).await.unwrap();assert_eq!(reply,[5,0]);
+        let mut request=vec![5,1,0,1,127,0,0,1];request.extend(forbidden_addr.port().to_be_bytes());s.write_all(&request).await.unwrap();
+        assert!(timeout(Duration::from_secs(2),forbidden.accept()).await.is_err(),"live exhausted key was not removed");drop(s);denied.stop().await.unwrap();
+        assert_eq!(runtime.action(&db,RuntimeAction::Stop).await.unwrap().phase,RuntimePhase::Stopped);drop(runtime);
+        let mut runtime=Runtime::new(Some(wrapper)).with_quota_state(cap_path).unwrap();
+        assert_eq!(runtime.action(&db,RuntimeAction::Start).await.unwrap().phase,RuntimePhase::Running);
+        // Old limited key is no longer admitted after a process restart.
+        let mut client=start_fixture(&bin,&profile).await;let mut s=connect(p).await;
+        s.write_all(&[5,1,0]).await.unwrap();let mut reply=[0;2];s.read_exact(&mut reply).await.unwrap();assert_eq!(reply,[5,0]);
+        let mut connect_request=vec![5,1,0,1,127,0,0,1];connect_request.extend(forbidden_addr.port().to_be_bytes());s.write_all(&connect_request).await.unwrap();
+        assert!(timeout(Duration::from_secs(2),forbidden.accept()).await.is_err(),"exhausted key reached the echo target");drop(s);client.stop().await.unwrap();
+        let p=free_port();let profile=xray::client_profile(&r,&rows[0].1,&other,"127.0.0.1",p,Some("localhost"),0).unwrap();let mut client=start_fixture(&bin,&profile).await;
+        relay(p,second,false).await;second_task.await.unwrap();client.stop().await.unwrap();
+        runtime.action(&db,RuntimeAction::Stop).await.unwrap();
+    }).await.unwrap();
+}

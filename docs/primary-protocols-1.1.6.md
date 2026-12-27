@@ -21,3 +21,7 @@ Skip a line when its core already exists. The onboarding helper downloads checks
 
 ## Acceptance boundaries
 Native traffic fixtures run in disposable Linux network namespaces. Real public DNS/firewall, Telegram DCs, Telegram mobile/Desktop application builds and other third-party clients require operator acceptance. The adapter does not enforce durable byte quotas or implement all upstream experimental options. Public TLS certificates, TLS proxy placement, and selected listen ports depend on the actual server. Do not claim universal client or public Internet validation from isolated fixtures.
+
+## Unreleased follow-up candidate 1.1.7
+
+The dedicated Xray worker records non-reset VLESS/XHTTP TLS and REALITY counters in a private durable checkpoint. It samples independently of the web panel, removes exhausted credentials from the next generation and stops the listener if none remain. An individual exhausted key can cause other keys on the same core to reconnect. This is a sampled cumulative quota, not exact byte policing: traffic between samples, abrupt termination and recovery from older state can affect accounting. The worker checkpoint is distinct from the panel's observed statistics. Raising the cap above observed use allows explicitly starting the key again. Legacy and unsupported modes retain their existing restrictions.

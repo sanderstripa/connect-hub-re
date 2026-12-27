@@ -244,6 +244,8 @@ pub struct Runtime {
     status: RuntimeStatus,
     expiry_clock: ExpiryClock,
     pending_expiry: Option<Arc<()>>,
+    quota: Option<xray::quota::Ledger>,
+    active_limits: xray::quota::Limits,
     #[cfg(target_os="linux")]
     worker:Option<crate::primary_worker::WorkerClient>,
 }
@@ -263,6 +265,8 @@ impl Runtime {
             approved_peer:None,
             expiry_clock: ExpiryClock::new(),
             pending_expiry: None,
+            quota: None,
+            active_limits: Default::default(),
             #[cfg(target_os="linux")]
             worker:None,
             status: RuntimeStatus {
@@ -272,6 +276,43 @@ impl Runtime {
                 message: None,
             },
         }
+    }
+
+    #[doc(hidden)]
+    pub fn with_quota_state(mut self,path:PathBuf)->Result<Self,String>{
+        self.quota=Some(xray::quota::Ledger::open(path)?);Ok(self)
+    }
+
+    async fn sample_quota(&mut self)->Result<(),String>{
+        if self.quota.is_none(){return Ok(());}
+        let Some((generation,reader,started_at))=self.usage_reader()else{
+            return if self.running()&&!self.active_limits.is_empty(){Err("quota counters unavailable".into())}else{Ok(())};
+        };
+        let sample=reader.read(started_at).await.map_err(str::to_owned)?;
+        if !self.usage_is_current(&generation){return Err("quota generation changed".into());}
+        self.quota.as_mut().unwrap().observe(&sample)
+    }
+
+    /// Called by the dedicated worker independently of browser activity.
+    /// A depleted credential is removed from the next generation; if no
+    /// listeners remain the old process is stopped rather than left open.
+    #[doc(hidden)]
+    pub async fn quota_tick(&mut self,rows:&[(connect_hub_domain::Connection,Vec<connect_hub_domain::Client>)],policy:&connect_hub_domain::XrayNetworkPolicy)->Result<bool,String>{
+        if self.quota.is_none()||!self.running(){return Ok(false);}
+        if let Err(e)=self.sample_quota().await{
+            if self.active_limits.is_empty(){return Ok(false);}
+            let _=self.stop_owned_engine().await;return Err(e);
+        }
+        let ledger=self.quota.as_ref().unwrap();
+        if !self.active_limits.iter().any(|(id,cap)|ledger.used(id)>=*cap){return Ok(false);}
+        let (retained,_)=ledger.filter(rows)?;
+        if retained.iter().all(|(r,_)|!r.config.enabled){
+            self.stop_owned_engine().await?;self.active_limits.clear();self.clear(RuntimePhase::Stopped,Some("all Xray quotas exhausted".into()));return Ok(true);
+        }
+        if let Err(e)=self.action_with_snapshot(rows,policy,RuntimeAction::Restart).await{
+            let _=self.stop_owned_engine().await;return Err(e);
+        }
+        Ok(false)
     }
 
     #[cfg(target_os="linux")]
@@ -473,10 +514,12 @@ impl Runtime {
     /// Authenticated read-only preview of the same candidate used by Start/Restart.
     /// Ephemeral statistics socket and opaque per-generation identifiers are not emitted.
     pub(crate) async fn overview_config(&mut self,db:&Store)->Result<serde_json::Value,String>{
-        let records=xray::stored_records(db).await.map_err(|_|"could not read configuration")?;
-        let now=if self.publication.is_some(){self.publication_now()}else{crate::now()};
+        let mut records=xray::stored_records(db).await.map_err(|_|"could not read configuration")?;
+        if self.is_dedicated(){xray::quota_preview(&mut records);}
+        let direct=xray::direct_xhttp_scope(&records);
+        let now=if self.publication.is_some()||direct{self.publication_now()}else{crate::now()};
         let records=match &self.publication{Some(deployment)=>deployment.xray_snapshot(&records).map_err(|e|e.to_string())?,None=>std::borrow::Cow::Borrowed(records.as_slice())};
-        let (mut value,_)=match &self.publication{Some(deployment)=>deployment.plan(&records,now),None=>xray::render_local(&records,now).map(|config|(config,None))}.map_err(|e|e.to_string())?;
+        let (mut value,_)=match &self.publication{Some(deployment)=>deployment.plan(&records,now),None if direct=>xray::direct_xhttp_plan(&records,now),None=>xray::render_local(&records,now).map(|config|(config,None))}.map_err(|e|e.to_string())?;
         let policy=crate::network_policy::load(db).await.map_err(|_|"could not read Xray routing or DNS policy")?;
         crate::network_policy::apply_with_peer(&mut value,&policy,self.approved_peer.as_deref()).map_err(str::to_owned)?;
         Ok(value)
@@ -521,14 +564,24 @@ impl Runtime {
             .clone()
             .ok_or("engine executable is not configured")?;
         if matches!(action, RuntimeAction::Stop) {
+            // Final best-effort sample; even a storage failure cannot prevent
+            // stopping the child. Never claim lossless crash accounting.
+            let sampled=self.sample_quota().await;
             self.pending_expiry = None;
             self.stop_owned_engine().await?;
+            let limited=!self.active_limits.is_empty();self.active_limits.clear();
             self.clear(RuntimePhase::Stopped, None);
+            if limited{sampled?;}
             return Ok(self.status());
         }
         if matches!(action, RuntimeAction::Start) && self.running() {
             return Err("engine is already running".into());
         }
+        if !matches!(action,RuntimeAction::Validate)&&self.running(){
+            if let Err(e)=self.sample_quota().await{if !self.active_limits.is_empty(){self.stop_owned_engine().await?;return Err(e);}}
+        }
+        let filtered=self.quota.as_ref().map(|q|q.filter(records)).transpose()?;
+        let (records,limits)=match &filtered{Some((rows,limits))=>(rows.as_slice(),limits.clone()),None=>(records,Default::default())};
         let direct_xhttp = xray::direct_xhttp_scope(records);
         let now = if self.publication.is_some() || direct_xhttp {
             self.publication_now()
@@ -556,6 +609,7 @@ impl Runtime {
             Some(Arc::new(xray::statistics::Reader::prepare(&binary, &mut config, &records, now)
                 .map_err(|err| err.to_string())?))
         } else { None };
+        if !limits.is_empty()&&statistics.is_none(){return Err("quota requires available private Xray statistics".into());}
         // Never interrupt the old process merely because a candidate is invalid.
         xray::verify(&binary, &config)
             .await
@@ -574,6 +628,7 @@ impl Runtime {
         match SupervisedEngine::start(&binary, &config, cutoff, effective_now, statistics).await {
             Ok(engine) => {
                 self.engine = Some(engine);
+                self.active_limits=limits;
                 self.status = RuntimeStatus {
                     phase: RuntimePhase::Running,
                     active_connections: config["inbounds"].as_array().map_or(0, Vec::len),

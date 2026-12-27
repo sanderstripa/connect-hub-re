@@ -614,6 +614,7 @@ fn ClientEditor(
       <h2>"Конфигурация клиента"</h2><label>"Название"<input required prop:value=move||name.get() on:input=move|e|name.set(event_target_value(&e))/></label><label class="check"><input type="checkbox" prop:checked=move||enabled.get() on:change=move|e|enabled.set(event_target_checked(&e))/>"Включён"</label>
       <label>{if is_sudoku{crate::locale::tr("Месячный лимит, байт (кратно 1 000 000 000)","Monthly quota, bytes (multiples of 1,000,000,000)")}else{crate::locale::tr("Лимит, байт (необязательно)","Quota, bytes (optional)")}}<input type="number" min="0" step=if is_sudoku{"1000000000"}else{"1"} prop:value=move||quota.get() on:input=move|e|quota.set(event_target_value(&e))/></label><label>"Истечение, Unix-время (необязательно)"<input type="number" min="0" prop:value=move||expires.get() on:input=move|e|expires.set(event_target_value(&e))/></label>
       {if client_protocol==Some(Protocol::Vless){Some(view!{
+        <p class="muted">{crate::locale::tr("Для VLESS/XHTTP лимит накопительный; отключение по счётчикам допускает перерасход между измерениями.","VLESS/XHTTP uses a cumulative sampled quota; traffic between samples can exceed the limit.")}</p>
         <button type="button" disabled=move||busy.get() on:click=move|_|{
             let Ok(mut config)=serde_json::from_str::<serde_json::Value>(&credentials.get_untracked())else{return;};
             if config["id"].as_str().is_some_and(|s|!s.is_empty())&&!confirm("Заменить UUID клиента?"){return;}
