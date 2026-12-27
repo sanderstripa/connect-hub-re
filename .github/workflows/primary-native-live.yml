@@ -9,6 +9,7 @@ on:
       - 'rust-toolchain.toml'
       - 'packaging/tests/fetch-primary-test-cores.sh'
       - 'packaging/tests/primary-independence-smoke.py'
+      - 'packaging/tests/package-three-engine.py'
       - 'packaging/debian/**'
       - '.github/workflows/primary-native-live.yml'
   workflow_dispatch:

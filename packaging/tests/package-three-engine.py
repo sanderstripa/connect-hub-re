@@ -330,9 +330,13 @@ elif phase=="dedicated":
     xunit="connect-hub-re-xray.service"
     xconfig=Path("/etc/connect-hub-re/primary-xray")
     assert not xconfig.exists() and b"CONNECT_HUB_XRAY_WORKER=" not in env.read_bytes()
-    old_pids=[prop(service,"MainPID") for service in (hy2,tuic,https)]
+    old_pids=[prop(service,"MainPID") for service in (hy2,tuic)]
+    https_config=Path("/etc/connect-hub-re/https.caddy").read_bytes()
+    assert prop(https,"MainPID")!="0"
     old_environment=env.read_bytes()
-    command("systemctl","stop",panel)
+    # HTTPS Requires=panel; explicitly stopping the panel also stops HTTPS.
+    # Start the two units together so systemd retains the declared ordering.
+    command("systemctl","stop",https,panel)
     command(str(app/"provision-primary-accounts.sh"))
     fd=os.open(xconfig,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
     with os.fdopen(fd,"w") as stream:
@@ -340,14 +344,15 @@ elif phase=="dedicated":
     with env.open("ab") as stream:stream.write(b"CONNECT_HUB_XRAY_WORKER=true\n")
     command("systemctl","start",xunit)
     command("runuser","-u","connect-hub-re","--",str(app/"connect-hub"),"check-primary-worker","xray","--binary",str(app/"xray"),"--origin",origin,"--trojan","--vmess","--grpc")
-    command("systemctl","start",panel)
+    command("systemctl","start",panel,https)
     for _ in range(60):
         try:
             if api("/health")["storage"]=="ready":break
         except (OSError,RuntimeError):time.sleep(.25)
     else:raise RuntimeError("combined dedicated panel failed to restart")
     assert env.read_bytes()==old_environment+b"CONNECT_HUB_XRAY_WORKER=true\n"
-    assert [prop(service,"MainPID") for service in (hy2,tuic,https)]==old_pids
+    assert [prop(service,"MainPID") for service in (hy2,tuic)]==old_pids
+    assert prop(https,"MainPID")!="0" and Path("/etc/connect-hub-re/https.caddy").read_bytes()==https_config
     assert len({prop(s,"ControlGroup") for s in (panel,xunit,hy2,tuic)})==4
     assert api("/runtime/xray")["phase"]=="stopped"
     original_profiles()
@@ -355,14 +360,15 @@ elif phase=="dedicated":
     for e in ("xray","hy2","tuic"):assert api("/runtime/"+e,"start")["phase"]=="running"
     xpid=prop(xunit,"MainPID")
     assert int(xpid)>0
-    command("systemctl","restart",panel)
+    command("systemctl","restart",panel,https)
     for _ in range(60):
         try:
             if api("/health")["storage"]=="ready":break
         except (OSError,RuntimeError):time.sleep(.25)
     else:raise RuntimeError("combined dedicated panel restart failed")
     assert prop(xunit,"MainPID")==xpid
-    assert [prop(service,"MainPID") for service in (hy2,tuic,https)]==old_pids
+    assert [prop(service,"MainPID") for service in (hy2,tuic)]==old_pids
+    assert prop(https,"MainPID")!="0" and Path("/etc/connect-hub-re/https.caddy").read_bytes()==https_config
     assert all(api("/runtime/"+e)["phase"]=="running" for e in ("xray","hy2","tuic"))
     print("Combined trusted HTTPS fixture: dedicated Xray retained its independent service and all profiles across panel restart")
 elif phase=="stop-tuic":
