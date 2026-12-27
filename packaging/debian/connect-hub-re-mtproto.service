@@ -20,7 +20,6 @@ Restart=on-failure
 RestartSec=5s
 TimeoutStartSec=25s
 TimeoutStopSec=30s
-KillMode=mixed
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes

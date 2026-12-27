@@ -226,6 +226,132 @@ async fn real_telemt_authentication_users_and_lifecycle(){
 }
 
 
+/// A wire-level WEB client fixture using the documented Telegram carrier.
+async fn web_request(port:u16,method:&str,path:&str,headers:&[(&str,&str)],body:&[u8])->(u16,std::collections::BTreeMap<String,String>,Vec<u8>){
+    let mut socket=TcpStream::connect(("127.0.0.1",port)).await.unwrap();
+    let mut request=format!("{method} {path} HTTP/1.1\r\nHost: proxy.example.test\r\nX-Forwarded-For: 198.51.100.12\r\nConnection: close\r\nContent-Length: {}\r\n",body.len());
+    for (name,value) in headers{request.push_str(&format!("{name}: {value}\r\n"));}
+    request.push_str("\r\n");
+    socket.write_all(request.as_bytes()).await.unwrap();socket.write_all(body).await.unwrap();
+    let mut raw=Vec::new();
+    timeout(Duration::from_secs(35),socket.take(2*1024*1024).read_to_end(&mut raw)).await.unwrap().unwrap();
+    let offset=raw.windows(4).position(|w|w==b"\r\n\r\n").unwrap();
+    let head=std::str::from_utf8(&raw[..offset]).unwrap();
+    let mut lines=head.split("\r\n");
+    let status=lines.next().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+    let headers:std::collections::BTreeMap<String,String>=lines.filter_map(|line|line.split_once(':').map(|(k,v)|(k.to_ascii_lowercase(),v.trim().to_owned()))).collect();
+    let mut body=&raw[offset+4..];
+    if headers.get("transfer-encoding").is_some_and(|v|v.eq_ignore_ascii_case("chunked")){
+        let mut decoded=Vec::new();
+        loop{
+            let end=body.windows(2).position(|w|w==b"\r\n").unwrap();
+            let size=usize::from_str_radix(std::str::from_utf8(&body[..end]).unwrap(),16).unwrap();
+            body=&body[end+2..];
+            if size==0{break;}
+            assert!(size+2<=body.len()&&&body[size..size+2]==b"\r\n");
+            decoded.extend_from_slice(&body[..size]);body=&body[size+2..];
+        }
+        (status,headers,decoded)
+    }else{(status,headers,body.to_vec())}
+}
+fn web_frame(kind:u8,id:u32,payload:&[u8])->Vec<u8>{
+    let mut frame=vec![kind,(id>>16) as u8,(id>>8) as u8,id as u8];
+    frame.extend((payload.len() as u32).to_be_bytes());frame.extend(payload);frame
+}
+fn append_web_data(mut frames:&[u8],relay:&mut Vec<u8>){
+    while !frames.is_empty(){
+        assert!(frames.len()>=8);
+        let n=u32::from_be_bytes(frames[4..8].try_into().unwrap()) as usize;
+        assert!(n<=frames.len()-8);
+        if frames[0]==2&&frames[1..4]==[0,0,1]{relay.extend_from_slice(&frames[8..8+n]);}
+        frames=&frames[8+n..];
+    }
+}
+async fn ws_send(socket:&mut TcpStream,opcode:u8,payload:&[u8]){
+    let mut frame=vec![0x80|opcode];
+    if payload.len()<126{frame.push(0x80|payload.len() as u8);}
+    else{assert!(payload.len()<=65535);frame.push(0x80|126);frame.extend((payload.len() as u16).to_be_bytes());}
+    let mut mask=[0u8;4];OsRng.fill_bytes(&mut mask);frame.extend(mask);
+    frame.extend(payload.iter().enumerate().map(|(i,b)|b^mask[i%4]));
+    socket.write_all(&frame).await.unwrap();
+}
+async fn websocket_carrier(port:u16,token:&str,carrier:&str,batch:&[u8])->Vec<u8>{
+    use base64::{Engine as _,engine::general_purpose::STANDARD};
+    let mut key=[0u8;16];OsRng.fill_bytes(&mut key);
+    let protocol=if carrier=="websocket-lanes"{format!("tproxy-lane-v1.{token}.1")}else{format!("tproxy-v1.{token}")};
+    let mut socket=TcpStream::connect(("127.0.0.1",port)).await.unwrap();
+    let request=format!("GET /telegram/web/api/v1/ws HTTP/1.1\r\nHost: proxy.example.test\r\nX-Forwarded-For: 198.51.100.12\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: {protocol}\r\n\r\n",STANDARD.encode(key));
+    socket.write_all(request.as_bytes()).await.unwrap();
+    timeout(Duration::from_secs(10),async{
+        let mut response=Vec::new();
+        while !response.ends_with(b"\r\n\r\n"){
+            assert!(response.len()<8192);
+            response.push(socket.read_u8().await.unwrap());
+        }
+        let response=String::from_utf8(response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 101"));
+        assert!(response.lines().any(|line|line.split_once(':').is_some_and(|(k,v)|k.eq_ignore_ascii_case("sec-websocket-protocol")&&v.trim()==protocol)));
+        ws_send(&mut socket,2,batch).await;
+        let mut relay=Vec::new();let mut message=Vec::new();
+        while relay.len()<20{
+            let mut header=[0u8;2];socket.read_exact(&mut header).await.unwrap();
+            assert_eq!(header[1]&0x80,0);
+            let n=match header[1]&127{126=>socket.read_u16().await.unwrap() as u64,127=>socket.read_u64().await.unwrap(),n=>n as u64};
+            assert!(n<=2*1024*1024);
+            let mut data=vec![0;n as usize];socket.read_exact(&mut data).await.unwrap();
+            match header[0]&15 {
+                2|0=>{message.extend(data);if header[0]&0x80!=0{append_web_data(&message,&mut relay);message.clear();}},
+                9=>ws_send(&mut socket,10,&data).await,
+                10=>(),
+                _=>panic!("unexpected WEB websocket frame type"),
+            }
+        }
+        ws_send(&mut socket,8,&1000u16.to_be_bytes()).await;
+        relay
+    }).await.expect("WEB websocket traffic timed out")
+}
+async fn web_relay(port:u16,secret:&[u8],carrier:&str){
+    use base64::{Engine as _,engine::general_purpose::URL_SAFE_NO_PAD};
+    let mut dd=vec![0xdd];dd.extend(secret);
+    let capability=URL_SAFE_NO_PAD.encode(signature(&dd,b"tdesktop-web-proxy-bridge-v2\nproxy.example.test\ntelegram/web"));
+    let (_,_,document)=web_request(port,"GET",&format!("/telegram/web/?bridge={capability}"),&[("Accept","application/vnd.telemt.web-recovery+json")],&[]).await;
+    let recovery:Value=serde_json::from_slice(&document).expect("authenticated WEB recovery document");
+    let bootstrap=recovery.as_object().unwrap().iter().find(|(k,v)|k.to_ascii_lowercase().contains("bootstrap")&&v.as_str().is_some_and(|v|v.len()==43)).and_then(|(_,v)|v.as_str()).expect("fresh bootstrap token");
+    let authorization=format!("Bearer {bootstrap}");
+    let (status,headers,welcome)=web_request(port,"POST","/telegram/web/api/v1/session",&[("Authorization",&authorization),("Content-Type","application/octet-stream")],&web_frame(0x10,0,&[1])).await;
+    assert_eq!(status,200);assert_eq!(welcome,web_frame(0x11,0,&[]));
+    assert_eq!(headers.get("x-carrier-mode").map(String::as_str),Some(carrier));
+    let token=headers.get("x-session-token").unwrap();
+    let auth=format!("Bearer {token}");
+    // Ordinary MTProxy padded-intermediate bytes carried without FakeTLS.
+    let mut nonce=[0u8;64];OsRng.fill_bytes(&mut nonce);
+    nonce[0]=0x42;nonce[56..60].fill(0xdd);nonce[60..62].copy_from_slice(&2i16.to_le_bytes());
+    let mut plain=nonce.to_vec();plain.extend(proof_frame());
+    let encrypted=ctr(&salted_key(&nonce,secret),&nonce[40..56],&plain).unwrap();
+    let mut packet=nonce[..56].to_vec();packet.extend(&encrypted[56..]);
+    let mut batch=web_frame(1,1,&[]);batch.extend(web_frame(2,1,&packet));
+    let relay=if carrier.starts_with("websocket"){websocket_carrier(port,token,carrier,&batch).await}else{
+    let mut up_headers=vec![("Authorization",auth.as_str()),("Content-Type","application/octet-stream"),("X-Up-Seq","1")];
+    if carrier=="https-lanes"{up_headers.push(("X-Lane-ID","1"));}
+    let (status,_,_)=web_request(port,"POST","/telegram/web/api/v1/up",&up_headers,&batch).await;
+    assert_eq!(status,204);
+    let mut cursor="0".to_owned();let mut relay=Vec::new();
+    for _ in 0..4 {
+        let mut headers=vec![("Authorization",auth.as_str()),("Content-Type","application/octet-stream"),("X-Down-Cursor",cursor.as_str())];
+        if carrier=="https-lanes"{headers.push(("X-Lane-ID","1"));}
+        let (status,h,body)=web_request(port,"POST","/telegram/web/api/v1/down",&headers,&[]).await;
+        assert!(status==200||status==204);
+        cursor=h.get("x-down-cursor").unwrap().clone();
+        append_web_data(&body,&mut relay);
+        if relay.len()>=20{break;}
+    }
+    relay};
+    nonce.reverse();
+    let decrypted=ctr(&salted_key(&nonce,secret),&nonce[40..56],&relay).unwrap();
+    assert_eq!(decrypted,proof_frame(),"WEB authenticated carrier did not relay the proof frame");
+    let _=web_request(port,"DELETE","/telegram/web/api/v1/session",&[("Authorization",&auth)],&[]).await;
+}
+
 #[tokio::test]
 #[ignore="requires trusted checksum-verified Telemt and isolated network"]
 async fn real_web_listener_decoy_and_link(){
@@ -244,7 +370,8 @@ async fn real_web_listener_decoy_and_link(){
             let _=stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nWEB-DECO").await;
         });}
     });
-    let r:Connection=post(&app,"/api/v1/connections",&cookie,json!({"name":"Telegram WEB","protocol":"mtproto","listen":"127.0.0.1","port":port,"enabled":true,"settings":{"web":{"host":"proxy.example.test","public_addr":"203.0.113.10:443","base_path":"telegram/web","decoy":addr,"carrier":"https"}}})).await;
+    let (upstream,upstream_task)=socks_fixture().await;
+    let r:Connection=post(&app,"/api/v1/connections",&cookie,json!({"name":"Telegram WEB","protocol":"mtproto","listen":"127.0.0.1","port":port,"enabled":true,"settings":{"socks5_upstream":upstream,"web":{"host":"proxy.example.test","public_addr":"203.0.113.10:443","base_path":"telegram/web","decoy":addr,"carrier":"https"}}})).await;
     let c:Client=post(&app,&format!("/api/v1/connections/{}/clients",r.id),&cookie,json!({"name":"web","enabled":true,"credentials":{"secret":"0123456789abcdef0123456789abcdef"}})).await;
     let p:MtprotoProfile=post(&app,&format!("/api/v1/connections/{}/clients/{}/mtproto-profile",r.id,c.id),&cookie,json!({"server_host":"proxy.example.test"})).await;
     assert!(p.link.starts_with("tg://webproxy?server=proxy.example.test%2Ftelegram%2Fweb&secret="));
@@ -255,6 +382,16 @@ async fn real_web_listener_decoy_and_link(){
     let mut response=Vec::new();
     timeout(Duration::from_secs(8),s.read_to_end(&mut response)).await.unwrap().unwrap();
     assert!(String::from_utf8_lossy(&response).contains("WEB-DECO"));
+    web_relay(port,&hex::decode("0123456789abcdef0123456789abcdef").unwrap(),"https").await;
     let _:RuntimeStatus=post(&app,"/api/v1/runtime/mtproto",&cookie,json!("stop")).await;
+    for carrier in ["https-lanes","websocket","websocket-lanes"]{
+        let mut draft=r.config.clone();draft.settings["web"]["carrier"]=json!(carrier);
+        let _:Connection=parse(call(&app,"PUT",&format!("/api/v1/connections/{}",r.id),Some(&cookie),Some(ORIGIN),Some(serde_json::to_value(draft).unwrap())).await).await;
+        let status:RuntimeStatus=post(&app,"/api/v1/runtime/mtproto",&cookie,json!("start")).await;
+        assert_eq!(status.phase,RuntimePhase::Running);
+        web_relay(port,&hex::decode("0123456789abcdef0123456789abcdef").unwrap(),carrier).await;
+        let _:RuntimeStatus=post(&app,"/api/v1/runtime/mtproto",&cookie,json!("stop")).await;
+    }
     task.abort();
+    upstream_task.abort();
 }
