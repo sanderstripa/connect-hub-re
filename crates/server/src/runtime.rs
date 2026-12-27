@@ -521,7 +521,8 @@ impl Runtime {
         if matches!(action, RuntimeAction::Start) && self.running() {
             return Err("engine is already running".into());
         }
-        let now = if self.publication.is_some() {
+        let direct_xhttp = xray::direct_xhttp_scope(records);
+        let now = if self.publication.is_some() || direct_xhttp {
             self.publication_now()
         } else {
             crate::now()
@@ -532,6 +533,7 @@ impl Runtime {
         };
         let (mut config, cutoff) = match &self.publication {
             Some(deployment) => deployment.plan(&records, now),
+            None if direct_xhttp => xray::direct_xhttp_plan(&records, now),
             None => xray::render_local(&records, now).map(|config| (config, None)),
         }
         .map_err(|err| err.to_string())?;
@@ -542,7 +544,7 @@ impl Runtime {
         crate::network_policy::apply_with_peer(&mut config,&policy,self.approved_peer.as_deref()).map_err(str::to_owned)?;
         // A separate directory and opaque labels for each exact candidate.
         // Local adapters without published HTTPS routes retain their previous configuration.
-        let statistics = if self.publication.is_some() {
+        let statistics = if self.publication.is_some() || direct_xhttp {
             Some(Arc::new(xray::statistics::Reader::prepare(&binary, &mut config, &records, now)
                 .map_err(|err| err.to_string())?))
         } else { None };

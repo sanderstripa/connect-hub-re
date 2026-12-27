@@ -115,6 +115,12 @@ impl Credential{
 /// Render one explicit wildcard candidate. Exact device hashes are used in the
 /// server configuration; no client private key is written to the engine file.
 pub fn render_server(record:&Connection,clients:&[Client],now:i64)->Result<Value>{
+    render_server_with_state(record,clients,now,false)
+}
+fn monthly_quota(bytes:Option<i64>)->Result<Option<i64>>{
+    match bytes { None|Some(0)=>Ok(None),Some(n) if n>0&&n%1_000_000_000==0=>Ok(Some(n/1_000_000_000)),_=>Err("Sudoku monthly quota must be a whole decimal GB (1000000000 bytes)".into()) }
+}
+fn render_server_with_state(record:&Connection,clients:&[Client],now:i64,persistent:bool)->Result<Value>{
     if record.config.protocol!=Protocol::Sudoku || !record.config.enabled{return Err("select an enabled Sudoku connection".into());}
     if !matches!(record.config.listen,IpAddr::V6(v) if v.is_unspecified()) || record.config.port==0{
         return Err("this Sudoku core listens on all interfaces; the connection address must explicitly be ::".into());
@@ -124,14 +130,15 @@ pub fn render_server(record:&Connection,clients:&[Client],now:i64)->Result<Value
     let mut seen=HashSet::new();
     for client in clients.iter().filter(|c|c.config.enabled&&c.config.expires_at.is_none_or(|t|t>now)){
         if client.connection_id!=record.id{return Err("client belongs to another connection".into());}
-        if client.config.quota_bytes.is_some()||client.config.expires_at.is_some(){
-            return Err("generic quotas and future expiry are not implemented for Sudoku".into());
-        }
+        if client.config.expires_at.is_some(){return Err("future expiry is not implemented for Sudoku".into());}
+        let quota=monthly_quota(client.config.quota_bytes)?;
+        if quota.is_some()&&!persistent{return Err("Sudoku monthly quota requires dedicated persistent state".into());}
         let c=Credential::parse(client)?;
         keys::validate_device(&c.key,&opts.master_public_key)?;
         let hash=c.hash()?;
         if !seen.insert(hash.clone()){return Err("duplicate Sudoku device hash".into());}
         let mut user=json!({"alias":client.id,"key":hash});
+        if let Some(gb)=quota{user["data"]=json!(gb);}
         if let Some(bandwidth)=c.bandwidth_mbps{user["bandwidth"]=json!(bandwidth);}
         users.push(user);
     }
@@ -155,7 +162,8 @@ pub fn render_client(record:&Connection,client:&Client,request:&SudokuProfileReq
     let c=Credential::parse(client)?;
     if c.key.len()==16{return Err("a device hash cannot be exported as a private client key".into());}
     keys::validate_device(&c.key,&opts.master_public_key)?;
-    if client.config.quota_bytes.is_some()||client.config.expires_at.is_some(){return Err("generic quotas and future expiry are not implemented for Sudoku".into());}
+    monthly_quota(client.config.quota_bytes)?;
+    if client.config.expires_at.is_some(){return Err("future expiry is not implemented for Sudoku".into());}
     let mut config=opts.base();
     config["mode"]=json!("client");config["name"]=json!(record.config.name);
     config["local_port"]=json!(request.local_port);
@@ -279,7 +287,7 @@ struct Running{
     token:String,
 }
 impl Running{
-    async fn start(bin:&Path,mut config:Value)->Result<Self>{
+    async fn start(bin:&Path,mut config:Value,state_dir:Option<&Path>)->Result<Self>{
         let bin=binary(bin)?;
         let listener=TcpListener::bind("127.0.0.1:0").await.map_err(|_|"could not reserve controller port")?;
         let port=listener.local_addr().map_err(|_|"could not read controller port")?.port();
@@ -290,9 +298,20 @@ impl Running{
         config["external_controller"]=json!(format!("127.0.0.1:{port}"));
         config["secret"]=json!(token);
         let dir=tempfile::tempdir().map_err(|_|"could not allocate private config directory")?;
-        let path=private_file(&dir,&config)?;
+        let candidate=private_file(&dir,&config)?;
         // Preflight the exact candidate before opening any listener.
-        let mut check=command(&bin);check.arg("-c").arg(&path).arg("-test");output(check).await?;
+        let mut check=command(&bin);check.arg("-c").arg(&candidate).arg("-test");output(check).await?;
+        // The native quota checkpoint is adjacent to the config. Preserve the
+        // exact filename across every managed restart, with atomically replaced
+        // private config and no changes to the upstream usage file.
+        let path=if let Some(state)=state_dir{
+            let mut file=tempfile::NamedTempFile::new_in(state).map_err(|_|"could not create persistent Sudoku configuration")?;
+            serde_json::to_writer(&mut file,&config).map_err(|_|"could not serialize Sudoku config")?;
+            file.as_file().sync_all().map_err(|_|"could not sync Sudoku config")?;
+            let path=state.join("server.config.json");
+            file.persist(&path).map_err(|_|"could not replace Sudoku config")?;
+            path
+        }else{candidate};
         drop(listener);
         let mut cmd=command(&bin);
         cmd.arg("-c").arg(path).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -310,6 +329,20 @@ impl Running{
     }
     async fn stop(&mut self)->Result<()>{
         if self.child.try_wait().map_err(|_|"could not observe Sudoku process")?.is_none(){
+            #[cfg(target_os="linux")]
+            {
+                use rustix::process::{Pid,Signal,kill_process};
+                let pid=self.child.id().and_then(|p|i32::try_from(p).ok()).and_then(Pid::from_raw).ok_or("Sudoku PID unavailable")?;
+                if kill_process(pid,Signal::TERM).is_ok() {
+                    if let Ok(Ok(status))=timeout(Duration::from_secs(10),self.child.wait()).await {
+                        if status.success(){return Ok(());}
+                        return Err("Sudoku stopped without confirming graceful checkpoint".into());
+                    }
+                }
+                self.child.kill().await.map_err(|_|"could not stop Sudoku")?;
+                return Err("Sudoku required forced stop; quota checkpoint not confirmed".into());
+            }
+            #[cfg(not(target_os="linux"))]
             self.child.kill().await.map_err(|_|"could not stop Sudoku")?;
         }
         Ok(())
@@ -319,6 +352,7 @@ pub struct SudokuRuntime{
     bin:Option<PathBuf>,
     allow_wildcard:bool,
     active:Option<Running>,
+    state_dir:Option<PathBuf>,
     status:RuntimeStatus,
     #[cfg(target_os="linux")]
     worker:Option<crate::primary_worker::WorkerClient>,
@@ -326,8 +360,10 @@ pub struct SudokuRuntime{
 impl SudokuRuntime{
     pub fn new(bin:Option<PathBuf>,allow_wildcard:bool)->Self{
         let phase=if bin.is_some(){RuntimePhase::Stopped}else{RuntimePhase::NotConfigured};
-        Self{bin,allow_wildcard,active:None,#[cfg(target_os="linux")] worker:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
+        Self{bin,allow_wildcard,active:None,state_dir:None,#[cfg(target_os="linux")] worker:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
     }
+    #[cfg(target_os="linux")]
+    pub(crate) fn with_state_dir(mut self,path:PathBuf)->Self{self.state_dir=Some(path);self}
     fn clear(&mut self,phase:RuntimePhase,message:Option<String>){
         self.status=RuntimeStatus{phase,active_connections:0,started_at:None,message};
     }
@@ -394,7 +430,7 @@ impl SudokuRuntime{
         if rows.iter().any(|(c,_)|c.config.enabled&&c.id!=record.id&&c.config.port==record.config.port){
             return Err("Sudoku wildcard port conflicts with another enabled connection".into());
         }
-        let config=render_server(record,clients,crate::now())?;
+        let config=render_server_with_state(record,clients,crate::now(),self.state_dir.is_some())?;
         verify(&bin,&config).await?;
         if matches!(action,RuntimeAction::Validate){
             let mut observed=self.status();observed.message=Some("Sudoku accepted the candidate configuration".into());return Ok(observed);
@@ -402,7 +438,7 @@ impl SudokuRuntime{
         if !self.allow_wildcard{return Err("Sudoku wildcard activation requires the explicit operator flag; use an isolated network".into());}
         if let Some(active)=self.active.as_mut(){active.stop().await?;}
         self.active=None;self.clear(RuntimePhase::Stopped,None);
-        match Running::start(&bin,config).await{
+        match Running::start(&bin,config,self.state_dir.as_deref()).await{
             Ok(active)=>{self.active=Some(active);self.status=RuntimeStatus{phase:RuntimePhase::Running,active_connections:1,started_at:Some(crate::now()),message:None};Ok(self.status())}
             Err(error)=>{self.clear(RuntimePhase::Failed,Some(error.clone()));Err(error)}
         }
@@ -436,7 +472,12 @@ mod tests{
         c.config.listen="127.0.0.1".parse().unwrap();assert!(render_server(&c,&[k.clone()],0).is_err());
         c.config.listen="::".parse().unwrap();
         k.config.enabled=false;assert!(render_server(&c,&[k.clone()],0).is_err());k.config.enabled=true;
-        k.config.quota_bytes=Some(1);assert!(render_server(&c,&[k.clone()],0).is_err());k.config.quota_bytes=None;
+        k.config.quota_bytes=Some(1);assert!(render_server(&c,&[k.clone()],0).is_err());
+        assert!(render_server_with_state(&c,&[k.clone()],0,true).is_err());
+        k.config.quota_bytes=Some(2_000_000_000);
+        assert!(render_server(&c,&[k.clone()],0).is_err());
+        assert_eq!(render_server_with_state(&c,&[k.clone()],0,true).unwrap()["users"][0]["data"],2);
+        k.config.quota_bytes=None;
         k.config.expires_at=Some(100);assert!(render_server(&c,&[k.clone()],0).is_err());k.config.expires_at=None;
         c.config.settings["unrecognized"]=json!(true);assert!(render_server(&c,&[k],0).is_err());
     }

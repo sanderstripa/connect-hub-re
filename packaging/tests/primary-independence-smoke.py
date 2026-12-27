@@ -122,7 +122,7 @@ os.execv(real,[real,*args])
     for kind,(protocol,listen,port,options,credentials) in definitions.items():
         draft={"name":kind,"protocol":protocol,"listen":listen,"port":port,"enabled":True,"settings":options}
         record=request("/api/v1/connections",draft)
-        client=request(f'/api/v1/connections/{record["id"]}/clients',{"name":"fixture","enabled":True,"credentials":credentials})
+        client=request(f'/api/v1/connections/{record["id"]}/clients',{"name":"fixture","enabled":True,"credentials":credentials,**({"quota_bytes":2_000_000_000} if kind in ("sudoku","mtproto") else {})})
         records[kind]=(record,client,draft,credentials)
         assert runtime(kind,"validate")["phase"]=="stopped"
     xray_record=records["xray"][0]
@@ -130,6 +130,8 @@ os.execv(real,[real,*args])
     for kind in kinds:
         assert runtime(kind,"start")["phase"]=="running"
     assert_running(*kinds)
+    sudoku_users=request("/api/v1/runtime/sudoku/users")["users"]
+    assert any(row["name"]==records["sudoku"][1]["id"] and row["limit"]==2_000_000_000 for row in sudoku_users), sudoku_users
     inventory=request("/api/v1/network/ports")
     observed={row["owner"]:row for row in inventory["dedicated_workers"]}
     for kind in kinds:
@@ -230,6 +232,11 @@ os.execv(real,[real,*args])
     assert not (Path("/var/lib")/f"{name}-xray"/"intent.json").exists()
     assert_running("sudoku","mtproto")
     for kind in kinds: assert runtime(kind,"stop")["phase"]=="stopped"
+    # Retain exact checkpoint location across explicit managed restarts.
+    assert (Path("/var/lib")/f"{name}-sudoku"/"server.config.json").is_file()
+    for kind in ("sudoku","mtproto"):
+        assert runtime(kind,"start")["phase"]=="running"
+        assert runtime(kind,"stop")["phase"]=="stopped"
     print("Three actual cores: simultaneous XHTTP/Sudoku/MTProto listeners, independent failure recovery, scoped edits and explicit stop verified.")
 except Exception:
     run("journalctl", "--no-pager", "-n", "200", *(item for account in accounts for item in ("-u",account)))

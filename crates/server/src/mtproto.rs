@@ -119,10 +119,10 @@ fn expiry_iso(timestamp:i64)->Result<String>{
     let hour=timestamp/3600%24;let minute=timestamp/60%60;let second=timestamp%60;
     Ok(format!("{year:04}-{month:02}-{:02}T{hour:02}:{minute:02}:{second:02}Z",days+1))
 }
-/// No silent acceptance of quotas not yet enforceable across process restarts.
+/// Positive quotas require a dedicated persistent state path at activation.
 fn check_policy(c:&Client)->Result<()> {
-    if c.config.quota_bytes.is_some_and(|n|n>0) {
-        return Err("MTProto persistent quota enforcement is not implemented yet".into());
+    if c.config.quota_bytes.is_some_and(|n|n<0) {
+        return Err("negative MTProto quota".into());
     }
     if let Some(expiry)=c.config.expires_at {expiry_iso(expiry)?;}
     Ok(())
@@ -152,7 +152,11 @@ pub fn profile(record:&Connection,client:&Client,request:&MtprotoProfileRequest,
 
 /// Render strict TOML using only validated ASCII strings and numeric values; do
 /// not accept arbitrary TOML snippets from clients or forward external URLs.
+#[cfg(test)]
 fn render(record:&Connection,clients:&[Client],now:i64,api_port:u16,token:&str)->Result<Zeroizing<String>>{
+    render_with_state(record,clients,now,api_port,token,None)
+}
+fn render_with_state(record:&Connection,clients:&[Client],now:i64,api_port:u16,token:&str,quota_state:Option<&Path>)->Result<Zeroizing<String>>{
     let s=Settings::parse(record)?;
     if (!record.config.listen.is_loopback() && !(s.public_listener && s.web.is_none() && record.config.port>=1024 && !record.config.listen.is_multicast())) || record.config.port==0 || record.config.port==api_port {
         return Err("MTProto requires loopback or explicit public FakeTLS and a distinct controller port".into());
@@ -162,6 +166,7 @@ fn render(record:&Connection,clients:&[Client],now:i64,api_port:u16,token:&str)-
     let mut seen=HashSet::new();
     for client in clients.iter().filter(|c|eligible(c,now)) {
         check_policy(client)?;
+        if quota_state.is_none() && client.config.quota_bytes.is_some_and(|n|n>0) {return Err("MTProto quota requires dedicated persistent state".into());}
         let c=Credentials::parse(client,&s)?;
         if client.connection_id!=record.id || uuid::Uuid::parse_str(&client.id).is_err(){return Err("invalid MTProto client identity".into());}
         if !seen.insert(c.secret.clone()){return Err("duplicate MTProto client secret".into());}
@@ -171,6 +176,11 @@ fn render(record:&Connection,clients:&[Client],now:i64,api_port:u16,token:&str)-
     let mut result=Zeroizing::new(format!(
         "[general]\nconfig_strict = true\nuse_middle_proxy = false\nlog_level = \"silent\"\n[general.modes]\nclassic = false\nsecure = false\ntls = true\n[general.links]\nshow = []\n[network]\nipv4 = true\nipv6 = {}\nprefer = {}\nstun_use = false\nhttp_ip_detect_urls = []\n[server]\nport = {}\nlisten_tcp = true\n[[server.listeners]]\nip = \"{}\"\nport = {}\n[server.api]\nenabled = true\nlisten = \"127.0.0.1:{api_port}\"\nwhitelist = [\"127.0.0.1/32\"]\nread_only = true\nauth_header = \"Bearer {token}\"\nminimal_runtime_enabled = false\n[censorship]\ntls_domain = \"{}\"\ntls_emulation = false\nmask = {}\nunknown_sni_action = \"{}\"\n",
         s.prefer_ipv6 || record.config.listen.is_ipv6(), if s.prefer_ipv6 {6}else{4},record.config.port,record.config.listen,record.config.port,s.fake_tls_domain,s.mask_target.is_some(),if s.mask_target.is_some(){"mask"}else{"drop"}));
+    if let Some(path)=quota_state {
+        let path=path.to_str().filter(|p|p.starts_with('/')&&!p.chars().any(char::is_control)).ok_or("invalid MTProto quota checkpoint path")?;
+        let escaped=serde_json::to_string(path).map_err(|_|"invalid MTProto quota checkpoint path")?;
+        *result=result.replacen("[general]\n",&format!("[general]\nquota_state_path = {escaped}\n"),1);
+    }
     if let Some(w)=&s.web{
         let text=result.replace("classic = false\nsecure = false\ntls = true","classic = true\nsecure = true\ntls = false")
             .replace("[server.api]","transport = \"web\"\nproxy_protocol = false\nweb_client_ip_source = \"x_forwarded_for\"\nweb_trusted_proxy_cidrs = [\"127.0.0.1/32\", \"::1/128\"]\n[server.api]")
@@ -193,6 +203,12 @@ fn render(record:&Connection,clients:&[Client],now:i64,api_port:u16,token:&str)-
     for (id,c,_) in &users {if let Some(n)=c.max_tcp_conns{writeln!(result,"{id} = {n}").map_err(|_|"could not write MTProto limit")?;}}
     result.push_str("[access.user_expirations]\n");
     for (id,_,expiry) in &users {if let Some(date)=expiry{writeln!(result,"{id} = \"{date}\"").map_err(|_|"could not write MTProto expiry")?;}}
+    result.push_str("[access.user_data_quota]\n");
+    for client in clients.iter().filter(|c|eligible(c,now)) {
+        if let Some(bytes)=client.config.quota_bytes.filter(|n|*n>0) {
+            writeln!(result,"u_{} = {bytes}",client.id.replace('-',"")).map_err(|_|"could not write MTProto quota")?;
+        }
+    }
     Ok(result)
 }
 fn binary(path:&Path)->Result<PathBuf>{
@@ -228,14 +244,14 @@ struct Running {
     token:Zeroizing<String>,
 }
 impl Running {
-    async fn start(bin:&Path,record:&Connection,clients:&[Client])->Result<Self>{
+    async fn start(bin:&Path,record:&Connection,clients:&[Client],quota_state:Option<&Path>)->Result<Self>{
         let bind=SocketAddr::new(record.config.listen,record.config.port);
         // Probe the desired bind, then release immediately before launching.
         let data_listener=TcpListener::bind(bind).await.map_err(|_|"MTProto listen address unavailable")?;
         let listener=TcpListener::bind("127.0.0.1:0").await.map_err(|_|"could not reserve MTProto controller")?;
         let port=listener.local_addr().map_err(|_|"could not read MTProto controller address")?.port();
         let token=Zeroizing::new(format!("{}{}",generate_secret()?,generate_secret()?));
-        let config=render(record,clients,crate::now(),port,&token)?;
+        let config=render_with_state(record,clients,crate::now(),port,&token,quota_state)?;
         let dir=tempfile::tempdir().map_err(|_|"could not allocate MTProto private directory")?;
         let path=dir.path().join("telemt.toml");
         let mut opts=std::fs::OpenOptions::new();opts.write(true).create_new(true);
@@ -261,13 +277,30 @@ impl Running {
         match startup {Ok(Ok(()))=>Ok(active),Ok(Err(e))=>Err(e),Err(_)=>Err("Telemt controller/listener readiness timed out".into())}
     }
     async fn stop(&mut self)->Result<()>{
-        if self.child.try_wait().map_err(|_|"could not observe Telemt")?.is_none(){self.child.kill().await.map_err(|_|"could not stop Telemt")?;}
+        if self.child.try_wait().map_err(|_|"could not observe Telemt")?.is_none(){
+            #[cfg(target_os="linux")]
+            {
+                use rustix::process::{Pid,Signal,kill_process};
+                let pid=self.child.id().and_then(|p|i32::try_from(p).ok()).and_then(Pid::from_raw).ok_or("Telemt PID unavailable")?;
+                if kill_process(pid,Signal::TERM).is_ok() {
+                    if let Ok(Ok(status))=timeout(Duration::from_secs(10),self.child.wait()).await {
+                        if status.success(){return Ok(());}
+                        return Err("Telemt stopped without confirming graceful checkpoint".into());
+                    }
+                }
+                self.child.kill().await.map_err(|_|"could not stop Telemt")?;
+                return Err("Telemt required forced stop; quota checkpoint not confirmed".into());
+            }
+            #[cfg(not(target_os="linux"))]
+            self.child.kill().await.map_err(|_|"could not stop Telemt")?;
+        }
         Ok(())
     }
 }
 pub struct MtprotoRuntime {
     binary:Option<PathBuf>,
     active:Option<Running>,
+    quota_state:Option<PathBuf>,
     status:RuntimeStatus,
     #[cfg(target_os="linux")]
     worker:Option<crate::primary_worker::WorkerClient>,
@@ -275,8 +308,10 @@ pub struct MtprotoRuntime {
 impl MtprotoRuntime {
     pub fn new(binary:Option<PathBuf>)->Self{
         let phase=if binary.is_some(){RuntimePhase::Stopped}else{RuntimePhase::NotConfigured};
-        Self{binary,active:None,#[cfg(target_os="linux")] worker:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
+        Self{binary,active:None,quota_state:None,#[cfg(target_os="linux")] worker:None,status:RuntimeStatus{phase,active_connections:0,started_at:None,message:None}}
     }
+    #[cfg(target_os="linux")]
+    pub(crate) fn with_quota_state(mut self,path:PathBuf)->Self {self.quota_state=Some(path);self}
     fn clear(&mut self,phase:RuntimePhase,message:Option<String>){
         self.status=RuntimeStatus{phase,active_connections:0,started_at:None,message};
     }
@@ -340,13 +375,13 @@ impl MtprotoRuntime {
         // Validation here checks the Rust adapter and executable path only.
         // Telemt has no standalone dry-run config command in this integration.
         let candidate_port=if record.config.port==1{2}else{1};
-        render(record,clients,crate::now(),candidate_port,"validation-only")?;
+        render_with_state(record,clients,crate::now(),candidate_port,"validation-only",self.quota_state.as_deref())?;
         if matches!(action,RuntimeAction::Validate){
             let mut observed=self.status();observed.message=Some("Rust settings validated; Telemt acceptance requires actual startup".into());return Ok(observed);
         }
         if let Some(a)=self.active.as_mut(){a.stop().await?;}
         self.active=None;self.clear(RuntimePhase::Stopped,None);
-        match Running::start(&bin,record,clients).await{
+        match Running::start(&bin,record,clients,self.quota_state.as_deref()).await{
             Ok(a)=>{self.active=Some(a);self.status=RuntimeStatus{phase:RuntimePhase::Running,active_connections:1,started_at:Some(crate::now()),message:Some("Local listener and controller verified; Telegram reachability not verified".into())};Ok(self.status())}
             Err(e)=>{self.clear(RuntimePhase::Failed,Some(e.clone()));Err(e)}
         }
@@ -409,6 +444,14 @@ mod tests{
         assert!(render(&r,&[c.clone()],901,12346,"safe").is_err());
         c.config.expires_at=None;r.config.listen="0.0.0.0".parse().unwrap();
         assert!(render(&r,&[c],0,12346,"safe").is_err());
+    }
+    #[test]fn quota_requires_persistent_state_and_preserves_exact_bytes(){
+        let (r,mut c)=fixture();
+        c.config.quota_bytes=Some(987654321);
+        assert!(render(&r,&[c.clone()],0,12346,"safe").is_err());
+        let candidate=render_with_state(&r,&[c.clone()],0,12346,"safe",Some(Path::new("/var/lib/worker/quota.json"))).unwrap();
+        assert!(candidate.contains("quota_state_path = \"/var/lib/worker/quota.json\""));
+        assert!(candidate.contains(&format!("[access.user_data_quota]\nu_{} = 987654321",c.id.replace('-', ""))));
     }
     #[test]fn utc_expiry_boundaries(){
         assert_eq!(expiry_iso(0).unwrap(),"1970-01-01T00:00:00Z");

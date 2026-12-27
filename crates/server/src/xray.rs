@@ -87,6 +87,38 @@ pub fn render_local(records: &[(Connection, Vec<Client>)], now: i64) -> Result<V
     render_local_with_expiry(records, now, false)
 }
 
+/// Direct secure XHTTP uses the same expiry supervisor and private statistics
+/// as published routes. Do not silently enable unsupported legacy policies.
+pub(crate) fn direct_xhttp_scope(records: &[(Connection, Vec<Client>)]) -> bool {
+    let mut found = false;
+    for (record, _) in records.iter().filter(|(r, _)| r.config.enabled) {
+        match record.config.protocol {
+            Protocol::Vless => {
+                if !serde_json::from_value::<Settings>(record.config.settings.clone())
+                    .is_ok_and(|s| s.secure_xhttp()) { return false; }
+                found = true;
+            }
+            Protocol::Sudoku | Protocol::Mtproto | Protocol::Tuic | Protocol::Amneziawg
+            | Protocol::Hysteria2 | Protocol::Wireguard | Protocol::DokodemoDoor => (),
+            _ => return false,
+        }
+    }
+    found
+}
+
+pub(crate) fn direct_xhttp_plan(records: &[(Connection, Vec<Client>)], now: i64)
+    -> Result<(Value, Option<i64>), EngineError> {
+    let selected: Vec<_> = records.iter().filter(|(r, clients)| {
+        if !r.config.enabled || r.config.protocol != Protocol::Vless { return true; }
+        let mut active = clients.iter().filter(|c| c.config.enabled).peekable();
+        !(active.peek().is_some() && active.all(|c| c.config.expires_at.is_some_and(|t| t <= now)))
+    }).cloned().collect();
+    let cutoff = selected.iter().filter(|(r, _)| r.config.enabled && r.config.protocol == Protocol::Vless)
+        .flat_map(|(_, clients)| clients).filter(|c| c.config.enabled)
+        .filter_map(|c| c.config.expires_at).filter(|t| *t > now).min();
+    Ok((render_local_with_expiry(&selected, now, true)?, cutoff))
+}
+
 fn render_local_with_expiry(records: &[(Connection, Vec<Client>)], now: i64, governed: bool) -> Result<Value, EngineError> {
     let mut bindings = HashSet::new();
     let mut inbounds = Vec::new();
@@ -122,7 +154,7 @@ fn render_local_with_expiry(records: &[(Connection, Vec<Client>)], now: i64, gov
         }
         if eligible
             .iter()
-            .any(|client| client.config.quota_bytes.is_some())
+            .any(|client| client.config.quota_bytes.is_some_and(|n| n != 0))
         {
             return Err(EngineError::Quota(key));
         }
@@ -235,8 +267,8 @@ pub fn client_profile(record:&Connection,clients:&[Client],client:&Client,server
         return Err(bad());
     }
     if !client.config.enabled||client.config.expires_at.is_some_and(|t|t<=now)||client.connection_id!=record.id||!clients.iter().any(|c|c==client){return Err(credential_error());}
-    render_local(&[(record.clone(),clients.to_vec())],now)?;
     let options:Settings=serde_json::from_value(record.config.settings.clone()).map_err(|_|bad())?;
+    render_local_with_expiry(&[(record.clone(),clients.to_vec())],now,record.config.protocol==Protocol::Vless&&options.secure_xhttp())?;
     if matches!(&options.security,Security::None)&&!ip.is_some_and(|p|p.is_loopback()){return Err(bad());}
     let mut outbound_settings=json!({"address":server_host,"port":record.config.port});
     match record.config.protocol{
@@ -656,6 +688,30 @@ mod tests {
         assert_eq!(after["inbounds"][0]["protocol"], "trojan");
         assert_eq!(cutoff, None);
         assert!(matches!(profile_edge.plan(&[(vless, vec![]), (trojan, vec![])], 25), Err(EngineError::NoClients(_))));
+    }
+    #[test]
+    fn direct_xhttp_expiry_and_profile() {
+        let (mut r, mut users) = record();
+        r.config.protocol = Protocol::Vless;
+        r.config.settings = json!({"transport":{"network":"xhttp","path":"/test"},"security":{"type":"reality","target":"example.com:443","server_names":["example.com"],"private_key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","short_ids":["0123456789abcdef"]}});
+        users[0].config.credentials = json!({"id":"93640058-3f65-43d9-820f-668c361d3055"});
+        users[0].config.expires_at = Some(25);
+        let mut later = users[0].clone();
+        later.id = "k2".into();
+        later.config.credentials = json!({"id":"93640058-3f65-43d9-820f-668c361d3056"});
+        later.config.expires_at = Some(35);
+        users.push(later);
+        let rows = [(r.clone(), users.clone())];
+        assert!(direct_xhttp_scope(&rows));
+        let (_, cutoff) = direct_xhttp_plan(&rows, 20).unwrap();
+        assert_eq!(cutoff, Some(25));
+        assert!(xhttp_share(&r, &users, &users[0], "example.com", None, 20).is_ok());
+        let (after, cutoff) = direct_xhttp_plan(&rows, 25).unwrap();
+        assert_eq!(cutoff, Some(35));
+        assert_eq!(after["inbounds"][0]["settings"]["users"].as_array().unwrap().len(), 1);
+        assert!(xhttp_share(&r, &users, &users[0], "example.com", None, 25).is_err());
+        assert!(direct_xhttp_plan(&rows, 35).is_err());
+        assert!(!direct_xhttp_scope(&[record()]));
     }
     #[test]
     fn renders_authenticated_listener_and_excludes_expired_devices() {
