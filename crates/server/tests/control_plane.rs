@@ -1038,6 +1038,12 @@ async fn node_heartbeat_rejects_admin_scope_wrong_origin_and_unauthorized_report
     let observed:Value=body(call(&server,"GET",&health,Some(&cookie),None,None).await).await;
     assert_eq!(observed["state"],"online");assert_eq!(observed["sample"],sample);
     assert!(!observed.to_string().contains(&grant.token));
+    let overview="/api/v1/network/nodes/overview";
+    assert_eq!(call(&server,"GET",overview,None,None,None).await.status(),StatusCode::UNAUTHORIZED);
+    let list:Value=body(call(&server,"GET",overview,Some(&cookie),None,None).await).await;
+    assert_eq!(list[0]["node"]["id"],row.id);
+    assert_eq!(list[0]["health"],observed);
+    assert!(!list.to_string().contains(&grant.token));
     assert_eq!(server.clone().oneshot(Request::builder().uri("/api/v1/dashboard")
         .header(header::AUTHORIZATION,format!("Bearer {}",grant.token)).body(Body::empty()).unwrap()).await.unwrap().status(),StatusCode::UNAUTHORIZED);
     assert_eq!(call(&server,"DELETE",&pair,Some(&cookie),Some(HTTPS),None).await.status(),StatusCode::NO_CONTENT);
@@ -1105,6 +1111,13 @@ async fn node_control_uses_separate_scoped_grant_and_no_admin_bearer(){
     assert_eq!(state["job_state"],"claimed");assert!(!state.to_string().contains(&grant.token));
     assert_eq!(call(&server,"DELETE",&base,Some(&cookie),Some(HTTPS),None).await.status(),StatusCode::NO_CONTENT);
     let result=server.clone().oneshot(req(&poll,&grant.token)).await.unwrap();assert_eq!(result.status(),StatusCode::UNAUTHORIZED);
+    for engine in ["sudoku","mtproto"] {
+        let grant:connect_hub_domain::NodeControlGrant=body(call(&server,"POST",&base,Some(&cookie),Some(HTTPS),Some(json!({"engine":engine,"allow_changes":true,"lifetime_seconds":600}))).await).await;
+        assert_eq!(call(&server,"POST",&jobs,Some(&cookie),Some(HTTPS),Some(json!("restart"))).await.status(),StatusCode::OK);
+        let claimed:Value=body(server.clone().oneshot(req(&poll,&grant.token)).await.unwrap()).await;
+        assert_eq!(claimed["engine"],engine);assert_eq!(claimed["action"],"restart");
+        assert_eq!(call(&server,"DELETE",&base,Some(&cookie),Some(HTTPS),None).await.status(),StatusCode::NO_CONTENT);
+    }
 }
 
 #[tokio::test]

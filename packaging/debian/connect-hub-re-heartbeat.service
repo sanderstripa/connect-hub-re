@@ -1,0 +1,31 @@
+[Unit]
+Description=Connect Hub RE node health reporting
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/connect-hub-re/node-heartbeat.conf
+ConditionPathExists=/etc/connect-hub-re/node-heartbeat.token
+
+[Service]
+Type=exec
+DynamicUser=yes
+EnvironmentFile=/etc/connect-hub-re/node-heartbeat.conf
+LoadCredential=heartbeat.token:/etc/connect-hub-re/node-heartbeat.token
+StandardInput=file:%d/heartbeat.token
+ExecStart=/usr/lib/connect-hub-re/connect-hub node-heartbeat --endpoint ${NODE_HEARTBEAT_ENDPOINT} --token-stdin --repeat
+StandardOutput=null
+Restart=no
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

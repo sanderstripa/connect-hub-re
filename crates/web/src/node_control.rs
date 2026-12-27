@@ -1,10 +1,10 @@
-use crate::{api,confirm};
+use crate::{api,confirm,locale::tr};
 use connect_hub_domain::{NodeControlAction,NodeControlEngine,NodeControlGrant,NodeControlRequest,NodeControlState,NodeControlOutcome,RuntimePhase,NodeInventoryKind};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
-fn engine_name(engine:NodeControlEngine)->&'static str{match engine{NodeControlEngine::Xray=>"Xray",NodeControlEngine::PrivateTunnel=>"Частный TLS-туннель"}}
-fn job_name(action:NodeControlAction)->&'static str{match action{NodeControlAction::Status=>"Состояние",NodeControlAction::Start=>"Запуск",NodeControlAction::Stop=>"Остановка",NodeControlAction::Restart=>"Перезапуск"}}
+fn engine_name(engine:NodeControlEngine)->&'static str{match engine{NodeControlEngine::Xray=>"Xray",NodeControlEngine::PrivateTunnel=>tr("Частный TLS-туннель","Private TLS tunnel"),NodeControlEngine::Sudoku=>"Sudoku",NodeControlEngine::Mtproto=>"MTProto"}}
+fn job_name(action:NodeControlAction)->&'static str{match action{NodeControlAction::Status=>tr("Состояние","Status"),NodeControlAction::Start=>tr("Запуск","Start"),NodeControlAction::Stop=>tr("Остановка","Stop"),NodeControlAction::Restart=>tr("Перезапуск","Restart")}}
 #[component]
 pub(crate) fn NodeControl(id:String)->impl IntoView{
     let id=StoredValue::new(id);
@@ -60,42 +60,43 @@ pub(crate) fn NodeControl(id:String)->impl IntoView{
     };
     view!{
         <details class="status">
-            <summary>"Удалённое управление узлом"</summary>
-            <p class="muted">"Отдельный ключ и локальное разрешение на узле. Операции только для выбранного компонента, без доступа к оболочке и данным. Узел забирает команды по HTTPS; неопределённый результат не повторяется автоматически."</p>
-            <button type="button" disabled=move||busy.get() on:click=move|_|refresh()>"Обновить управление"</button>
+            <summary>{tr("Удалённое управление узлом","Remote node management")}</summary>
+            <p class="muted">{tr("Отдельный ключ и локальное разрешение на узле. Операции только для выбранного компонента, без доступа к оболочке и данным. Узел забирает команды по HTTPS; неопределённый результат не повторяется автоматически.","Separate key and local authorization. Control is limited to the selected component, without shell or data access. The node pulls HTTPS commands; uncertain operations are never replayed.")}</p>
+            <button type="button" disabled=move||busy.get() on:click=move|_|refresh()>{tr("Обновить управление","Refresh control")}</button>
             <p class="error" role="alert">{move||error.get()}</p>
             <label>"Компонент"
-                <select on:change=move|e|engine.set(if event_target_value(&e)=="private-tunnel"{NodeControlEngine::PrivateTunnel}else{NodeControlEngine::Xray})>
-                    <option value="xray">"Xray"</option><option value="private-tunnel">"Частный TLS-туннель"</option>
+                <select on:change=move|e|engine.set(match event_target_value(&e).as_str(){"private-tunnel"=>NodeControlEngine::PrivateTunnel,"sudoku"=>NodeControlEngine::Sudoku,"mtproto"=>NodeControlEngine::Mtproto,_=>NodeControlEngine::Xray})>
+                    <option value="xray">"Xray"</option><option value="sudoku">"Sudoku"</option><option value="mtproto">"MTProto"</option><option value="private-tunnel">{tr("Частный TLS-туннель","Private TLS tunnel")}</option>
                 </select>
             </label>
-            <label><input type="checkbox" prop:checked=move||changes.get() on:change=move|e|changes.set(event_target_checked(&e))/>" Разрешить запуск, остановку и перезапуск (узел должен подтвердить локально)"</label>
-            <label><input type="checkbox" prop:checked=move||inventory.get() on:change=move|e|inventory.set(event_target_checked(&e))/>" Разрешить синхронизацию списка конфигураций (без ключей и данных клиентов)"</label>
+            <label><input type="checkbox" prop:checked=move||changes.get() on:change=move|e|changes.set(event_target_checked(&e))/>{tr(" Разрешить запуск, остановку и перезапуск (узел должен подтвердить локально)"," Allow start, stop and restart (local approval required)")}</label>
+            <label><input type="checkbox" prop:checked=move||inventory.get() on:change=move|e|inventory.set(event_target_checked(&e))/>{tr(" Разрешить синхронизацию списка конфигураций (без ключей и данных клиентов)"," Allow configuration inventory (no keys or client data)")}</label>
             <div class="actions">
-                <button type="button" disabled=move||busy.get() on:click=move|_|issue()>"Выпустить ключ управления"</button>
-                <button type="button" disabled=move||busy.get() on:click=move|_|revoke()>"Отозвать ключ управления"</button>
+                <button type="button" disabled=move||busy.get() on:click=move|_|issue()>{tr("Выпустить ключ управления","Issue control key")}</button>
+                <button type="button" disabled=move||busy.get() on:click=move|_|revoke()>{tr("Отозвать ключ управления","Revoke control key")}</button>
             </div>
             {move||grant.get().map(|g|view!{
                 <section class="card status">
-                    <p>"Секрет показывается один раз. Передайте только администратору узла; хранить в отдельном файле 0600, не в аргументах процесса."</p>
-                    <label>"Адрес координатора"<textarea readonly rows="2" prop:value=g.endpoint></textarea></label>
-                    <label>"Ключ управления"<textarea readonly rows="2" prop:value=g.token></textarea></label>
-                    <button type="button" on:click=move|_|grant.set(None)>"Скрыть ключ управления"</button>
+                    <p>{tr("Секрет показывается один раз. Передайте только администратору узла; хранить в отдельном файле 0600, не в аргументах процесса.","Secret shown once. Share with the node administrator; store in a separate 0600 file, not process arguments.")}</p>
+                    <label>{tr("Адрес координатора","Coordinator endpoint")}<textarea readonly rows="2" prop:value=g.endpoint></textarea></label>
+                    <label>{tr("Ключ управления","Control key")}<textarea readonly rows="2" prop:value=g.token></textarea></label>
+                    <button type="button" on:click=move|_|grant.set(None)>{tr("Скрыть ключ управления","Hide control key")}</button>
                 </section>
             })}
             {move||status.get().map(|s|{
-                let Some(component)=s.engine else{return view!{<p class="muted">"Ключ управления не выпущен."</p>}.into_any();};
-                let can_change=s.allow_changes;
+                let Some(component)=s.engine else{return view!{<p class="muted">{tr("Ключ управления не выпущен.","No control key issued.")}</p>}.into_any();};
+                let expired=s.expires_at.is_none_or(|t|t as f64<=web_sys::js_sys::Date::now()/1000.0);
+                let can_change=s.allow_changes&&!expired;
                 let outstanding=matches!(s.job_state.as_deref(),Some("queued"|"claimed"));
                 view!{
                     <p><strong>{engine_name(component)}</strong> " · " {if can_change{"Состояние и управление"}else{"Только состояние"}}</p>
                     <p>{s.last_poll.map(|t|format!("Последнее получение (Unix UTC): {t}")).unwrap_or("Узел ещё не обращался к координатору.".into())}</p>
                     {s.job.map(|j|{
-                        let phase=match s.job_state.as_deref(){Some("queued")=>"В очереди",Some("claimed")=>"Получена узлом",Some("completed")=>"Получен результат",Some("unknown")=>"Неизвестен результат",_=>"Срок истёк"};
+                        let phase=match s.job_state.as_deref(){Some("queued")=>tr("В очереди","Queued"),Some("claimed")=>tr("Получена узлом","Claimed by node"),Some("completed")=>tr("Получен результат","Result received"),Some("unknown")=>tr("Неизвестен результат","Unknown result"),_=>tr("Срок истёк","Expired")};
                         view!{<p>{job_name(j.action)} " · " {phase}</p>}
                     })}
                     {s.allow_inventory.then(||view!{
-                        <h4>"Синхронизация конфигураций"</h4>
+                        <h4>{tr("Синхронизация конфигураций","Configuration inventory")}</h4>
                         <p>{s.inventory_received_at.map(|t|format!("Последнее получение (Unix UTC): {t}")).unwrap_or("Список ещё не получен.".into())}</p>
                         {s.inventory.map(|report|{
                             let note=if report.kind==NodeInventoryKind::Selected{"Выбранные на узле конфигурации"}else{"Все конфигурации узла"};
@@ -111,15 +112,15 @@ pub(crate) fn NodeControl(id:String)->impl IntoView{
                         })}
                     })}
                     {s.result.map(|r|{
-                        let outcome=match r.outcome{NodeControlOutcome::Ok=>"Успешно",NodeControlOutcome::Denied=>"Запрещено локально",NodeControlOutcome::Failed=>"Ошибка"};
-                        let phase=r.phase.map(|p|match p{RuntimePhase::NotConfigured=>"Не настроено",RuntimePhase::Stopped=>"Остановлено",RuntimePhase::Running=>"Запущено",RuntimePhase::Failed=>"Ошибка"}).unwrap_or("—");
+                        let outcome=match r.outcome{NodeControlOutcome::Ok=>tr("Успешно","Success"),NodeControlOutcome::Denied=>tr("Запрещено локально","Denied locally"),NodeControlOutcome::Failed=>tr("Ошибка","Failed")};
+                        let phase=r.phase.map(|p|match p{RuntimePhase::NotConfigured=>tr("Не настроено","Not configured"),RuntimePhase::Stopped=>tr("Остановлено","Stopped"),RuntimePhase::Running=>tr("Запущено","Running"),RuntimePhase::Failed=>tr("Ошибка","Failed")}).unwrap_or("—");
                         view!{<p>{format!("Результат: {outcome} · состояние: {phase} · активно: {}",r.active.map(|n|n.to_string()).unwrap_or("—".into()))}</p>}
                     })}
                     <div class="actions">
-                        <button type="button" disabled=move||busy.get()||outstanding on:click=move|_|queue(NodeControlAction::Status)>"Запросить состояние"</button>
-                        <button type="button" disabled=move||busy.get()||outstanding||!can_change on:click=move|_|queue(NodeControlAction::Start)>"Запустить на узле"</button>
-                        <button type="button" disabled=move||busy.get()||outstanding||!can_change on:click=move|_|queue(NodeControlAction::Stop)>"Остановить на узле"</button>
-                        <button type="button" disabled=move||busy.get()||outstanding||!can_change on:click=move|_|queue(NodeControlAction::Restart)>"Перезапустить на узле"</button>
+                        <button type="button" disabled=move||busy.get()||outstanding||expired on:click=move|_|queue(NodeControlAction::Status)>{tr("Запросить состояние","Request status")}</button>
+                        <button type="button" disabled=move||busy.get()||outstanding||!can_change on:click=move|_|queue(NodeControlAction::Start)>{tr("Запустить на узле","Start on node")}</button>
+                        <button type="button" disabled=move||busy.get()||outstanding||!can_change on:click=move|_|queue(NodeControlAction::Stop)>{tr("Остановить на узле","Stop on node")}</button>
+                        <button type="button" disabled=move||busy.get()||outstanding||!can_change on:click=move|_|queue(NodeControlAction::Restart)>{tr("Перезапустить на узле","Restart on node")}</button>
                     </div>
                 }.into_any()
             })}

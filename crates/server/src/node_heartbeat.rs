@@ -58,6 +58,9 @@ pub(crate) async fn status(db:&Store,id:&str,origin:&str,now:i64)->Result<NodeHe
          FROM network_nodes n LEFT JOIN node_heartbeat h ON h.node_id=n.id WHERE n.id=$1"
     ).bind(id).fetch_optional(pool).await)?;
     let (node_id,paired_origin,issued,expires_at,received_at,payload)=row.ok_or(StoreError::NotFound)?;
+    health(node_id,paired_origin,issued,expires_at,received_at,payload,origin,now)
+}
+fn health(node_id:String,paired_origin:Option<String>,issued:Option<i64>,expires_at:Option<i64>,received_at:Option<i64>,payload:Option<String>,origin:&str,now:i64)->Result<NodeHealth,StoreError>{
     if paired_origin.as_deref()!=Some(origin){
         return Ok(NodeHealth{node_id,state:"unpaired".into(),received_at:None,expires_at:None,sample:None});
     }
@@ -69,10 +72,29 @@ pub(crate) async fn status(db:&Store,id:&str,origin:&str,now:i64)->Result<NodeHe
     Ok(NodeHealth{node_id,state:state.into(),received_at,expires_at,sample})
 }
 
+#[derive(sqlx::FromRow)]
+struct OverviewRow {
+    id:String,name:String,host:String,port:i32,
+    origin:Option<String>,issued_at:Option<i64>,expires_at:Option<i64>,received_at:Option<i64>,payload:Option<String>,
+}
+pub(crate) async fn overview(db:&Store,origin:&str,now:i64)->Result<Vec<connect_hub_domain::NodeOverview>,StoreError>{
+    let rows=with_pool!(db,|pool|sqlx::query_as::<_,OverviewRow>(
+        "SELECT n.id,n.name,n.host,n.port,h.origin,h.issued_at,h.expires_at,h.received_at,h.payload
+         FROM network_nodes n LEFT JOIN node_heartbeat h ON h.node_id=n.id ORDER BY n.name,n.id"
+    ).fetch_all(pool).await)?;
+    rows.into_iter().map(|r|{
+        let node=crate::nodes::Row{id:r.id.clone(),name:r.name,host:r.host,port:r.port}.try_into()?;
+        let health=health(r.id,r.origin,r.issued_at,r.expires_at,r.received_at,r.payload,origin,now)?;
+        Ok(connect_hub_domain::NodeOverview{node,health})
+    }).collect()
+}
+
 // The sender is a local, explicitly invoked operator command. It accepts a
 // fixed receiver endpoint, never follows redirects and only sends its own
 // bounded resource summary. The secret travels through a pipe, never argv.
-pub async fn send(endpoint:&str,token:&str)->anyhow::Result<()>{
+#[derive(Debug,PartialEq,Eq)]
+pub enum SendOutcome { Accepted, Retry, Rejected }
+pub async fn send(endpoint:&str,token:&str)->anyhow::Result<SendOutcome>{
     use tokio::{io::AsyncWriteExt,process::Command};
     use std::process::Stdio;
     let uri:axum::http::Uri=endpoint.parse().map_err(|_|anyhow::anyhow!("invalid node receiver endpoint"))?;
@@ -95,9 +117,17 @@ pub async fn send(endpoint:&str,token:&str)->anyhow::Result<()>{
         .env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
     let mut stdin=child.stdin.take().ok_or_else(||anyhow::anyhow!("sender pipe unavailable"))?;
     stdin.write_all(config.as_bytes()).await?;drop(stdin);
-    let response=tokio::time::timeout(Duration::from_secs(12),child.wait_with_output()).await??;
-    anyhow::ensure!(response.status.success() && response.stdout==b"204","node heartbeat not accepted");
-    Ok(())
+    let response=match tokio::time::timeout(Duration::from_secs(12),child.wait_with_output()).await {
+        Ok(Ok(response))=>response,
+        _=>return Ok(SendOutcome::Retry),
+    };
+    Ok(match (response.status.success(),response.stdout.as_slice()){
+        (true,b"204")=>SendOutcome::Accepted,
+        (true,b"408"|b"429")=>SendOutcome::Retry,
+        (true,code) if code.first()==Some(&b'5')=>SendOutcome::Retry,
+        (false,_)=>SendOutcome::Retry,
+        _=>SendOutcome::Rejected,
+    })
 }
 
 #[cfg(test)]
@@ -126,6 +156,10 @@ mod tests{
         assert!(!accept(&db,&node.id,&key,origin,100,&sample).await.unwrap());
         let present=status(&db,&node.id,origin,102).await.unwrap();
         assert_eq!(present.state,"online");assert_eq!(present.sample,Some(sample.clone()));
+        let overview=overview(&db,origin,102).await.unwrap();
+        assert_eq!(overview.len(),2);
+        assert_eq!(overview[0].health,present);
+        assert_eq!(overview[1].health.state,"unpaired");
         assert_eq!(status(&db,&node.id,origin,192).await.unwrap().state,"offline");
         assert_eq!(status(&db,&node.id,origin,700).await.unwrap().state,"expired");
         assert!(!accept(&db,&node.id,&key,origin,700,&sample).await.unwrap());

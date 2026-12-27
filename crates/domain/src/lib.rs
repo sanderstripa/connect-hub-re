@@ -686,6 +686,11 @@ pub struct NodeHealth {
     pub sample: Option<NodeHeartbeat>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeOverview {
+    pub node: NetworkNode,
+    pub health: NodeHealth,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodePairRequest {
     pub lifetime_seconds: i64,
@@ -700,7 +705,7 @@ pub struct NodePairGrant {
 /// Delegated node control is separate from the health-report capability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all="kebab-case")]
-pub enum NodeControlEngine { Xray, PrivateTunnel }
+pub enum NodeControlEngine { Xray, PrivateTunnel, Sudoku, Mtproto }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all="kebab-case")]
 pub enum NodeControlAction { Status, Start, Stop, Restart }

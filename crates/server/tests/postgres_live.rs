@@ -172,6 +172,12 @@ async fn postgres_copy_api_runtime_and_reopen(){
     let inventory:Value=body(call(&pub_app,"GET",&node_control_path,Some(&target_cookie),None,None).await).await;
     assert_eq!(inventory["inventory"]["entries"][0]["name"],"PG inventory fixture");
     assert_eq!(call(&pub_app,"DELETE",&node_control_path,Some(&target_cookie),Some(PUBLIC_ORIGIN),None).await.status(),StatusCode::NO_CONTENT);
+    for engine in ["sudoku","mtproto"] {
+        let grant:connect_hub_domain::NodeControlGrant=body(call(&pub_app,"POST",&node_control_path,Some(&target_cookie),Some(PUBLIC_ORIGIN),
+            Some(json!({"engine":engine,"allow_changes":false,"lifetime_seconds":600}))).await).await;
+        assert_eq!(serde_json::to_value(grant.engine).unwrap(),engine);
+        assert_eq!(call(&pub_app,"DELETE",&node_control_path,Some(&target_cookie),Some(PUBLIC_ORIGIN),None).await.status(),StatusCode::NO_CONTENT);
+    }
     let response = call(&pub_app,"POST","/api/v1/network/vless",Some(&target_cookie),Some(PUBLIC_ORIGIN),None).await;
     assert_eq!(response.status(),StatusCode::CREATED);
     let entry:connect_hub_domain::PublishedVlessEntry=body(response).await;

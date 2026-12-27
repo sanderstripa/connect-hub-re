@@ -49,7 +49,8 @@ elif phase=="sender-revoked":
                           input=(grant["token"]+"\n").encode(),capture_output=True,timeout=20).returncode!=0
     print("Independent node: revoked key rejected")
 else:
-    saved=json.loads(Path("/var/tmp/re-ci-coexist-session").read_text())
+    session=Path("/var/tmp/re-ci-node-session")
+    saved=json.loads((session if session.exists() else Path("/var/tmp/re-ci-coexist-session")).read_text())
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile="/fixture/ca.crt")))
     def api(path,body=None,expected=200,method=None,headers=None):
         request=urllib.request.Request(origin+"/api/v1"+path,method=method,
@@ -70,6 +71,19 @@ else:
         grant["id"]=node["id"]
         fd=os.open(grantfile,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
         with os.fdopen(fd,"w") as stream:json.dump(grant,stream)
+    elif phase=="service-wait":
+        grant=json.loads(grantfile.read_text())
+        path="/network/nodes/"+grant["id"]
+        deadline=time.monotonic()+80
+        while True:
+            health=api(path+"/health")
+            if health["state"]=="online" and health["received_at"]>=grant["expires_at"]-600+30:
+                break
+            assert time.monotonic()<deadline,health["state"]
+            time.sleep(2)
+        overview=api("/network/nodes/overview")
+        assert any(row["node"]["id"]==grant["id"] and row["health"]["state"]=="online" for row in overview)
+        assert grant["token"] not in json.dumps(overview)
     elif phase=="verify":
         grant=json.loads(grantfile.read_text())
         path="/network/nodes/"+grant["id"]

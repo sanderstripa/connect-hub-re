@@ -429,6 +429,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/network/xray-peer",get(xray_private_peer))
         .route("/network/xray-policy", get(xray_network_policy).put(save_xray_network_policy).layer(DefaultBodyLimit::max(32768)))
         .route("/network/nodes", get(network_nodes).post(network_node_create))
+        .route("/network/nodes/overview",get(network_node_overview))
         .route("/network/nodes/{id}", axum::routing::put(network_node_update).delete(network_node_delete))
         .route("/network/nodes/{id}/health",get(network_node_health))
         .route("/network/nodes/{id}/pair",post(network_node_pair).delete(network_node_unpair))
@@ -1291,6 +1292,11 @@ async fn network_node_delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn network_node_overview(State(s):State<Arc<AppState>>,headers:HeaderMap)
+    ->Result<Json<Vec<connect_hub_domain::NodeOverview>>,ApiError>{
+    identity(&s,&headers).await?;
+    Ok(Json(crate::node_heartbeat::overview(&s.db,&s.origin,crate::now()).await?))
+}
 async fn network_node_health(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>)
     ->Result<Json<connect_hub_domain::NodeHealth>,ApiError>{
     identity(&s,&headers).await?;
@@ -1420,6 +1426,18 @@ async fn execute_node_job(state:&Arc<AppState>,job:&connect_hub_domain::NodeCont
             if denied(){return R{outcome:O::Denied,phase:None,active:None};}
             let value=match action{None=>engine.status(),Some(action)=>match engine.action(action).await{Ok(v)=>v,Err(_)=>return failed()}};
             R{outcome:O::Ok,phase:Some(value.phase),active:Some(value.active_sessions)}
+        },
+        E::Sudoku=>{
+            let mut engine=state.runtime.sudoku.lock().await;
+            if denied(){return R{outcome:O::Denied,phase:None,active:None};}
+            let value=match action{None=>engine.observed_status().await,Some(action)=>match engine.action(&state.db,action).await{Ok(v)=>v,Err(_)=>return failed()}};
+            R{outcome:O::Ok,phase:Some(value.phase),active:Some(value.active_connections)}
+        },
+        E::Mtproto=>{
+            let mut engine=state.runtime.mtproto.lock().await;
+            if denied(){return R{outcome:O::Denied,phase:None,active:None};}
+            let value=match action{None=>engine.observed_status().await,Some(action)=>match engine.action(&state.db,action).await{Ok(v)=>v,Err(_)=>return failed()}};
+            R{outcome:O::Ok,phase:Some(value.phase),active:Some(value.active_connections)}
         },
         E::Xray=>{
             let mut engine=state.runtime.xray.lock().await;

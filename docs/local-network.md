@@ -79,13 +79,24 @@ The receiving server never initiates a connection to the recorded address.
 Health is based on the receipt time (90-second freshness), not proof of
 remote service availability, and metrics are self-reported. Reports cannot
 write faster than one per five seconds; bounded request sizes/concurrency
-apply. Add `--repeat` for one report every 30 seconds until process termination
-or an unsuccessful send, such as a revoked key or lost connectivity. The
-sender does not create an account, service, network route, or credential
-file on either host. For continuous service, an operator can start a
-dedicated unprivileged process with the token supplied as standard input
-from a private credential file, never as an environment variable or an
-argument, and supervise that process with the local service manager.
+apply. Add `--repeat` for a report every 30 seconds; temporary network and HTTP
+429/5xx failures retry, while rejected grants stop the process. The node registry
+shows all nodes' last observed health in a single authenticated read and supports
+name/address filtering.
+
+For continuous reporting on an installed Linux node, the local administrator
+creates root-owned mode-0600 files:
+
+* `/etc/connect-hub-re/node-heartbeat.conf`: one line
+  `NODE_HEARTBEAT_ENDPOINT=https://COORDINATOR/api/v1/network/nodes/NODE_ID/heartbeat`.
+* `/etc/connect-hub-re/node-heartbeat.token`: the issued secret only, followed
+  by a newline. Enter the secret in a private editor; do not put it in argv.
+
+Run `sudo systemctl enable --now connect-hub-re-heartbeat.service`.
+The dedicated unprivileged service has no panel database access and reads the
+token through standard input. It is not enabled by installation. After rotation,
+update the private files and restart the service explicitly. Disable the service
+with `sudo systemctl disable --now connect-hub-re-heartbeat.service`.
 On key expiry, issue a fresh pairing and replace the saved credential.
 Remote configuration changes require a separate explicit authorization; inventory synchronization does not mutate node configuration.
 
@@ -180,7 +191,7 @@ keys between nodes or enable insecure TLS validation.
 
 Node lifecycle control is deliberately independent of the heartbeat key.
 An administrator can issue a separate, revocable key for **one** component
-(Xray or the approved private TLS tunnel). By default it grants only a
+(Xray, Sudoku, MTProto or the approved private TLS tunnel). By default it grants only a
 status request. Lifecycle changes (start, stop, restart) require explicit
 authorization both in the coordinator grant and the operator's remote node
 policy. The coordinator queues one operation at a time; the remote node
@@ -196,7 +207,7 @@ and whether lifecycle operations are allowed. Copy the newly issued
 coordinator endpoint and store the separate key alone, with a final newline,
 in a private 0600 file on that specific node. The node administrator supplies
 a local JSON policy (absolute paths) with keys `endpoint`, `token_file`,
-`engine` (`xray` or `private-tunnel`), and `allow_changes` (boolean).
+`engine` (`xray`, `sudoku`, `mtproto` or `private-tunnel`), and `allow_changes` (boolean).
 Explicitly enable it at panel process startup using
 `serve --node-control-policy POLICY.json`. Both sides must select the same
 engine. The node's own deployment must already allow the exact coordinator

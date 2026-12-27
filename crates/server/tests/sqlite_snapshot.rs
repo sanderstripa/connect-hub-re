@@ -264,7 +264,7 @@ async fn release_106_database_migrates_without_losing_records(){
     store.close().await;
     let upgraded=data::open(&live).await.unwrap();
     let pool=upgraded.sqlite().unwrap();
-    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT max(version) FROM _sqlx_migrations").fetch_one(pool).await.unwrap(),12);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT max(version) FROM _sqlx_migrations").fetch_one(pool).await.unwrap(),13);
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM overview_host_history").fetch_one(pool).await.unwrap(),1);
     let hash=auth::hash("dummy fixture password".into()).await.unwrap();
     assert!(auth::authenticate(&upgraded,"admin",PASSWORD.into(),&hash).await.is_ok());

@@ -175,7 +175,7 @@ jobs:
             docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_TEST_PRIMARY_UPDATE=1 \
               -e CONNECT_HUB_RE_CI_PACKAGE="/package/connect-hub-re_${{ matrix.architecture }}.deb" "$box" python3 /packaging/update-smoke.py
             docker rm -f "$box"
-            if [[ "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.6 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.7 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.8 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.9 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.1.0 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.1.1 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.1.2 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.1.3 ]]; then
+            if [[ "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.6 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.7 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.8 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.0.9 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.1.0 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.1.1 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.1.2 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.1.3 || "$(dpkg-deb -f "out/connect-hub-re_${{ matrix.architecture }}.deb" Version)" == 1.1.4 ]]; then
             # Public loader with exact native digest and real TLS download/redirect.
             mkdir -p out/bootstrap
             cp "out/connect-hub-re_${{ matrix.architecture }}.deb" out/bootstrap/
@@ -264,7 +264,7 @@ jobs:
             install -D -m 0644 /fixture/fullchain.pem "$dir/fullchain.pem"
           '
           docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 -e CONNECT_HUB_RE_CI_PUBLICATION=1 \
-            -e CONNECT_HUB_RE_CI_PROTOCOL=all -e CONNECT_HUB_RE_CI_TEST_CORE_UPDATE=1 \
+            -e CONNECT_HUB_RE_CI_PROTOCOL=all -e CONNECT_HUB_RE_CI_TEST_CORE_UPDATE=1 -e CONNECT_HUB_RE_CI_NODE=1 \
             -e CONNECT_HUB_RE_CI_HOST=panel.fixture.invalid -e CONNECT_HUB_RE_CI_CA=/fixture/ca.crt \
             "$box" python3 /packaging/guided-smoke.py
           for protocol in vless trojan vmess; do
@@ -274,6 +274,37 @@ jobs:
               -v "$PWD/packaging/tests/package-vless-client.py:/client.py:ro" \
               re-native-publication-test python3 /client.py
           done
+          # A second native systemd host reports through the installed service.
+          docker cp packaging/tests/package-node-heartbeat.py "$box:/var/tmp/node-test.py"
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /var/tmp/node-test.py prepare
+          (umask 077; docker exec "$box" cat /var/tmp/re-ci-node-heartbeat.json > "$fixture/node-pair.json")
+          docker run -d --name "$control_node" --privileged --cgroupns=private --network "$net" --ip 11.78.0.4 \
+            --add-host panel.fixture.invalid:11.78.0.2 --tmpfs /run --tmpfs /run/lock \
+            -v "$PWD/out:/package:ro" -v "$fixture:/fixture:ro" re-native-publication-test /sbin/init
+          for i in {1..20}; do
+            docker exec "$control_node" systemctl show -p SystemState >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec "$control_node" bash -euc '
+            dpkg -i /package/connect-hub-re_amd64.deb
+            install -d -m 0700 /etc/connect-hub-re
+            install -m 0644 /fixture/ca.crt /usr/local/share/ca-certificates/re-node-fixture.crt
+            update-ca-certificates
+            python3 -c "import json,pathlib,os; g=json.load(open(\"/fixture/node-pair.json\")); os.umask(0o077); p=pathlib.Path(\"/etc/connect-hub-re\"); (p/\"node-heartbeat.conf\").write_text(\"NODE_HEARTBEAT_ENDPOINT=\"+g[\"endpoint\"]+chr(10)); (p/\"node-heartbeat.token\").write_text(g[\"token\"]+chr(10))"
+            systemctl enable --now connect-hub-re-heartbeat.service
+            systemctl is-active --quiet connect-hub-re-heartbeat.service
+          '
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /var/tmp/node-test.py service-wait
+          docker exec -e CONNECT_HUB_RE_DISPOSABLE_CI=1 "$box" python3 /var/tmp/node-test.py verify
+          # After revocation the next poll must stop, without replay or restarting.
+          docker exec "$control_node" bash -euc '
+            for i in {1..40}; do
+              if systemctl is-failed --quiet connect-hub-re-heartbeat.service; then exit 0; fi
+              sleep 1
+            done
+            journalctl -u connect-hub-re-heartbeat.service --no-pager
+            exit 1
+          '
       - name: Preserve tested native candidate (not a stable release)
         uses: actions/upload-artifact@v4
         with:

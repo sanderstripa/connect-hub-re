@@ -7,8 +7,8 @@ use rand_core::{OsRng,RngCore};
 use zeroize::Zeroizing;
 use std::{path::{Path,PathBuf},time::Duration};
 
-fn engine(v:NodeControlEngine)->&'static str{match v{NodeControlEngine::Xray=>"xray",NodeControlEngine::PrivateTunnel=>"private-tunnel"}}
-fn parse_engine(v:&str)->Result<NodeControlEngine,StoreError>{match v{"xray"=>Ok(NodeControlEngine::Xray),"private-tunnel"=>Ok(NodeControlEngine::PrivateTunnel),_=>Err(StoreError::InvalidPersisted)}}
+fn engine(v:NodeControlEngine)->&'static str{match v{NodeControlEngine::Xray=>"xray",NodeControlEngine::PrivateTunnel=>"private-tunnel",NodeControlEngine::Sudoku=>"sudoku",NodeControlEngine::Mtproto=>"mtproto"}}
+fn parse_engine(v:&str)->Result<NodeControlEngine,StoreError>{match v{"xray"=>Ok(NodeControlEngine::Xray),"private-tunnel"=>Ok(NodeControlEngine::PrivateTunnel),"sudoku"=>Ok(NodeControlEngine::Sudoku),"mtproto"=>Ok(NodeControlEngine::Mtproto),_=>Err(StoreError::InvalidPersisted)}}
 fn action(v:NodeControlAction)->&'static str{match v{NodeControlAction::Status=>"status",NodeControlAction::Start=>"start",NodeControlAction::Stop=>"stop",NodeControlAction::Restart=>"restart"}}
 fn parse_action(v:&str)->Result<NodeControlAction,StoreError>{match v{"status"=>Ok(NodeControlAction::Status),"start"=>Ok(NodeControlAction::Start),"stop"=>Ok(NodeControlAction::Stop),"restart"=>Ok(NodeControlAction::Restart),_=>Err(StoreError::InvalidPersisted)}}
 fn canonical(id:&str)->bool{uuid::Uuid::parse_str(id).is_ok_and(|v|v.to_string()==id)}

@@ -132,7 +132,7 @@ enum Command {
         /// Read the pairing token from standard input, not arguments.
         #[arg(long, required=true)]
         token_stdin: bool,
-        /// Send again every 30 seconds; stop on rejection or process termination.
+        /// Send every 30 seconds, retry temporary failures, stop on rejection.
         #[arg(long)]
         repeat: bool,
     },
@@ -347,9 +347,12 @@ async fn main() -> anyhow::Result<()> {
             anyhow::ensure!(secret.ends_with('\n'),"pairing token must end with newline");
             secret.pop();
             loop {
-                connect_hub_server::node_heartbeat::send(&endpoint,&secret).await?;
-                println!("Node heartbeat accepted.");
-                if !repeat { break; }
+                use connect_hub_server::node_heartbeat::SendOutcome;
+                match connect_hub_server::node_heartbeat::send(&endpoint,&secret).await? {
+                    SendOutcome::Accepted=>{println!("Node heartbeat accepted.");if !repeat {break;}},
+                    SendOutcome::Retry if repeat=>{},
+                    SendOutcome::Retry|SendOutcome::Rejected=>anyhow::bail!("node heartbeat not accepted"),
+                }
                 tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             }
         }

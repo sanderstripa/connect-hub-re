@@ -43,6 +43,7 @@ source_rev=$(git -C "$script_dir" rev-parse HEAD)
 printf '%s\n' "$source_rev" >"$root/usr/share/connect-hub-re/BUILD_SOURCE"
 chmod 0644 "$root/usr/share/connect-hub-re/BUILD_SOURCE"
 install -m 0644 "$script_dir/connect-hub-re.service" "$root/usr/lib/systemd/system/connect-hub-re.service"
+install -m 0644 "$script_dir/connect-hub-re-heartbeat.service" "$root/usr/lib/systemd/system/connect-hub-re-heartbeat.service"
 install -m 0644 "$script_dir/connect-hub-re-https.service" "$root/usr/lib/systemd/system/connect-hub-re-https.service"
 install -m 0644 "$script_dir/connect-hub-re-backup.service" "$root/usr/lib/systemd/system/connect-hub-re-backup.service"
 install -m 0644 "$script_dir/connect-hub-re-backup.timer" "$root/usr/lib/systemd/system/connect-hub-re-backup.timer"
