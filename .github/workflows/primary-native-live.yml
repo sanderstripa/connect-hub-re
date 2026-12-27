@@ -55,6 +55,10 @@ jobs:
           printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/current-xray.zip" | sha256sum --strict -c -
           unzip -q "$RUNNER_TEMP/current-xray.zip" xray geoip.dat geosite.dat -d "$PWD/current-xray"
           chmod 755 "$PWD/current-xray/xray"
+          chmod 644 "$PWD/current-xray/"*.dat
+          (cd "$PWD/current-xray"; printf '%s %s %s %s\n' "$tag" "$(sha256sum xray | cut -d' ' -f1)" "$(sha256sum geoip.dat | cut -d' ' -f1)" "$(sha256sum geosite.dat | cut -d' ' -f1)" > core-xray.assets)
+          chmod 644 "$PWD/current-xray/core-xray.assets"
+          sudo chown root:root "$PWD/current-xray" "$PWD/current-xray/"*
       - name: Build exact-source native client-protocol test harnesses
         run: |
           set -Eeuo pipefail
@@ -86,8 +90,8 @@ jobs:
               -e CONNECT_HUB_SUDOKU_TEST_BINARY=/cores/sudoku \
               -e CONNECT_HUB_TELEMT_TEST_BINARY=/cores/telemt \
               "$image" sh -ec 'for test in xray_live sudoku_live mtproto_live; do /tests/"$test" --ignored --test-threads=1; done'
-            docker run --rm --network none --user 65534:65534 -e HOME=/tmp -v "$PWD/current-xray:/current:ro" -v "$PWD/native-tests:/tests:ro" \
-              -e CONNECT_HUB_XRAY_TEST_BINARY=/current/xray "$image" /tests/xray_live --ignored --test-threads=1
+            docker run --rm --network none --user 65534:65534 -e HOME=/tmp -v "$PWD/current-xray:/usr/lib/connect-hub-re:ro" -v "$PWD/native-tests:/tests:ro" \
+              -e CONNECT_HUB_XRAY_TEST_BINARY=/usr/lib/connect-hub-re/xray "$image" /tests/xray_live --ignored --test-threads=1
             # The separately privileged disposable guest tests the real
             # systemd units, not an inert executable or a mocked supervisor.
             docker run -d --name "$box" --privileged --cgroupns=private --network none --tmpfs /run --tmpfs /run/lock \

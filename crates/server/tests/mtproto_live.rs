@@ -145,6 +145,9 @@ async fn fake_dc(mut socket:TcpStream)->Option<()>{
     nonce.reverse();
     let encrypted=ctr(&nonce[8..40],&nonce[40..56],&proof_frame())?;
     socket.write_all(&encrypted).await.ok()?;
+    // Keep the DC open until the client consumes its response: WEB CLOSE is
+    // an abort, not a half-close, and can discard buffered DATA.
+    let _=timeout(Duration::from_secs(8),socket.read_u8()).await;
     Some(())
 }
 async fn socks_fixture()->(SocketAddr,tokio::task::JoinHandle<()>){
@@ -280,7 +283,7 @@ async fn websocket_carrier(port:u16,token:&str,carrier:&str,batch:&[u8])->Vec<u8
     let mut key=[0u8;16];OsRng.fill_bytes(&mut key);
     let protocol=if carrier=="websocket-lanes"{format!("tproxy-lane-v1.{token}.1")}else{format!("tproxy-v1.{token}")};
     let mut socket=TcpStream::connect(("127.0.0.1",port)).await.unwrap();
-    let request=format!("GET /telegram/web/api/v1/ws HTTP/1.1\r\nHost: proxy.example.test\r\nX-Forwarded-For: 198.51.100.12\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: {protocol}\r\n\r\n",STANDARD.encode(key));
+    let request=format!("GET /telegram/web/api/v1/ws HTTP/1.1\r\nHost: proxy.example.test\r\nX-Forwarded-For: 198.51.100.12\r\nOrigin: https://proxy.example.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: {protocol}\r\n\r\n",STANDARD.encode(key));
     socket.write_all(request.as_bytes()).await.unwrap();
     timeout(Duration::from_secs(10),async{
         let mut response=Vec::new();
@@ -337,10 +340,10 @@ async fn web_relay(port:u16,secret:&[u8],carrier:&str){
     assert_eq!(status,204);
     let mut cursor="0".to_owned();let mut relay=Vec::new();
     for _ in 0..4 {
-        let mut headers=vec![("Authorization",auth.as_str()),("Content-Type","application/octet-stream"),("X-Down-Cursor",cursor.as_str())];
+        let mut headers=vec![("Authorization",auth.as_str()),("X-Down-Cursor",cursor.as_str())];
         if carrier=="https-lanes"{headers.push(("X-Lane-ID","1"));}
         let (status,h,body)=web_request(port,"POST","/telegram/web/api/v1/down",&headers,&[]).await;
-        assert!(status==200||status==204);
+        assert!(status==200||status==204,"{carrier} downlink returned HTTP {status}");
         cursor=h.get("x-down-cursor").unwrap().clone();
         append_web_data(&body,&mut relay);
         if relay.len()>=20{break;}
