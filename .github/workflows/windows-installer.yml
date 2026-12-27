@@ -40,7 +40,10 @@ jobs:
           curl --fail --location --silent --show-error --retry 2 "https://raw.githubusercontent.com/sanderstripa/connect-hub-re/$old_source/packaging/debian/install.sh" -o "windows-fixture/$previous.sh"
           printf '%s  %s\n' "$old_amd" "windows-fixture/$previous.deb" "$old_guide" "windows-fixture/$previous.sh" | sha256sum --strict -c -
           cp packaging/windows/release-fixture.py windows-fixture/
-          docker build --pull -t chre-wsl-fixture - <<'DOCKER'
+          fixture_password=$(openssl rand -hex 24)
+          printf '::add-mask::%s\n' "$fixture_password"
+          (umask 077; printf '%s\n' "$fixture_password" > windows-fixture/fixture-password.txt)
+          docker build --pull --build-arg CI_FIXTURE_PASSWORD="$fixture_password" -t chre-wsl-fixture - <<'DOCKER'
           FROM debian:13-slim
           RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
               ca-certificates curl iproute2 openssl openssh-server systemd-sysv python3 passwd util-linux sudo \
@@ -48,6 +51,10 @@ jobs:
               && truncate -s 0 /etc/machine-id \
               && printf '%s\n' '[boot]' 'systemd=true' '[interop]' 'enabled=false' 'appendWindowsPath=false' \
                           '[automount]' 'enabled=false' '[network]' 'generateHosts=false' > /etc/wsl.conf
+          ARG CI_FIXTURE_PASSWORD
+          RUN useradd -m -s /bin/bash ci-ops && printf 'ci-ops:%s\n' "$CI_FIXTURE_PASSWORD" | chpasswd \
+              && printf '%s\n' 'ci-ops ALL=(root) NOPASSWD: ALL' > /etc/sudoers.d/chre-ci \
+              && chmod 0440 /etc/sudoers.d/chre-ci && visudo -c
           DOCKER
           container=$(docker create chre-wsl-fixture)
           trap 'docker rm "$container" >/dev/null' EXIT

@@ -6,7 +6,6 @@ from pathlib import Path
 import queue
 import re
 import ssl
-import secrets
 import subprocess
 import sys
 import threading
@@ -156,6 +155,8 @@ def through_launcher(installer, action="1", lang="ru", identity="", user="root",
         # This is only the disposable fixture transcript. Remove generated
         # passwords and terminal control codes before emitting diagnostics.
         snapshot = VT.sub("", buf)
+        if ssh_password is not None:
+            snapshot = snapshot.replace(ssh_password, "[redacted]")
         snapshot = re.sub(r"Пароль:[^\r\n]*", "Пароль: [redacted]", snapshot)
         snapshot = re.sub(r"[0-9a-fA-F]{36,}", "[redacted]", snapshot)
         snapshot = re.sub(r"[^\x20-\x7e\u0400-\u04ff\r\n]", "", snapshot)
@@ -242,10 +243,10 @@ if __name__ == "__main__":
             marker=api("/network/nodes",{"name":"Windows upgrade fixture","host":"node.fixture.invalid","port":443})
             certificate=wsl(distro,"cat","/var/lib/connect-hub-re/tls/cert.pem")
             # Exercise password login, non-root sudo and the explicit key path.
-            password=secrets.token_hex(24)
-            wsl(distro,"useradd","-m","-s","/bin/bash","ci-ops")
-            wsl(distro,"chpasswd",input=f"ci-ops:{password}\n".encode())
-            wsl(distro,"sh","-ec","umask 022; printf '%s\n' 'ci-ops ALL=(root) NOPASSWD: ALL' > /etc/sudoers.d/chre-ci; chmod 0440 /etc/sudoers.d/chre-ci")
+            password=(fixture/"fixture-password.txt").read_text().strip()
+            assert re.fullmatch(r"[a-f0-9]{48}",password)
+            assert wsl(distro,"id","-un","ci-ops").strip()==b"ci-ops"
+            wsl(distro,"sudo","-u","ci-ops","sudo","-n","true")
             through_launcher(installer,"2","en",user="ci-ops",ssh_password=password)
             api=verify_https(distro,credentials,current_pin)
             assert marker in api("/network/nodes")
