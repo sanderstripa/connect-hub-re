@@ -1,6 +1,6 @@
 # Connect Hub — Rust Edition
 
-**Version 1.1.6** · Independent Rust server control panel by Sander Stripa.
+**Version 1.1.7** · Independent Rust server control panel by Sander Stripa.
 
 A native Rust control plane (Axum/Tokio), a Rust/WebAssembly web interface
 (Leptos), and a private SQLite database by default. The project is independent
@@ -15,7 +15,7 @@ From an interactive root SSH session, run:
 bash <(curl -fsSL https://raw.githubusercontent.com/sanderstripa/connect-hub-re/main/install.sh)
 ```
 
-The current Linux launcher downloads the verified 1.1.6 native Linux package
+The current Linux launcher downloads the verified 1.1.7 native Linux package
 and checks its exact SHA-256, version, architecture and source revision before
 opening the guided installation menu. It displays each preparation and installation
 stage with real download progress. No server compilation, GitHub account,
@@ -33,7 +33,7 @@ Use a trusted certificate for published connections.
 ## Install from Windows (x64)
 
 Download `Connect-Hub-RE-Installer.exe` from the
-[1.1.6 release](https://github.com/sanderstripa/connect-hub-re/releases/tag/v1.1.6).
+[1.1.7 release](https://github.com/sanderstripa/connect-hub-re/releases/tag/v1.1.7).
 Use the native Russian/English Windows launcher to install, upgrade or
 remove the panel on a supported Linux server via verified SSH.
 The executable pins the exact release package and installation wizard.
