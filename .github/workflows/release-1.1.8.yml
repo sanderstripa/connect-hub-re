@@ -25,7 +25,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: sanderstripa/connect-hub-re
-      CANDIDATE: ${{ inputs.candidate || 'dae5fd6522a0d31e95c0b79d217bb66e3eaab4fd' }}
+      CANDIDATE: ${{ inputs.candidate || '146214a53b3a4bbe70a22959ad98cca2bd74af36' }}
     steps:
       - uses: actions/checkout@v4
         with:
