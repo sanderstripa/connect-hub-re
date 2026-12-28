@@ -1,5 +1,9 @@
-name: Publish Connect Hub RE 1.1.7 only after acceptance
+name: Publish verified Connect Hub RE 1.1.7
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-1.1.7.yml'
   workflow_dispatch:
     inputs:
       candidate:
@@ -14,19 +18,19 @@ jobs:
   publish:
     if: github.repository == 'sanderstripa/connect-hub-re' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 60
     permissions:
       contents: write
       actions: read
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: sanderstripa/connect-hub-re
-      CANDIDATE: ${{ inputs.candidate }}
+      CANDIDATE: ${{ inputs.candidate || '9b1897a19647f3cf8945ba40750d99794f4c8a30' }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Refuse incomplete or mismatched acceptance
+      - name: Verify authorized source, scope and native CI
         id: scope
         run: |
           set -Eeuo pipefail
@@ -37,12 +41,22 @@ jobs:
             [[ "$changed" == .github/workflows/release-1.1.7.yml || "$changed" == docs/acceptance-1.1.7.json ]] || exit 1
           done < <(git diff --name-only "$CANDIDATE" HEAD)
           gh api "repos/$REPO/git/ref/heads/main" | jq -e --arg sha "$(git rev-parse HEAD)" '.object.sha==$sha'
-          # A local test result must never be substituted for an externally
-          # executed acceptance check; the report must identify tested clients.
-          jq -e --arg sha "$CANDIDATE" '.source==$sha and .public_vless_tls==true and .public_vless_reality==true and .public_sudoku==true and .public_mtproto_faketls==true and .public_mtproto_web==true and (.clients|type=="array" and length>0 and all(.[];type=="string" and length>0)) and (.evidence|type=="string" and length>0)' docs/acceptance-1.1.7.json
+          # Explicit publication was requested after disclosure that external
+          # acceptance was not completed. Never fabricate that acceptance.
+          jq -e --arg sha "$CANDIDATE" '.source==$sha and .publication_requested==true and .external_acceptance=="not_verified"' docs/acceptance-1.1.7.json
           if gh release view v1.1.7 -R "$REPO" >/dev/null 2>&1; then exit 1; fi
           for workflow in ci.yml primary-native-live.yml debian-alpha.yml native-platforms.yml; do
-            run=$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$CANDIDATE&event=push" | jq -er '.workflow_runs[0]|select(.status=="completed" and .conclusion=="success")|.id')
+            run=""
+            for attempt in {1..100}; do
+              data=$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$CANDIDATE&event=push")
+              result=$(jq -r '.workflow_runs[0].status // "pending"' <<< "$data")
+              if [[ $result == completed ]]; then
+                run=$(jq -er '.workflow_runs[0]|select(.conclusion=="success")|.id' <<< "$data")
+                break
+              fi
+              sleep 20
+            done
+            [[ $run =~ ^[0-9]+$ ]]
             if [[ "$workflow" == native-platforms.yml ]]; then echo "NATIVE_RUN=$run" >> "$GITHUB_ENV"; fi
           done
           echo "publish=true" >> "$GITHUB_OUTPUT"
@@ -111,9 +125,9 @@ jobs:
           git push origin HEAD:main
           cat > notes.md <<'NOTES'
           ## Connect Hub RE 1.1.7 — Primary Protocols and Keys
-          VLESS/XHTTP TLS and REALITY, Sudoku, MTProto FakeTLS and four WEB carriers. Adds sampled cumulative VLESS quotas, durable native quota state, improved expiry supervision, advanced XHTTP settings, native core and package compatibility tests. Existing protocols remain available only in their documented scope.
+          VLESS/XHTTP TLS and REALITY, Sudoku, MTProto FakeTLS and four WEB carriers. Adds sampled cumulative VLESS quotas, durable native quota state, improved expiry supervision, advanced XHTTP settings including HTTP/3 TLS and split download profiles, independent MTProto and Sudoku listeners, independent Sudoku client HTTPMask/multiplex settings, native core and package compatibility tests. Existing protocols remain available only in their documented scope.
 
-          Native packages: Debian 13, Ubuntu 22.04/24.04/26.04, amd64 and arm64. Native test cores, real browser and Windows installation checks gate publication. MTProto WEB requires a trusted HTTPS endpoint. Public-client acceptance is recorded for the exact tested source in docs/acceptance-1.1.7.json. Sampled limits can overshoot between observations and are not byte-exact policing.
+          Native packages: Debian 13, Ubuntu 22.04/24.04/26.04, amd64 and arm64. Native test cores, real browser and Windows installation checks gate publication. MTProto WEB requires a trusted HTTPS endpoint. Native and isolated-network verification covers the tested configurations; public-client acceptance remains unverified (docs/acceptance-1.1.7.json). Sampled limits can overshoot between observations and are not byte-exact policing.
 
           Clean installation:
           ```bash
