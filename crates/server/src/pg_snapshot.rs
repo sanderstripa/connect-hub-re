@@ -8,7 +8,7 @@ use std::{collections::BTreeMap,io::{Read,Write},path::Path};
 use crate::data::Store;
 
 const DURABLE:&[&str]=&["administrators","connections","clients","network_nodes","saved_subscriptions","xray_observed_usage","xray_network_policy","overview_host_history","overview_xray_history"];
-const EPHEMERAL:&[&str]=&["sessions","subscription_access","node_heartbeat","node_control"];
+const EPHEMERAL:&[&str]=&["sessions","subscription_access","integration_tokens","node_heartbeat","node_control"];
 const MAX:usize=256*1024*1024;
 #[derive(Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,7 +37,7 @@ fn private_source(path:&Path)->Result<std::fs::File>{
 }
 fn report(p:&Payload)->Result<Report>{
     let current=schema();
-    ensure!(p.format==1&&(p.migrations==current||(p.migrations.len()==11&&current.len()==12&&p.migrations==current[..11])),"unsupported PostgreSQL backup format or schema");
+    ensure!(p.format==1&&(p.migrations==current||((11..current.len()).contains(&p.migrations.len())&&p.migrations==current[..p.migrations.len()])),"unsupported PostgreSQL backup format or schema");
     ensure!(p.tables.len()==DURABLE.len(),"unexpected backup tables");
     DURABLE.iter().map(|t|{
         let rows=p.tables.get(*t).and_then(Value::as_array).context("missing or invalid backup table")?;

@@ -548,7 +548,7 @@ elif [[ $origin =~ ^https://([a-z0-9.-]+):([1-9][0-9]{3,4})$ ]]; then
         # renderer needs the trusted flag only when ACME is off.
         trusted=$((1-acme))
     else
-        [[ $engine == "$primary_xray" && $vless$trojan$vmess$worker_mode == 0000 && -z $panel_dropins && $acme == 0 ]] ||
+        [[ $engine == "$primary_xray" && $vless$trojan$vmess$worker_mode == 0000 && -z $panel_dropins ]] ||
             die "нестандартная конфигурация сетевых компонентов"
     fi
     # Upgrades preserve the exact installed frontend. Recognize only the
@@ -570,7 +570,18 @@ elif [[ $origin =~ ^https://([a-z0-9.-]+):([1-9][0-9]{3,4})$ ]]; then
     owned_file "$config_dir/https.caddy" 0:644 ||
         die "неизвестный файл HTTPS; не меняю его"
     matched=0 hardened=0 grpc_edge=0
+    panel_renderer=/usr/lib/connect-hub-re/render-panel-https.sh
+    if [[ $vless$trojan$vmess == 000 ]] && known_renderer "$panel_renderer" fbbbf4d19d393d6f661f961026cf73124b22b92cdf0c5a0f76bf00c5ff576b12 &&
+        cmp -s "$config_dir/https.caddy" <(bash "$panel_renderer" "$host" "$public_port" "$port" "$state/tls" "$acme" 0); then
+        matched=1 hardened=1
+        if ((acme == 0)); then
+            if [[ $host =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then match_name=(-verify_ip "$host"); else match_name=(-verify_hostname "$host"); fi
+            if openssl verify -x509_strict -purpose sslserver "${match_name[@]}" -untrusted "$state/tls/cert.pem" "$state/tls/cert.pem" >/dev/null 2>&1; then trusted=1;
+            elif ((urls)); then die "URL подписок требуют доверенного HTTPS с защитой журналов"; fi
+        fi
+    fi
     for template in "$renderer" "$grpc_renderer" "$previous_renderer" "$legacy"; do
+        ((matched == 0)) || break
         if known_renderer "$template" a03abaa8c7071d1c2340f87e8ce3a0c964e2d3ec0f39a7e6800d4d795e29015e ||
             known_renderer "$template" 58f060efa0f3f31094f863f9e0f188586a0bdb21b5e473b5f9c26f628a5d6637 ||
             known_renderer "$template" bd2053997c0a7357803fe6f529599b77fd87bfb3502ca06887db61acd6435a29 ||

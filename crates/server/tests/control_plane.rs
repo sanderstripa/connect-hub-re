@@ -744,7 +744,7 @@ async fn published_trojan_requires_an_explicit_edge_and_its_own_profile_route() 
     }
     assert_eq!(call(&app,"GET",fetch_path,Some(&cookie),None,None).await.status(),StatusCode::UNAUTHORIZED);
     assert_eq!(call(&app,"POST",&access_path,Some(&cookie),Some(ORIGIN),Some(json!({"lifetime_seconds":60}))).await.status(),StatusCode::FORBIDDEN);
-    assert_eq!(call(&app,"POST",&access_path,Some(&cookie),Some(PUBLIC_ORIGIN),Some(json!({"lifetime_seconds":604801}))).await.status(),StatusCode::BAD_REQUEST);
+    assert_eq!(call(&app,"POST",&access_path,Some(&cookie),Some(PUBLIC_ORIGIN),Some(json!({"lifetime_seconds":31536001}))).await.status(),StatusCode::BAD_REQUEST);
     let access:Value=body(call(&app,"POST",&access_path,Some(&cookie),Some(PUBLIC_ORIGIN),Some(json!({"lifetime_seconds":600}))).await).await;
     let token=access["token"].as_str().unwrap();
     assert_eq!(token.len(),64);
@@ -769,7 +769,7 @@ async fn published_trojan_requires_an_explicit_edge_and_its_own_profile_route() 
     assert_eq!(bearer(&app,"/api/v1/connections",token).await.status(),StatusCode::UNAUTHORIZED);
 
     let mut new_state=http::AppState::with_xray(db.clone(),PUBLIC_ORIGIN.into(),Some("/nonexecuted/fixture/xray".into())).await.unwrap();
-    assert!(http::AppState::enable_subscription_urls(&mut new_state).await.is_err());
+    http::AppState::enable_subscription_urls(&mut new_state).await.unwrap();
     new_state.configure_xray_publication(true).await.unwrap();
     http::AppState::enable_subscription_urls(&mut new_state).await.unwrap();
     let restarted=http::router(new_state,None);
@@ -1141,4 +1141,62 @@ async fn port_diagnostics_are_authenticated_read_only_and_redact_settings() {
     assert_eq!(report.configured[0].socket.port, 443);
     assert!(report.captured_at > 0);
     assert_eq!(call(&app, "POST", path, Some(&cookie), Some(ORIGIN), Some(json!({}))).await.status(), StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
+async fn native_subscriptions_and_monitoring_tokens_without_legacy_xray_edge(){
+    use connect_hub_domain::{ConnectionDraft,ClientDraft,Protocol};
+    use base64::{Engine as _,engine::general_purpose::STANDARD};
+    const HOST:&str="https://panel.fixture.invalid:18443";
+    let dir=tempfile::tempdir().unwrap();
+    let db=data::open(&dir.path().join("native-sub.sqlite")).await.unwrap();
+    auth::create_admin(&db,"admin",PASSWORD.into()).await.unwrap();
+    let hash=auth::hash("dummy fixture password".into()).await.unwrap();
+    let cookie=format!("{}={}",auth::COOKIE,auth::authenticate(&db,"admin",PASSWORD.into(),&hash).await.unwrap());
+    let mut state=http::AppState::new(db.clone(),HOST.into()).await.unwrap();
+    http::AppState::enable_subscription_urls(&mut state).await.unwrap();
+    let app=http::router(state,None);
+    let r=data::create_connection(&db,ConnectionDraft{name:"Telegram".into(),protocol:Protocol::Mtproto,
+        listen:"0.0.0.0".parse().unwrap(),port:20001,enabled:true,settings:json!({"fake_tls_domain":"example.test","public_listener":true})}).await.unwrap();
+    let c=data::create_client(&db,&r.id,ClientDraft{name:"Phone".into(),enabled:true,quota_bytes:None,
+        expires_at:None,credentials:json!({"secret":"0123456789abcdef0123456789abcdef"})}).await.unwrap();
+    let v=data::create_connection(&db,ConnectionDraft{name:"XHTTP".into(),protocol:Protocol::Vless,
+        listen:"0.0.0.0".parse().unwrap(),port:20002,enabled:true,settings:json!({"public_listener":true,
+        "transport":{"network":"xhttp","path":"/secure","mode":"auto"},
+        "security":{"type":"reality","target":"example.test:443","server_names":["example.test"],
+        "private_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA","short_ids":["0123456789abcdef"]}})}).await.unwrap();
+    let vc=data::create_client(&db,&v.id,ClientDraft{name:"Laptop".into(),enabled:true,quota_bytes:None,
+        expires_at:None,credentials:json!({"id":"93640058-3f65-43d9-820f-668c361d3055"})}).await.unwrap();
+    let selected_v=json!({"connection_id":v.id,"client_id":vc.id});
+    let chosen=json!({"connection_id":r.id,"client_id":c.id});
+    let choices:Value=body(call(&app,"GET","/api/v1/subscriptions/published/clients",Some(&cookie),None,None).await).await;
+    assert!(choices["clients"].as_array().unwrap().iter().any(|e|e["selection"]==chosen));
+    assert!(choices["clients"].as_array().unwrap().iter().any(|e|e["selection"]==selected_v));
+    let groups="/api/v1/subscriptions/saved";
+    let group:Value=body(call(&app,"POST",groups,Some(&cookie),Some(HOST),Some(json!({"name":"Telegram","entries":[chosen.clone()]}))).await).await;
+    let group_path=format!("{groups}/{}",group["id"].as_str().unwrap());
+    assert_eq!(call(&app,"PUT",&group_path,Some(&cookie),Some(HOST),Some(json!({"name":"Telegram devices","entries":[chosen,selected_v]}))).await.status(),StatusCode::OK);
+    let access:Value=body(call(&app,"POST",&format!("{group_path}/access"),Some(&cookie),Some(HOST),Some(json!({"lifetime_seconds":31536000}))).await).await;
+    let token=access["token"].as_str().unwrap();
+    let response=call(&app,"GET",&format!("/api/v1/subscriptions/import?access={token}"),None,None,None).await;
+    assert_eq!(response.status(),StatusCode::OK);
+    assert_eq!(response.headers()["profile-title"],format!("base64:{}",STANDARD.encode("Telegram devices")));
+    let data=to_bytes(response.into_body(),1024*1024).await.unwrap();
+    let text=String::from_utf8(STANDARD.decode(data).unwrap()).unwrap();
+    assert!(text.starts_with("tg://proxy?server=panel.fixture.invalid&port=20001&secret=ee"));
+    assert!(text.contains("vless://93640058-3f65-43d9-820f-668c361d3055@panel.fixture.invalid:20002?"));
+    assert!(text.contains("type=xhttp&security=reality"));
+    assert!(!text.contains("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"));
+    let tokens="/api/v1/settings/integration-tokens";
+    let grant:Value=body(call(&app,"POST",tokens,Some(&cookie),Some(HOST),Some(json!({"name":"monitor","enabled":true}))).await).await;
+    let monitor=grant["token"].as_str().unwrap();
+    let get=|path:&str,bearer:&str|Request::builder().uri(path).header(header::AUTHORIZATION,format!("Bearer {bearer}")).body(Body::empty()).unwrap();
+    assert_eq!(app.clone().oneshot(get("/api/v1/integrations/status",monitor)).await.unwrap().status(),StatusCode::OK);
+    assert_eq!(app.clone().oneshot(get("/api/v1/connections",monitor)).await.unwrap().status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(app.clone().oneshot(get("/api/v1/subscriptions/fetch",monitor)).await.unwrap().status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(app.clone().oneshot(get("/api/v1/integrations/status",token)).await.unwrap().status(),StatusCode::UNAUTHORIZED);
+    let key_path=format!("{tokens}/{}",grant["record"]["id"].as_str().unwrap());
+    assert_eq!(call(&app,"PUT",&key_path,Some(&cookie),Some(HOST),Some(json!({"name":"monitor","enabled":false}))).await.status(),StatusCode::OK);
+    assert_eq!(app.clone().oneshot(get("/api/v1/integrations/status",monitor)).await.unwrap().status(),StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&app,"DELETE",&key_path,Some(&cookie),Some(HOST),None).await.status(),StatusCode::NO_CONTENT);
 }

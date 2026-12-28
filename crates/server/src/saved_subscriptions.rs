@@ -79,6 +79,15 @@ pub(crate) async fn create(db: &Store, draft: SavedSubscriptionDraft) -> Result<
     row.try_into()
 }
 
+pub(crate) async fn update(db: &Store, id:&str, draft:SavedSubscriptionDraft) -> Result<SavedSubscription,StoreError> {
+    let draft=normalize(draft).map_err(|_|StoreError::InvalidPersisted)?;
+    let entries=serde_json::to_string(&draft.entries).map_err(|_|StoreError::InvalidPersisted)?;
+    let row=with_pool!(db, |pool| sqlx::query_as::<_,Row>(
+        "UPDATE saved_subscriptions SET name=$2,entries=$3 WHERE id=$1 RETURNING slot,id,name,entries"
+    ).bind(id).bind(draft.name).bind(entries).fetch_optional(pool).await)?.ok_or(StoreError::NotFound)?;
+    row.try_into()
+}
+
 pub(crate) async fn delete(db: &Store, id: &str) -> Result<(), StoreError> {
     let count = with_pool!(db, |pool| sqlx::query("DELETE FROM saved_subscriptions WHERE id=$1")
         .bind(id).execute(pool).await.map(|done| done.rows_affected()))?;

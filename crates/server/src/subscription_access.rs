@@ -5,7 +5,7 @@ use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 
 pub(crate) const MIN_LIFETIME: i64 = 60;
-pub(crate) const MAX_LIFETIME: i64 = 7 * 24 * 60 * 60;
+pub(crate) const MAX_LIFETIME: i64 = 365 * 24 * 60 * 60;
 
 pub(crate) fn fingerprint(secret: &str) -> Option<String> {
     if secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {

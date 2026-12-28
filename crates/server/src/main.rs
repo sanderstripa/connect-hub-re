@@ -179,7 +179,7 @@ enum Command {
         #[arg(long, env="CONNECT_HUB_XRAY_PUBLISHED_GRPC", requires="xray_published_ws")]
         xray_published_grpc: bool,
         /// Allow subscription URL import only behind an audited HTTPS edge with request-log privacy.
-        #[arg(long, env="CONNECT_HUB_SUBSCRIPTION_URLS", requires="xray_published_ws")]
+        #[arg(long, env="CONNECT_HUB_SUBSCRIPTION_URLS")]
         subscription_urls: bool,
         /// Trusted Sudoku core path; no data listener starts automatically.
         #[arg(long, env="CONNECT_HUB_SUDOKU_BINARY")]

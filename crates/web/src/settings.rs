@@ -430,8 +430,73 @@ fn IntegrationsCard()->impl IntoView{
                 <li><code>"GET /api/v1/subscriptions/saved"</code>{tr(" — группы подписок (администратор)"," — subscription groups (administrator)")}</li>
                 <li><code>"GET /api/v1/subscriptions/import"</code>{tr(" — импорт с отдельным ключом доступа при разрешённом HTTPS"," — import using a separate access key when HTTPS is enabled")}</li>
             </ul>
-            <p class="muted">{tr("Внешние уведомления и каталоги не настроены в этой редакции. Ключи сопряжения создаются в разделе Сеть, ключи подписок — в разделе Подписка.","External notifications and directories are not configured in this edition. Pairing keys are created in Network and subscription keys in Subscriptions.")}</p>
+            <IntegrationTokens/>
+            <p class="muted">{tr("Ключи API мониторинга не имеют доступа к настройкам и секретам клиентов.","Monitoring API tokens cannot access settings or client secrets.")}</p>
         </section>
+    }
+}
+
+#[component]
+fn IntegrationTokens()->impl IntoView{
+    use connect_hub_domain::{IntegrationToken,IntegrationTokenDraft,IntegrationTokenGrant};
+    let rows=RwSignal::new(Vec::<IntegrationToken>::new());
+    let name=RwSignal::new(String::new());
+    let secret=RwSignal::new(None::<String>);
+    let error=RwSignal::new(String::new());
+    let busy=RwSignal::new(true);
+    spawn_local(async move{
+        match api::get("/settings/integration-tokens").await{Ok(v)=>{let _=rows.try_set(v);},Err(e)=>{let _=error.try_set(e);}}
+        let _=busy.try_set(false);
+    });
+    view!{
+        <h3>{tr("Ключи API мониторинга","Monitoring API tokens")}</h3>
+        <p><code>"GET /api/v1/integrations/status"</code></p>
+        <p class="error" role="alert">{move||error.get()}</p>
+        <label>{tr("Название ключа","Token name")}
+            <input maxlength="80" prop:value=move||name.get() on:input=move|e|name.set(event_target_value(&e))/>
+        </label>
+        <button type="button" disabled=move||busy.get()||name.get().trim().is_empty() on:click=move|_|{
+            let d=IntegrationTokenDraft{name:name.get_untracked(),enabled:true};busy.set(true);secret.set(None);error.set(String::new());
+            spawn_local(async move{
+                match api::post::<IntegrationTokenGrant,_>("/settings/integration-tokens",&d).await{
+                    Ok(g)=>{let _=rows.try_update(|r|r.push(g.record));let _=secret.try_set(Some(g.token));let _=name.try_set(String::new());}
+                    Err(e)=>{let _=error.try_set(e);}
+                }
+                let _=busy.try_set(false);
+            });
+        }>{tr("Создать ключ","Create token")}</button>
+        {move||secret.get().map(|value|view!{
+            <label>{tr("Скопируйте токен — он показывается один раз","Copy token — shown once")}
+                <textarea readonly prop:value=format!("Bearer {value}")/>
+            </label>
+            <button type="button" on:click=move |_|secret.set(None)>{tr("Скрыть","Hide")}</button>
+        })}
+        {move||rows.get().into_iter().map(|r|{
+            let edit_id=r.id.clone();let delete_id=r.id.clone();let current=r.clone();
+            view!{<div class="component-version">
+                <strong>{r.name}</strong><span>{if r.enabled{tr("Включён","Enabled")}else{tr("Выключен","Disabled")}}</span>
+                <div class="actions">
+                    <button type="button" disabled=move||busy.get() on:click=move |_|{
+                        let id=edit_id.clone();let d=IntegrationTokenDraft{name:current.name.clone(),enabled:!current.enabled};
+                        busy.set(true);secret.set(None);error.set(String::new());
+                        spawn_local(async move{
+                            match api::put::<IntegrationToken,_>(&format!("/settings/integration-tokens/{id}"),&d).await{
+                                Ok(v)=>{let _=rows.try_update(|r|if let Some(row)=r.iter_mut().find(|row|row.id==v.id){*row=v;});}
+                                Err(e)=>{let _=error.try_set(e);}
+                            }
+                            let _=busy.try_set(false);
+                        });
+                    }>{if r.enabled{tr("Отключить","Disable")}else{tr("Включить","Enable")}}</button>
+                    <button type="button" disabled=move||busy.get() on:click=move |_|{
+                        let id=delete_id.clone();busy.set(true);secret.set(None);error.set(String::new());
+                        spawn_local(async move{
+                            match api::delete(&format!("/settings/integration-tokens/{id}")).await{Ok(())=>{let _=rows.try_update(|r|r.retain(|v|v.id!=id));},Err(e)=>{let _=error.try_set(e);}}
+                            let _=busy.try_set(false);
+                        });
+                    }>{tr("Удалить","Delete")}</button>
+                </div>
+            </div>}
+        }).collect_view()}
     }
 }
 

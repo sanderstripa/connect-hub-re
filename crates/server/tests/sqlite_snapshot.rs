@@ -219,6 +219,7 @@ async fn known_prior_schema_is_restored_into_a_new_file_without_modifying_source
     sqlx::query("DROP TABLE xray_network_policy").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DROP TABLE node_heartbeat").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DROP TABLE xray_observed_usage").execute(previous.sqlite().unwrap()).await.unwrap();
+    sqlx::query("DROP TABLE integration_tokens").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DROP TABLE subscription_access").execute(previous.sqlite().unwrap()).await.unwrap();
     sqlx::query("DROP TABLE saved_subscriptions").execute(previous.sqlite().unwrap()).await.unwrap();
     for name in ["connections_created_id","clients_connection_created_id","sessions_administrator"] {sqlx::query(&format!("DROP INDEX {name}")).execute(previous.sqlite().unwrap()).await.unwrap();}
@@ -259,12 +260,13 @@ async fn release_106_database_migrates_without_losing_records(){
         sqlx::query(&format!("DROP INDEX {index}")).execute(pool).await.unwrap();
     }
     sqlx::query("ALTER TABLE administrators DROP COLUMN mfa_state").execute(pool).await.unwrap();
+    sqlx::query("DROP TABLE integration_tokens").execute(pool).await.unwrap();
     sqlx::query("DELETE FROM _sqlx_migrations WHERE version>=11").execute(pool).await.unwrap();
     sqlx::query("INSERT INTO overview_host_history(sampled_at,sample) VALUES(1,'{}')").execute(pool).await.unwrap();
     store.close().await;
     let upgraded=data::open(&live).await.unwrap();
     let pool=upgraded.sqlite().unwrap();
-    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT max(version) FROM _sqlx_migrations").fetch_one(pool).await.unwrap(),13);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT max(version) FROM _sqlx_migrations").fetch_one(pool).await.unwrap(),14);
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM overview_host_history").fetch_one(pool).await.unwrap(),1);
     let hash=auth::hash("dummy fixture password".into()).await.unwrap();
     assert!(auth::authenticate(&upgraded,"admin",PASSWORD.into(),&hash).await.is_ok());

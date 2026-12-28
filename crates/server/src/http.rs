@@ -166,8 +166,8 @@ impl AppState {
     /// Startup-only opt-in for a trusted HTTPS edge with verified request-log
     /// privacy. Never enable this for a generic or legacy proxy.
     pub async fn enable_subscription_urls(state: &mut Arc<Self>) -> anyhow::Result<()> {
-        anyhow::ensure!(state.secure_cookie && state.runtime.xray.lock().await.publication().is_some(),
-            "subscription URLs need trusted HTTPS publication");
+        anyhow::ensure!(state.secure_cookie,
+            "subscription URLs need an audited HTTPS edge");
         Arc::get_mut(state).ok_or_else(|| anyhow::anyhow!("subscription URL setup must precede router startup"))?.subscription_urls = true;
         Ok(())
     }
@@ -416,6 +416,9 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/dashboard/xray/config",get(dashboard_xray_config))
         .route("/dashboard/xray/history",get(dashboard_xray_history))
         .route("/settings/panel",get(panel_settings_status))
+        .route("/settings/integration-tokens",get(integration_token_list).post(integration_token_create).layer(DefaultBodyLimit::max(2048)))
+        .route("/settings/integration-tokens/{id}",axum::routing::put(integration_token_update).delete(integration_token_delete).layer(DefaultBodyLimit::max(2048)))
+        .route("/integrations/status",get(integration_status))
         .route("/settings/backups",get(managed_backups).post(managed_backup_create).layer(DefaultBodyLimit::max(64)))
         .route("/maintenance/components", get(component_inventory))
         .route("/maintenance/update-center",get(update_center_state).post(update_center_action).layer(DefaultBodyLimit::max(512)))
@@ -441,7 +444,7 @@ pub fn router(state: Arc<AppState>, ui_dir: Option<PathBuf>) -> Router {
         .route("/subscriptions/published/clients",get(published_export_clients))
         .route("/subscriptions/published/export",post(published_export))
         .route("/subscriptions/saved", get(saved_subscriptions).post(saved_subscription_create))
-        .route("/subscriptions/saved/{id}", axum::routing::delete(saved_subscription_delete))
+        .route("/subscriptions/saved/{id}", axum::routing::put(saved_subscription_update).delete(saved_subscription_delete))
         .route("/subscriptions/saved/{id}/export", post(saved_subscription_export))
         .route("/subscriptions/saved/{id}/access", get(subscription_access_state)
             .post(subscription_access_issue).delete(subscription_access_revoke))
@@ -2001,17 +2004,53 @@ async fn subscription_export(State(s):State<Arc<AppState>>,headers:HeaderMap,Jso
     Ok(Json(result))
 }
 
+async fn integration_token_list(State(s):State<Arc<AppState>>,headers:HeaderMap)->Result<Json<Vec<connect_hub_domain::IntegrationToken>>,ApiError>{
+    identity(&s,&headers).await?;
+    Ok(Json(crate::integration_tokens::list(&s.db).await?))
+}
+async fn integration_token_create(State(s):State<Arc<AppState>>,headers:HeaderMap,Json(d):Json<connect_hub_domain::IntegrationTokenDraft>)->Result<Json<connect_hub_domain::IntegrationTokenGrant>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    if !s.secure_cookie{return Err(ApiError(StatusCode::CONFLICT,"HTTPS required".into()));}
+    Ok(Json(crate::integration_tokens::create(&s.db,d).await?))
+}
+async fn integration_token_update(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>,Json(d):Json<connect_hub_domain::IntegrationTokenDraft>)->Result<Json<connect_hub_domain::IntegrationToken>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    Ok(Json(crate::integration_tokens::update(&s.db,&id,d).await?))
+}
+async fn integration_token_delete(State(s):State<Arc<AppState>>,headers:HeaderMap,Path(id):Path<String>)->Result<StatusCode,ApiError>{
+    authorize_write(&s,&headers).await?;
+    crate::integration_tokens::delete(&s.db,&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn integration_status(State(s):State<Arc<AppState>>,uri:axum::http::Uri,headers:HeaderMap)->Result<Json<Dashboard>,ApiError>{
+    if !s.secure_cookie || uri.query().is_some(){return Err(ApiError::unauthorized());}
+    let mut values=headers.get_all(header::AUTHORIZATION).iter();
+    let token=values.next().and_then(|v|v.to_str().ok()).and_then(|v|v.strip_prefix("Bearer ")).ok_or_else(ApiError::unauthorized)?;
+    if values.next().is_some(){return Err(ApiError::unauthorized());}
+    let _slot=s.host_metrics_slots.try_acquire().map_err(|_|ApiError(StatusCode::TOO_MANY_REQUESTS,"integration service busy".into()))?;
+    if !crate::integration_tokens::valid(&s.db,token).await?{return Err(ApiError::unauthorized());}
+    let mut status=data::dashboard(&s.db).await?;
+    status.runtime=serde_json::to_value(s.runtime.xray.lock().await.observed_status().await.phase)
+        .ok().and_then(|v|v.as_str().map(str::to_owned)).unwrap_or_else(||"unknown".into());
+    Ok(Json(status))
+}
+
+fn subscription_host(s:&AppState)->Result<String,ApiError>{
+    let uri=s.origin.parse::<axum::http::Uri>().map_err(|_|ApiError::internal())?;
+    Ok(uri.host().ok_or_else(ApiError::internal)?.trim_matches(['[',']']).to_owned())
+}
+
 async fn published_export_clients(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Result<Json<connect_hub_domain::PublishedExportState>, ApiError> {
     identity(&s, &headers).await?;
     let _lease=s.configuration.read().await;
     let mut engine=s.runtime.xray.lock().await;
-    if engine.publication().is_none() {
+    if !s.secure_cookie && engine.publication().is_none() {
         return Ok(Json(connect_hub_domain::PublishedExportState {available: false, clients: Vec::new()}));
     }
     let snapshot = data::runtime_snapshot(&s.db).await?;
     let now = engine.publication_now();
-    let publication = engine.publication().ok_or_else(|| ApiError::internal())?;
-    let clients = subscription::published::choices(publication, &snapshot, now)
+    let bin=s.runtime.sudoku.lock().await.binary().ok();
+    let clients = subscription::published::combined_choices(engine.publication(), &subscription_host(&s)?, &snapshot, now, bin.as_deref())
         .map_err(|e| ApiError(StatusCode::CONFLICT, e.to_string()))?;
     Ok(Json(connect_hub_domain::PublishedExportState {available:true, clients}))
 }
@@ -2024,8 +2063,9 @@ async fn published_export(State(s): State<Arc<AppState>>, headers: HeaderMap, Js
     let mut engine=s.runtime.xray.lock().await;
     let snapshot = data::runtime_snapshot(&s.db).await?;
     let now = engine.publication_now();
-    let publication = engine.publication().ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
-    let result = subscription::published::export(publication, request, &snapshot, now).map_err(|e| {
+    if !s.secure_cookie && engine.publication().is_none() { return Err(ApiError(StatusCode::CONFLICT,"HTTPS publication is not configured".into())); }
+    let bin=s.runtime.sudoku.lock().await.binary().ok();
+    let result = subscription::published::combined_export(engine.publication(), &subscription_host(&s)?, request, &snapshot, now, bin.as_deref()).await.map_err(|e| {
         let status = if matches!(e, subscription::Error::NotFound) {StatusCode::NOT_FOUND} else {StatusCode::BAD_REQUEST};
         ApiError(status, e.to_string())
     })?;
@@ -2046,13 +2086,34 @@ async fn saved_subscription_create(State(s): State<Arc<AppState>>, headers: Head
     let mut engine=s.runtime.xray.lock().await;
     let snapshot = data::runtime_snapshot(&s.db).await?;
     let now = engine.publication_now();
-    let publication = engine.publication().ok_or_else(|| ApiError(StatusCode::CONFLICT, "published WebSocket is not enabled".into()))?;
-    let choices = subscription::published::choices(publication, &snapshot, now)
+    if !s.secure_cookie && engine.publication().is_none() { return Err(ApiError(StatusCode::CONFLICT,"HTTPS publication is not configured".into())); }
+    let bin=s.runtime.sudoku.lock().await.binary().ok();
+    let choices = subscription::published::combined_choices(engine.publication(), &subscription_host(&s)?, &snapshot, now, bin.as_deref())
         .map_err(|e| ApiError(StatusCode::CONFLICT, e.to_string()))?;
     if !draft.entries.iter().all(|entry| choices.iter().any(|choice| &choice.selection == entry)) {
         return Err(ApiError(StatusCode::NOT_FOUND, "selection is no longer available".into()));
     }
     Ok((StatusCode::CREATED, Json(crate::saved_subscriptions::create(&s.db, draft).await?)))
+}
+
+async fn saved_subscription_update(State(s): State<Arc<AppState>>, headers: HeaderMap, Path(id):Path<String>,
+    Json(draft):Json<connect_hub_domain::SavedSubscriptionDraft>) -> Result<Json<connect_hub_domain::SavedSubscription>,ApiError>{
+    authorize_write(&s,&headers).await?;
+    let draft=crate::saved_subscriptions::normalize(draft).map_err(|e|ApiError(StatusCode::BAD_REQUEST,e.into()))?;
+    let _slot=s.subscription_slot.try_acquire().map_err(|_|ApiError(StatusCode::TOO_MANY_REQUESTS,"another profile export is in progress".into()))?;
+    let _lease=s.configuration.read().await;
+    let mut engine=s.runtime.xray.lock().await;
+    if !s.secure_cookie && engine.publication().is_none(){return Err(ApiError(StatusCode::CONFLICT,"HTTPS publication is not configured".into()));}
+    let snapshot=data::runtime_snapshot(&s.db).await?;
+    let now=engine.publication_now();
+    let bin=s.runtime.sudoku.lock().await.binary().ok();
+    let choices=subscription::published::combined_choices(engine.publication(),&subscription_host(&s)?,&snapshot,now,bin.as_deref())
+        .map_err(|e|ApiError(StatusCode::CONFLICT,e.to_string()))?;
+    if !draft.entries.iter().all(|e|choices.iter().any(|c|&c.selection==e)){return Err(ApiError(StatusCode::NOT_FOUND,"selection is no longer available".into()));}
+    let old=crate::saved_subscriptions::read(&s.db,&id).await?;
+    // Membership changes invalidate previous recipients' access.
+    if old.entries!=draft.entries {crate::subscription_access::revoke(&s.db,&id).await?;}
+    Ok(Json(crate::saved_subscriptions::update(&s.db,&id,draft).await?))
 }
 
 async fn saved_subscription_delete(State(s): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
@@ -2083,7 +2144,7 @@ async fn subscription_access_state(State(s): State<Arc<AppState>>, headers: Head
     let _lease=s.configuration.read().await;
     let mut engine=s.runtime.xray.lock().await;
     let now = engine.publication_now();
-    let available = s.secure_cookie && engine.publication().is_some();
+    let available = s.secure_cookie;
     let expires_at = if available { crate::subscription_access::active_expiry(&s.db,&id,&s.origin,now).await? } else { None };
     Ok(Json(connect_hub_domain::SubscriptionAccessState {available, url_import_available: available && s.subscription_urls, expires_at}))
 }
@@ -2092,19 +2153,19 @@ async fn subscription_access_issue(State(s): State<Arc<AppState>>, headers: Head
     Json(input): Json<connect_hub_domain::SubscriptionAccessRequest>) -> Result<Json<connect_hub_domain::SubscriptionAccessGrant>, ApiError> {
     authorize_write(&s, &headers).await?;
     if !(crate::subscription_access::MIN_LIFETIME..=crate::subscription_access::MAX_LIFETIME).contains(&input.lifetime_seconds) {
-        return Err(ApiError(StatusCode::BAD_REQUEST,"subscription access lifetime must be 60 to 604800 seconds".into()));
+        return Err(ApiError(StatusCode::BAD_REQUEST,"subscription access lifetime must be 60 to 31536000 seconds".into()));
     }
     let _lease=s.configuration.read().await;
     let mut engine=s.runtime.xray.lock().await;
     let group = crate::saved_subscriptions::read(&s.db,&id).await?;
     let snapshot = data::runtime_snapshot(&s.db).await?;
     let now = engine.publication_now();
-    let publication = engine.publication().filter(|_| s.secure_cookie)
-        .ok_or_else(|| ApiError(StatusCode::CONFLICT,"trusted HTTPS publication is not configured".into()))?;
+    if !s.secure_cookie { return Err(ApiError(StatusCode::CONFLICT,"HTTPS publication is not configured".into())); }
+    let bin=s.runtime.sudoku.lock().await.binary().ok();
     // Check that the actual fixed format can be produced before issuing.
-    subscription::published::export(publication,connect_hub_domain::PublishedExportRequest {
+    subscription::published::combined_export(engine.publication(),&subscription_host(&s)?,connect_hub_domain::PublishedExportRequest {
         format:connect_hub_domain::PublishedExportFormat::Base64, entries:group.entries,
-    },&snapshot,now).map_err(|_| ApiError(StatusCode::CONFLICT,"subscription selection is unavailable".into()))?;
+    },&snapshot,now,bin.as_deref()).await.map_err(|_| ApiError(StatusCode::CONFLICT,"subscription selection is unavailable".into()))?;
     let (token,expires_at) = crate::subscription_access::issue(&s.db,&id,&s.origin,now,input.lifetime_seconds).await?;
     Ok(Json(connect_hub_domain::SubscriptionAccessGrant {
         endpoint:format!("{}/api/v1/subscriptions/fetch",s.origin),
@@ -2159,7 +2220,7 @@ async fn subscription_fetch_hash(s: Arc<AppState>, hash:String) -> Result<Respon
     let _lease=s.configuration.read().await;
     let mut engine=s.runtime.xray.lock().await;
     let now=engine.publication_now();
-    if engine.publication().is_none() { return Err(ApiError::unauthorized()); }
+    if !s.secure_cookie { return Err(ApiError::unauthorized()); }
     let (group_id,expires)=crate::subscription_access::lookup(&s.db,&hash,&s.origin,now).await?.ok_or_else(ApiError::unauthorized)?;
     let group=crate::saved_subscriptions::read(&s.db,&group_id).await?;
     let snapshot=data::runtime_snapshot(&s.db).await?;
@@ -2170,20 +2231,31 @@ async fn subscription_fetch_hash(s: Arc<AppState>, hash:String) -> Result<Respon
     let now=engine.publication_now();
     if now>=expires { return Err(ApiError::unauthorized()); }
     let request=connect_hub_domain::PublishedExportRequest {
-        format:connect_hub_domain::PublishedExportFormat::Base64, entries:group.entries,
+        format:connect_hub_domain::PublishedExportFormat::Base64, entries:group.entries.clone(),
     };
-    let publication=engine.publication().ok_or_else(ApiError::unauthorized)?;
-    let mut result=subscription::published::export(publication,request.clone(),&snapshot,now)
+    let bin=s.runtime.sudoku.lock().await.binary().ok();
+    let host=subscription_host(&s)?;
+    let mut result=subscription::published::combined_export(engine.publication(),&host,request.clone(),&snapshot,now,bin.as_deref()).await
         .map_err(|_| ApiError(StatusCode::CONFLICT,"subscription selection is unavailable".into()))?;
     let final_now=engine.publication_now();
     if final_now>=expires { return Err(ApiError::unauthorized()); }
     if final_now!=now {
         // Re-evaluate the exact selected clients if the expiry clock ticked.
-        let publication=engine.publication().ok_or_else(ApiError::unauthorized)?;
-        result=subscription::published::export(publication,request,&snapshot,final_now)
+        result=subscription::published::combined_export(engine.publication(),&host,request,&snapshot,final_now,bin.as_deref()).await
             .map_err(|_| ApiError(StatusCode::CONFLICT,"subscription selection is unavailable".into()))?;
     }
-    Ok(([(header::CONTENT_TYPE,HeaderValue::from_static("text/plain; charset=utf-8"))],result.data).into_response())
+    let done=engine.publication_now();
+    if done>=expires { return Err(ApiError::unauthorized()); }
+    if group.entries.iter().any(|e| !snapshot.iter().any(|(r,cs)|r.id==e.connection_id && r.config.enabled &&
+        cs.iter().any(|c|c.id==e.client_id && c.config.enabled && c.config.expires_at.is_none_or(|t|t>done)))) {
+        return Err(ApiError(StatusCode::CONFLICT,"subscription selection is unavailable".into()));
+    }
+    use base64::{Engine as _,engine::general_purpose::STANDARD};
+    let title=HeaderValue::from_str(&format!("base64:{}",STANDARD.encode(group.name.as_bytes()))).map_err(|_|ApiError::internal())?;
+    Ok(([(header::CONTENT_TYPE,HeaderValue::from_static("text/plain; charset=utf-8")),
+        (header::HeaderName::from_static("profile-title"),title),
+        (header::HeaderName::from_static("profile-update-interval"),HeaderValue::from_static("12"))],
+        result.data).into_response())
 }
 
 #[cfg(test)]

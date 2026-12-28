@@ -41,6 +41,7 @@ mod host_metrics;
 mod maintenance;
 
 mod saved_subscriptions;
+mod integration_tokens;
 
 mod subscription_access;
 

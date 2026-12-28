@@ -224,6 +224,81 @@ pub(crate) mod published {
         Ok(result)
     }
 
+    // Direct native listeners do not require the legacy managed WebSocket edge.
+    // The advertised host is derived from the configured panel origin, never an
+    // untrusted request header. WEB uses its own explicitly configured hostname.
+    fn native_entry(record: &Connection, clients: &[Client], c: &Client, panel_host: &str,
+        now: i64, sudoku_binary: Option<&Path>) -> Option<Entry> {
+        if !record.config.enabled || !c.config.enabled || c.connection_id != record.id ||
+            c.config.expires_at.is_some_and(|t| t <= now) { return None; }
+        let cfg = &record.config;
+        let public = !cfg.listen.is_loopback() && !cfg.listen.is_multicast();
+        let host = match cfg.protocol {
+            Protocol::Vless if public && cfg.port>=1024 && cfg.settings["public_listener"] == true => panel_host,
+            Protocol::Mtproto if cfg.settings["web"].is_object() && cfg.listen.is_loopback() =>
+                cfg.settings["web"]["host"].as_str()?,
+            Protocol::Mtproto if public && cfg.port>=1024 && cfg.settings["public_listener"] == true => panel_host,
+            Protocol::Sudoku if matches!(cfg.listen,IpAddr::V6(v) if v.is_unspecified()) && cfg.port!=0 && sudoku_binary.is_some() => panel_host,
+            _ => return None,
+        };
+        let address = super::host(host).ok()?;
+        match cfg.protocol {
+            Protocol::Vless => { xray::xhttp_share(record, clients, c, host, None, now).ok()?; }
+            Protocol::Mtproto => { mtproto::profile(record, c, &MtprotoProfileRequest{server_host:host.into()}, now).ok()?; }
+            Protocol::Sudoku => { sudoku::render_client(record, c, &SudokuProfileRequest{
+                server_address:format!("{address}:{}",cfg.port),local_port:1080},now).ok()?; }
+            _ => return None,
+        }
+        Some(Entry{connection_id:record.id.clone(),client_id:c.id.clone(),server_host:host.into(),
+            local_port:Some(1080),tls_server_name:None})
+    }
+
+    pub(crate) fn combined_choices(publication: Option<&Publication>, panel_host: &str,
+        snapshot: &[(Connection,Vec<Client>)], now: i64, sudoku_binary: Option<&Path>)
+        -> Result<Vec<PublishedExportChoice>,Error> {
+        let mut result = match publication { Some(p)=>choices(p,snapshot,now)?,None=>Vec::new() };
+        for (r, clients) in snapshot {
+            for c in clients {
+                if native_entry(r,clients,c,panel_host,now,sudoku_binary).is_none() { continue; }
+                let selection=PublishedSelection{connection_id:r.id.clone(),client_id:c.id.clone()};
+                if result.iter().any(|e|e.selection==selection) { continue; }
+                if result.len()>=4096 { return Err(Error::Size); }
+                result.push(PublishedExportChoice{selection,protocol:r.config.protocol,
+                    connection_name:r.config.name.clone(),client_name:c.config.name.clone()});
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) async fn combined_export(publication: Option<&Publication>, panel_host: &str,
+        request: PublishedExportRequest, snapshot: &[(Connection,Vec<Client>)], now:i64,
+        sudoku_binary: Option<&Path>) -> Result<PublishedExport,Error> {
+        validate(&request)?;
+        let mut links=Vec::new();
+        let mut size=0usize;
+        for e in &request.entries {
+            let (r,clients)=snapshot.iter().find(|(r,_)|r.id==e.connection_id).ok_or(Error::NotFound)?;
+            let c=clients.iter().find(|c|c.id==e.client_id && c.connection_id==r.id).ok_or(Error::NotFound)?;
+            let link=if let Some(native)=native_entry(r,clients,c,panel_host,now,sudoku_binary) {
+                one(r,clients,c,&native,now,sudoku_binary,Format::Links).await?.link.ok_or(Error::Unsupported)?
+            } else {
+                export(publication.ok_or(Error::NotFound)?,PublishedExportRequest{
+                    format:PublishedExportFormat::Links,entries:vec![e.clone()]},snapshot,now)?.data
+                    .trim_end_matches('\n').to_owned()
+            };
+            if link.is_empty() || link.chars().any(|c|c.is_control()||c.is_whitespace()) { return Err(Error::Invalid); }
+            size=size.checked_add(link.len()+1).ok_or(Error::Size)?;
+            if size>MAX_OUTPUT/2 { return Err(Error::Size); }
+            links.push(link);
+        }
+        let data=match request.format {
+            PublishedExportFormat::Qr=>qr_svg(&links[0])?,
+            PublishedExportFormat::Links=>links.join("\n")+"\n",
+            PublishedExportFormat::Base64=>STANDARD.encode(links.join("\n")+"\n"),
+        };
+        Ok(PublishedExport{format:request.format,data})
+    }
+
     pub(crate) fn validate(request: &PublishedExportRequest) -> Result<(), Error> {
         if request.entries.is_empty() || request.entries.len() > MAX_ENTRIES { return Err(Error::Selection); }
         if request.format == PublishedExportFormat::Qr && request.entries.len() != 1 { return Err(Error::Qr); }

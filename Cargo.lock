@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "connect-hub-domain"
-version = "1.1.7"
+version = "1.1.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -398,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "connect-hub-server"
-version = "1.1.7"
+version = "1.1.8"
 dependencies = [
  "anyhow",
  "argon2",
@@ -434,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "connect-hub-web"
-version = "1.1.7"
+version = "1.1.8"
 dependencies = [
  "base64",
  "connect-hub-domain",

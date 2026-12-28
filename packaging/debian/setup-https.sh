@@ -71,6 +71,10 @@ if ((publish_cores && (trusted || acme))); then
         $(stat -c '%u:%a' "$app/render-https.sh") == 0:755 ]]
     printf '%s  %s\n' 07604b9603ceb503f15d02b56c3ac7100c9decc2fe8de479b92180aaa93311d4 "$app/render-https.sh" | sha256sum -c --status
     printf '%s\n' CONNECT_HUB_SUBSCRIPTION_URLS=true CONNECT_HUB_XRAY_PUBLISHED_GRPC=true >>"$config/environment"
+elif ((trusted || acme)); then
+    [[ -f $renderer && ! -L $renderer && $(stat -c '%u:%a' "$renderer") == 0:755 ]]
+    printf '%s  %s\n' fbbbf4d19d393d6f661f961026cf73124b22b92cdf0c5a0f76bf00c5ff576b12 "$renderer" | sha256sum -c --status
+    printf '%s\n' CONNECT_HUB_SUBSCRIPTION_URLS=true >>"$config/environment"
 fi
 
 if ((acme)); then

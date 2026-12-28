@@ -1185,3 +1185,11 @@ pub struct UpdateCenterState {
     pub reboot_required:bool,
     pub operation:Option<UpdateOperation>,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IntegrationToken { pub id:String, pub name:String, pub enabled:bool }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntegrationTokenDraft { pub name:String, pub enabled:bool }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IntegrationTokenGrant { pub record:IntegrationToken, pub token:String }

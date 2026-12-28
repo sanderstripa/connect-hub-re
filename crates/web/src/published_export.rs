@@ -9,6 +9,8 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
     let groups = RwSignal::new(Vec::<SavedSubscription>::new());
     let groups_loaded = RwSignal::new(false);
     let name = RwSignal::new(String::new());
+    let editing=RwSignal::new(None::<String>);
+    let lifetime=RwSignal::new(86400i64);
     let selection = RwSignal::new(Vec::<PublishedSelection>::new());
     let format = RwSignal::new(Format::Links);
     let output = RwSignal::new(None::<PublishedExport>);
@@ -21,6 +23,8 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
         busy.set(true);
         error.set(String::new());
         selection.set(Vec::new());
+        editing.set(None);
+        name.set(String::new());
         output.set(None);
         grant.set(None);
         access_status.set(None);
@@ -64,10 +68,16 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
         output.set(None);
         error.set(String::new());
         spawn_local(async move {
-            match api::post::<SavedSubscription,_>("/subscriptions/saved", &draft).await {
+            let result=if let Some(id)=editing.get_untracked(){
+                api::put::<SavedSubscription,_>(&format!("/subscriptions/saved/{id}"),&draft).await
+            }else{api::post::<SavedSubscription,_>("/subscriptions/saved",&draft).await};
+            match result {
                 Ok(group) => {
-                    let _ = groups.try_update(|rows| rows.push(group));
+                    let _ = groups.try_update(|rows| {rows.retain(|row| row.id!=group.id);rows.push(group);});
                     let _ = name.try_set(String::new());
+                    let _ = editing.try_set(None);
+                    let _ = grant.try_set(None);
+                    let _ = access_status.try_set(None);
                 }
                 Err(message) => { let _ = error.try_set(message); }
             }
@@ -80,7 +90,7 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                 <h2 id="published-export-heading">{crate::locale::tr("Экспорт клиентов HTTPS","HTTPS client export")}</h2>
                 <button type="button" disabled=move || busy.get() on:click=move |_| refresh()>{crate::locale::tr("Обновить список","Refresh list")}</button>
             </div>
-            <p class="muted">{crate::locale::tr("Выберите до 16 клиентов, ссылки формируются в порядке выбора. Это приватный экспорт, не постоянный URL подписки.","Select up to 16 clients. Links follow selection order. This is a private export, not a permanent subscription URL.")}</p>
+            <p class="muted">{crate::locale::tr("Выберите до 16 клиентов, ссылки формируются в порядке выбора. Сохраните подборку для выдачи отдельной ссылки подписки.","Select up to 16 clients. Links follow selection order. Save a selection to issue a separate subscription URL.")}</p>
             <p class="error" role="alert">{move || error.get()}</p>
             {move || state.get().map(|data| {
                 if !data.available {
@@ -136,10 +146,22 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                     <div class="actions">
                         <button type="button" disabled=move || busy.get() || !groups_loaded.get() || name.get().trim().is_empty() || selection.get().is_empty()
                             on:click=save>{crate::locale::tr("Сохранить подборку","Save selection")}</button>
+                        {move || editing.get().map(|_|view!{
+                            <button type="button" disabled=move || busy.get() on:click=move |_|{editing.set(None);name.set(String::new());selection.set(Vec::new());}>{crate::locale::tr("Отмена","Cancel")}</button>
+                            <p class="muted">{crate::locale::tr("Изменение состава отзывает прежний токен.","Changing membership revokes the previous token.")}</p>
+                        })}
                     </div>
                 }.into_any()
             })}
             <h3>{crate::locale::tr("Сохранённые подборки","Saved selections")}</h3>
+            <label>{crate::locale::tr("Срок действия новой ссылки","New link lifetime")}
+              <select disabled=move || busy.get() on:change=move |e| lifetime.set(event_target_value(&e).parse().unwrap_or(86400))>
+                <option value="86400">{crate::locale::tr("1 день","1 day")}</option>
+                <option value="604800">{crate::locale::tr("7 дней","7 days")}</option>
+                <option value="2592000">{crate::locale::tr("30 дней","30 days")}</option>
+                <option value="31536000">{crate::locale::tr("365 дней","365 days")}</option>
+              </select>
+            </label>
             <p class="muted">{crate::locale::tr("Подборка хранит только выбранные записи. Удаление подборки не удаляет клиентов. Доступ по токену выдаётся отдельно для интеграций с заголовком Authorization; новый токен заменяет прежний.","A selection stores only selected records. Deleting it does not delete clients. Token access is issued separately for integrations using the Authorization header; a new token replaces the previous one.")}</p>
             {move || if !groups_loaded.get() {
                 view!{<p class="muted">{move || if busy.get() {crate::locale::tr("Загрузка подборок…","Loading selections…") } else {crate::locale::tr("Список подборок не загружен.","Selections not loaded.") }}</p>}.into_any()
@@ -155,6 +177,7 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                         let issue_id = group.id.clone();
                         let revoke_id = group.id.clone();
                         let count = group.entries.len();
+                        let edit=group.clone();
                         let generate_saved = move |_| {
                             if busy.get_untracked() { return; }
                             let endpoint = format!("/subscriptions/saved/{group_id}/export");
@@ -182,6 +205,10 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                                     else {crate::locale::tr("Нет активного токена","No active token") }
                                 })}
                                 <div class="actions">
+                                    <button type="button" disabled=move || busy.get() || !state.get().is_some_and(|s|s.available) on:click=move |_|{
+                                        editing.set(Some(edit.id.clone()));name.set(edit.name.clone());selection.set(edit.entries.clone());
+                                        output.set(None);grant.set(None);format.set(Format::Links);
+                                    }>{crate::locale::tr("Изменить","Edit")}</button>
                                     <button type="button" disabled=move || busy.get() || (format.get() == Format::Qr && count != 1) on:click=generate_saved>{crate::locale::tr("Экспортировать","Export")}</button>
                                     <button type="button" disabled=move || busy.get() on:click=move |_| {
                                         if busy.get_untracked(){return;}
@@ -211,7 +238,7 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                                         error.set(String::new());
                                         busy.set(true);
                                         spawn_local(async move {
-                                            match api::post::<SubscriptionAccessGrant,_>(&endpoint,&SubscriptionAccessRequest{lifetime_seconds:86400}).await {
+                                            match api::post::<SubscriptionAccessGrant,_>(&endpoint,&SubscriptionAccessRequest{lifetime_seconds:lifetime.get_untracked()}).await {
                                                 Ok(value)=>{
                                                     let _=access_status.try_set(Some((id,SubscriptionAccessState{available:true,url_import_available:value.import_url.is_some(),expires_at:Some(value.expires_at)})));
                                                     let _=grant.try_set(Some(value));
@@ -220,7 +247,7 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
                                             }
                                             let _=busy.try_set(false);
                                         });
-                                    }>{crate::locale::tr("Выдать новый токен на 24 часа","Issue new 24-hour token")}</button>
+                                    }>{crate::locale::tr("Выдать новый токен","Issue new token")}</button>
                                     <button type="button" disabled=move || busy.get() on:click=move |_| {
                                         if busy.get_untracked(){return;}
                                         let id=revoke_id.clone();
@@ -263,7 +290,7 @@ pub(crate) fn PublishedExportCard() -> impl IntoView {
             }}
             {move || grant.get().map(|value| view!{
                 <div class="export-output">
-                    <p class="muted">{crate::locale::tr("Токен показывается один раз. Он действует 24 часа и позволяет получить только выбранную подборку.","The token is shown once. It is valid for 24 hours and grants access only to the selected group.")}</p>
+                    <p class="muted">{crate::locale::tr("Токен показывается один раз. Он действует до указанного срока и позволяет получить только выбранную подборку.","The token is shown once. It is valid until the selected expiry and grants access only to the selected group.")}</p>
                     {value.import_url.map(|url| view!{
                         <p class="muted">{crate::locale::tr("Ссылка является ключом доступа. Передавайте её только получателю; приложение может сохранить её в истории или журнале.","The link is an access credential. Share only with the recipient; apps may save it in history or logs.")}</p>
                         <label>{crate::locale::tr("Ссылка для импорта по HTTPS","HTTPS import link")}<input readonly prop:value=url/></label>
