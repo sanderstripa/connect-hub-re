@@ -13,6 +13,8 @@ if getent passwd "$name" || getent group "$name"; then
     echo "Existing service identity: refusing fixture" >&2
     exit 1
 fi
+# Wait for initial tmpfiles cleanup before dpkg creates its private work dir.
+systemctl start systemd-tmpfiles-setup.service
 [[ $(dpkg-deb -f "$1" Architecture) == "$(dpkg --print-architecture)" ]]
 dpkg -i "$1"
 useradd --system --user-group --home-dir "$state" --no-create-home --shell /usr/sbin/nologin "$name"

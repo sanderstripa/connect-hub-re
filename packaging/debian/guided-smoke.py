@@ -334,6 +334,8 @@ if upgrade_drill:
                 assert exists == int(3 in versions)
                 access_exists = db.execute("SELECT count(*) FROM sqlite_schema WHERE name='subscription_access' AND type='table'").fetchone()[0]
                 assert access_exists == int(4 in versions)
+                tokens_exists = db.execute("SELECT count(*) FROM sqlite_schema WHERE name='integration_tokens' AND type='table'").fetchone()[0]
+                assert tokens_exists == int(14 in versions)
                 usage_exists = db.execute("SELECT count(*) FROM sqlite_schema WHERE name='xray_observed_usage' AND type='table'").fetchone()[0]
                 assert usage_exists == int(5 in versions)
                 heartbeat_exists = db.execute("SELECT count(*) FROM sqlite_schema WHERE name='node_heartbeat' AND type='table'").fetchone()[0]
@@ -359,7 +361,7 @@ if upgrade_drill:
         assert subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", "connect-hub-re"], text=True) == old_version
         failed_copies = set(base.glob("upgrade-*.sqlite")) - before_copies
         assert len(failed_copies) == 1
-        verify_schema(failed_copies.pop(), list(range(1,14)))
+        verify_schema(failed_copies.pop(), list(range(1,15)))
         verify_schema(old_db, [1, 2])
         opener = fresh_login()
         assert marker in json.load(opener.open(origin + "/api/v1/network/nodes", timeout=5))
@@ -383,10 +385,10 @@ if upgrade_drill:
     assert any(line.startswith(b"CONNECT_HUB_DATABASE=/var/lib/connect-hub-re/upgrade-") for line in upgraded.splitlines())
     if schema_upgrade:
         active_copy = Path(next(line.decode().split("=", 1)[1] for line in upgraded.splitlines() if line.startswith(b"CONNECT_HUB_DATABASE=")))
-        verify_schema(active_copy, list(range(1,14)))
+        verify_schema(active_copy, list(range(1,15)))
         verify_schema(old_db, [1, 2])
         assert json.load(opener.open(origin + "/api/v1/subscriptions/saved", timeout=5)) == []
-        print("Guided Debian schema upgrade: exact prior binary upgraded schema 2 to 13, old database and HTTPS identity retained")
+        print("Guided Debian schema upgrade: exact prior binary upgraded schema 2 to 14, old database and HTTPS identity retained")
     current_after = pointer.read_bytes()
     assert current_after != retained
     assert current_after.decode().split()[1] == checksum(new_package)
