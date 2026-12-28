@@ -3,6 +3,7 @@ on:
   workflow_call:
 permissions:
   contents: read
+  actions: read
 jobs:
   debian-fixture:
     runs-on: ubuntu-24.04
@@ -15,6 +16,8 @@ jobs:
           path: native
       - name: Prepare Debian guest and exact current/previous release inputs
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -Eeuo pipefail
           mkdir windows-fixture
@@ -36,9 +39,29 @@ jobs:
           cp packaging/windows/bootstrap.txt windows-fixture/previous.pin
           cp native/connect-hub-re-native-amd64/connect-hub-re_amd64.deb "windows-fixture/$version.deb"
           cp packaging/debian/install.sh "windows-fixture/$version.sh"
-          curl --fail --location --silent --show-error --retry 2 "https://github.com/sanderstripa/connect-hub-re/releases/download/v$previous/connect-hub-re_amd64.deb" -o "windows-fixture/$previous.deb"
-          curl --fail --location --silent --show-error --retry 2 "https://raw.githubusercontent.com/sanderstripa/connect-hub-re/$old_source/packaging/debian/install.sh" -o "windows-fixture/$previous.sh"
+          repo=sanderstripa/connect-hub-re
+          # The unauthenticated release redirect can return persistent 503.
+          # Try the authenticated asset API, then the original successful
+          # build artifact for the pinned source. Both must match the pinned
+          # release SHA-256; no replacement build or unchecked asset is used.
+          if ! gh release download "v$previous" -R "$repo" -p connect-hub-re_amd64.deb -O "windows-fixture/$previous.deb" ||
+             ! printf '%s  %s\n' "$old_amd" "windows-fixture/$previous.deb" | sha256sum --strict -c -; then
+            rm -f "windows-fixture/$previous.deb"
+            run=$(gh api "repos/$repo/actions/workflows/native-platforms.yml/runs?head_sha=$old_source&event=push" |
+              jq -er --arg sha "$old_source" '[.workflow_runs[]|select(.head_sha==$sha and .conclusion=="success")][0].id')
+            meta=$(gh api "repos/$repo/actions/runs/$run/artifacts" |
+              jq -cer --arg sha "$old_source" '[.artifacts[]|select(.name=="connect-hub-re-native-amd64" and .expired==false and .workflow_run.head_sha==$sha)]|if length==1 then .[0] else error("missing exact build artifact") end')
+            id=$(jq -er '.id' <<< "$meta")
+            digest=$(jq -er '.digest|select(test("^sha256:[a-f0-9]{64}$"))|sub("^sha256:";"")' <<< "$meta")
+            gh api "repos/$repo/actions/artifacts/$id/zip" > previous-artifact.zip
+            printf '%s  %s\n' "$digest" previous-artifact.zip | sha256sum --strict -c -
+            unzip -p previous-artifact.zip connect-hub-re_amd64.deb > "windows-fixture/$previous.deb"
+            rm previous-artifact.zip
+          fi
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$repo/contents/packaging/debian/install.sh?ref=$old_source" > "windows-fixture/$previous.sh"
           printf '%s  %s\n' "$old_amd" "windows-fixture/$previous.deb" "$old_guide" "windows-fixture/$previous.sh" | sha256sum --strict -c -
+          test "$(dpkg-deb -f "windows-fixture/$previous.deb" Version)" = "$previous"
+          test "$(dpkg-deb --fsys-tarfile "windows-fixture/$previous.deb" | tar -xOf - ./usr/share/connect-hub-re/BUILD_SOURCE)" = "$old_source"
           cp packaging/windows/release-fixture.py windows-fixture/
           fixture_password=$(openssl rand -hex 24)
           printf '::add-mask::%s\n' "$fixture_password"

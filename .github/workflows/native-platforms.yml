@@ -323,5 +323,8 @@ jobs:
             out/SHA256SUMS
           if-no-files-found: error
   windows-installer:
+    permissions:
+      contents: read
+      actions: read
     needs: native-package
     uses: ./.github/workflows/windows-installer.yml

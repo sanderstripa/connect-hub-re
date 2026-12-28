@@ -36,6 +36,8 @@ struct Settings {
     #[serde(default="default_off")]
     multiplex:String,
     #[serde(default)]
+    client_multiplex:Option<String>,
+    #[serde(default)]
     httpmask:Mask,
     #[serde(default)]
     fallback_address:Option<SocketAddr>,
@@ -48,9 +50,9 @@ fn default_true()->bool{true}
 fn default_off()->String{"off".into()}
 #[derive(Clone,Deserialize)]
 #[serde(default,deny_unknown_fields)]
-struct Mask {mode:String,path_root:String,client_tls:bool,client_host:String}
+struct Mask {mode:String,path_root:String,client_tls:bool,client_host:String,client_mode:Option<String>}
 impl Default for Mask{
-    fn default()->Self{Self{mode:"auto".into(),path_root:String::new(),client_tls:false,client_host:String::new()}}
+    fn default()->Self{Self{mode:"auto".into(),path_root:String::new(),client_tls:false,client_host:String::new(),client_mode:None}}
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,6 +74,8 @@ fn address_valid(s:&str)->bool{
     s.rsplit_once(':').is_some_and(|(host,port)|safe_host(host)&&port.parse::<u16>().is_ok_and(|p|p>0))
 }
 impl Settings {
+    fn client_mode(&self)->&str{self.httpmask.client_mode.as_deref().filter(|v|!v.is_empty()).unwrap_or(&self.httpmask.mode)}
+    fn client_multiplex(&self)->&str{self.client_multiplex.as_deref().filter(|v|!v.is_empty()).unwrap_or(&self.multiplex)}
     fn parse(record:&Connection)->Result<Self>{
         let s:Self=serde_json::from_value(record.config.settings.clone()).map_err(|_|"invalid Sudoku settings or unknown field")?;
         if !hex_len(&s.master_public_key,64)
@@ -82,8 +86,12 @@ impl Settings {
             || s.custom_tables.len()>420 || s.custom_tables.iter().any(|t|!layout(t))
             || (!s.custom_tables.is_empty()&&!s.custom_table.is_empty())
             || !matches!(s.multiplex.as_str(),"off"|"auto"|"on")
+            || !matches!(s.client_multiplex(),"off"|"auto"|"on")
+            || (s.multiplex=="on")!=(s.client_multiplex()=="on")
             || !matches!(s.httpmask.mode.as_str(),"off"|"auto"|"stream"|"poll"|"ws"|"legacy")
-            || s.httpmask.path_root.len()>128 || !s.httpmask.path_root.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'))
+            || !(s.client_mode()==s.httpmask.mode || s.httpmask.mode=="auto" && matches!(s.client_mode(),"stream"|"poll"|"ws"))
+            || s.httpmask.path_root.len()>128 || !s.httpmask.path_root.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'|b'~'))
+            || matches!(s.httpmask.path_root.as_str(),"."|"..")
             || (!s.httpmask.client_host.is_empty()&&!safe_host(&s.httpmask.client_host))
             || (matches!(s.httpmask.mode.as_str(),"off"|"legacy")&&(s.httpmask.client_tls||!s.httpmask.client_host.is_empty()||!s.httpmask.path_root.is_empty()))
             || s.fallback_address.is_some_and(|a|!a.ip().is_loopback()||a.port()==0||a.port()==record.config.port)
@@ -168,6 +176,8 @@ pub fn render_client(record:&Connection,client:&Client,request:&SudokuProfileReq
     config["local_port"]=json!(request.local_port);
     config["server_address"]=json!(request.server_address);
     config["key"]=json!(c.key.to_ascii_lowercase());
+    config["multiplex"]=json!(opts.client_multiplex());
+    config["httpmask"]["mode"]=json!(if opts.client_mode()=="off"{"auto"}else{opts.client_mode()});
     config["httpmask"]["tls"]=json!(opts.httpmask.client_tls);
     config["httpmask"]["host"]=json!(opts.httpmask.client_host);
     config["rule_urls"]=json!(["global"]);
@@ -589,6 +599,16 @@ mod tests{
         let profile=render_client(&c,&k,&SudokuProfileRequest{server_address:"example.test:443".into(),local_port:1080},0).unwrap();
         assert_eq!(profile["key"],k.config.credentials["key"]);assert_eq!(profile["httpmask"]["tls"],true);
         assert!(profile.get("users").is_none());assert!(profile.get("master_public_key").is_none());
+        c.config.settings["httpmask"]=json!({"mode":"auto","client_mode":"ws","client_tls":true,"client_host":"example.test","path_root":"abc"});
+        c.config.settings["client_multiplex"]=json!("auto");
+        let p=render_client(&c,&k,&SudokuProfileRequest{server_address:"example.test:443".into(),local_port:1080},0).unwrap();
+        assert_eq!(p["httpmask"]["mode"],"ws");
+        assert_eq!(p["multiplex"],"auto");
+        let server=render_server(&c,&[k.clone()],0).unwrap();
+        assert_eq!(server["httpmask"]["mode"],"auto");
+        assert_eq!(server["multiplex"],"off");
+        c.config.settings["client_multiplex"]=json!("on");
+        assert!(render_server(&c,&[k],0).is_err());
     }
     #[test]
     fn handles_bounded_chunked_controller_json(){

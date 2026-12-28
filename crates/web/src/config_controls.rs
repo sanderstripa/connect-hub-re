@@ -187,9 +187,11 @@ pub(crate) fn ConnectionControls(raw:RwSignal<String>,protocol:RwSignal<String>,
                 <Choice raw path="/ascii" label="ASCII" default="prefer_entropy" options=&["prefer_entropy","prefer_ascii","up_ascii_down_entropy","up_entropy_down_ascii"]/>
                 <div class="fields"><Number raw path="/padding_min" label="Padding min" default="5"/><Number raw path="/padding_max" label="Padding max" default="15"/></div>
                 <Choice raw path="/multiplex" label="Multiplex" default="off" options=&["off","auto","on"]/>
+                <Choice raw path="/client_multiplex" label="Client Multiplex (empty = inherit)" default="" options=&["","off","auto","on"]/>
                 <Toggle raw path="/enable_pure_downlink" label="Чистый нисходящий поток" default=true/>
                 <Text raw path="/custom_table" label="Custom table"/><List raw path="/custom_tables" label="Custom tables"/>
                 <Choice raw path="/httpmask/mode" label="HTTPMask" default="auto" options=&["off","auto","stream","poll","ws","legacy"]/>
+                <Choice raw path="/httpmask/client_mode" label="Client HTTPMask (empty = inherit)" default="" options=&["","off","auto","stream","poll","ws","legacy"]/>
                 <Text raw path="/httpmask/path_root" label="Path root"/><Text raw path="/httpmask/client_host" label="Host"/>
                 <Toggle raw path="/httpmask/client_tls" label="HTTPMask TLS" default=false/>
                 <Text raw path="/fallback_address" label="Fallback адрес"/>
